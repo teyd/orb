@@ -2,8 +2,7 @@ use rune::{Color, El, ScrollSpec, SurfaceFit, col, el, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit};
 
 use crate::models::{NightMarketOffer, ShopOfferItem};
-use crate::riot::RiotCommand;
-use crate::ui::state::AppState;
+use crate::ui::state::{AppState, ShopStatus};
 use crate::ui::theme::{DensityMetrics, tabular_style, ui_medium_style, ui_style};
 
 pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
@@ -15,32 +14,39 @@ pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .padding(m.page_inset)
         .gap(16.0);
 
+    let retry = || Button::new("Retry")
+        .variant(ButtonVariant::Neutral)
+        .on_press(|s: &mut AppState| s.request_shop(true))
+        .build(k);
     let Some(shop) = &s.shop else {
-        let msg = if s.shop_loading {
-            "Loading Daily Shop from Riot Storefront…"
-        } else {
-            "Sign in to VALORANT to view your Daily Shop, Wallet, Featured Bundle, and Night Market."
+        let (title, hint) = match s.shop_status {
+            ShopStatus::Loading => ("Loading daily offers…", ""),
+            ShopStatus::Failed => ("Couldn’t load the shop", "Check your VALORANT connection and try again."),
+            ShopStatus::Limited => ("Shop temporarily unavailable", "Retry will appear when Riot allows more requests."),
+            _ => ("Waiting for VALORANT", "Sign in and start VALORANT. Your shop will load automatically."),
         };
-        return page.child(
-            col()
-                .fill(k.c.layer_01)
-                .border(0.5, k.c.border_muted)
-                .radius(k.radius.lg)
-                .padding(m.page_inset)
-                .gap(10.0)
-                .child(text(msg).font(ui_style(k, 13.0)).color(k.c.text_muted))
-                .child(
-                    Button::new("Load Shop")
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(|s: &mut AppState| {
-                            s.shop_loading = true;
-                            if let Some(tx) = &s.cmd_tx {
-                                let _ = tx.send(RiotCommand::LoadShop);
-                            }
-                        })
-                        .build(k),
-                ),
-        );
+        let mut status = col().grow(1.0).min_w(0.0).gap(6.0)
+            .child(text(title).font(ui_medium_style(k, 15.0)).color(k.c.text_base));
+        if !hint.is_empty() {
+            status = status.child(text(hint).wrap().font(ui_style(k, 13.0)).color(k.c.text_muted));
+        }
+        let mut line = row().gap(12.0).center_y().child(status);
+        if s.shop_status == ShopStatus::Failed {
+            line = line.child(retry());
+        }
+        return page.child(line);
+    };
+
+    let note = |label: &str| text(label).font(ui_style(k, 12.0)).color(k.c.text_muted);
+    let action = match s.shop_status {
+        ShopStatus::Loading => note("Refreshing…"),
+        ShopStatus::Fresh => note("Updated"),
+        ShopStatus::Limited => note("Rate limited"),
+        ShopStatus::Failed => row().gap(8.0).center_y().child(note("Refresh failed")).child(retry()),
+        ShopStatus::Idle => Button::new("Refresh")
+            .variant(ButtonVariant::Ghost)
+            .on_press(|s: &mut AppState| s.request_shop(true))
+            .build(k),
     };
 
     // Wallet strip + Daily Reset countdown
@@ -77,17 +83,7 @@ pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     .font(tabular_style(k, 12.0))
                     .color(k.c.text_faint),
                 )
-                .child(
-                    Button::new("Refresh")
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(|s: &mut AppState| {
-                            s.shop_loading = true;
-                            if let Some(tx) = &s.cmd_tx {
-                                let _ = tx.send(RiotCommand::LoadShop);
-                            }
-                        })
-                        .build(k),
-                ),
+                .child(action),
         );
 
     page = page.child(wallet_strip);
@@ -105,7 +101,11 @@ pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     .font(ui_medium_style(k, 14.0))
                     .color(k.c.text_base),
             )
-            .child(offers_row),
+            .child(if shop.daily_offers.is_empty() {
+                note("No daily offers available.")
+            } else {
+                offers_row
+            }),
     );
 
     // Featured Bundle Strip

@@ -472,14 +472,7 @@ fn navigate_to(s: &mut AppState, target: Route) {
         return;
     }
     match target {
-        Route::Shop => {
-            if s.shop.is_none()
-                && let Some(tx) = &s.cmd_tx
-            {
-                s.shop_loading = true;
-                let _ = tx.send(RiotCommand::LoadShop);
-            }
-        }
+        Route::Shop => s.request_shop(false),
         Route::Friends => {
             if let Some(tx) = &s.cmd_tx {
                 let _ = tx.send(RiotCommand::LoadFriends);

@@ -71,7 +71,7 @@ pub enum RiotCommand {
         generation: u64,
     },
     CloseInspector,
-    LoadShop,
+    LoadShop(String),
     LoadFriends,
     SaveCurrentAccount,
     SwitchAccount { target_puuid: String, launch_valorant: bool },
@@ -114,6 +114,11 @@ pub enum RiotEvent {
         rate_limited_secs: Option<u64>,
     },
     ShopLoaded(ShopSnapshot),
+    ShopIconsReady,
+    ShopFailed,
+    ShopLimited,
+    ShopRetryReady,
+    ShopRefreshReady,
     FriendsLoaded(Vec<FriendEntry>),
     AccountsUpdated(Vec<SavedAccount>),
     TwitchStreamsLoaded(HashMap<String, TwitchStreamInfo>),
@@ -831,17 +836,18 @@ async fn run_service_loop(
                             task.abort();
                         }
                     }
-                    RiotCommand::LoadShop => {
-                        let Some(auth) = active_auth.clone() else {
-                            push_event(&events, &waker, RiotEvent::StatusMessage("Connect to VALORANT to load your Daily Shop".to_string()));
+                    RiotCommand::LoadShop(owner) => {
+                        // A session reset already cleared the previous owner’s pending request.
+                        let Some(auth) = active_auth.clone().filter(|a| a.self_puuid == owner) else {
                             continue;
                         };
                         let remote_c = Arc::clone(&remote);
                         let cat_c = catalog.clone();
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
+                        let limiter = rate_limiter.clone();
                         session_tasks.spawn(async move {
-                            match remote_c.post_storefront(&auth, &cat_c).await {
+                            match remote_c.post_storefront(&auth, &cat_c, &limiter).await {
                                 Ok(shop) => {
                                     let mut icon_jobs = Vec::new();
                                     for o in &shop.daily_offers {
@@ -859,11 +865,22 @@ async fn run_service_loop(
                                     {
                                         icon_jobs.push((b.bundle_uuid.clone(), u.clone()));
                                     }
-                                    download_shop_icons(remote_c.http(), &cat_c.manifest_id, icon_jobs).await;
                                     push_event(&events_c, &waker_c, RiotEvent::ShopLoaded(shop));
+                                    download_shop_icons(remote_c.http(), &cat_c.manifest_id, icon_jobs).await;
+                                    push_event(&events_c, &waker_c, RiotEvent::ShopIconsReady);
+                                    tokio::time::sleep(Duration::from_secs(10)).await;
+                                    push_event(&events_c, &waker_c, RiotEvent::ShopRefreshReady);
                                 }
-                                Err(e) => {
-                                    push_event(&events_c, &waker_c, RiotEvent::StatusMessage(format!("Failed to load shop: {e}")));
+                                Err(RiotApiError::RateLimited(secs)) => {
+                                    limiter.record_429(secs);
+                                    warn!("daily shop rate limited");
+                                    push_event(&events_c, &waker_c, RiotEvent::ShopLimited);
+                                    limiter.wait_until_clear().await;
+                                    push_event(&events_c, &waker_c, RiotEvent::ShopRetryReady);
+                                }
+                                Err(_) => {
+                                    warn!("daily shop request failed");
+                                    push_event(&events_c, &waker_c, RiotEvent::ShopFailed);
                                 }
                             }
                         });

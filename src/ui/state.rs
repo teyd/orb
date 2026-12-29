@@ -135,7 +135,7 @@ pub struct AppState {
     pub map_images: HashMap<String, Image>,
 
     pub shop: Option<ShopSnapshot>,
-    pub shop_loading: bool,
+    pub shop_status: ShopStatus,
     pub friends: Vec<FriendEntry>,
     pub friends_search_edit: TextEdit,
     pub friends_offline_open: bool,
@@ -181,6 +181,40 @@ pub struct AppState {
     pub db_path_display: String,
     pub notified_match_keys: HashSet<String>,
     pub is_fixture_scene: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ShopStatus {
+    #[default]
+    Idle,
+    Loading,
+    Fresh,
+    Failed,
+    Limited,
+}
+
+impl ShopStatus {
+    fn can_request(self, manual: bool, cached: bool) -> bool {
+        match self {
+            Self::Idle => manual || !cached,
+            Self::Failed => manual,
+            Self::Loading | Self::Fresh | Self::Limited => false,
+        }
+    }
+}
+
+#[test]
+fn shop_requests_are_coalesced_and_retries_are_explicit() {
+    use ShopStatus::*;
+    for status in [Loading, Fresh, Limited] {
+        assert!(!status.can_request(false, false));
+        assert!(!status.can_request(true, true));
+    }
+    assert!(Idle.can_request(false, false));
+    assert!(!Idle.can_request(false, true));
+    assert!(Idle.can_request(true, true));
+    assert!(!Failed.can_request(false, false));
+    assert!(Failed.can_request(true, false));
 }
 
 impl Default for AppState {
@@ -233,7 +267,7 @@ impl Default for AppState {
             shop_images: HashMap::new(),
             map_images: HashMap::new(),
             shop: None,
-            shop_loading: false,
+            shop_status: ShopStatus::Idle,
             friends: Vec::new(),
             friends_search_edit: TextEdit::default(),
             friends_offline_open: false,
@@ -628,6 +662,22 @@ impl AppState {
         }
     }
 
+    pub fn request_shop(&mut self, manual: bool) {
+        let Some(owner) = self.self_puuid.as_ref() else { return };
+        if matches!(self.phase, GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. })
+            || !self.shop_status.can_request(manual, self.shop.is_some())
+        {
+            return;
+        }
+        self.shop_status = if self.cmd_tx.as_ref()
+            .is_some_and(|tx| tx.send(RiotCommand::LoadShop(owner.clone())).is_ok())
+        {
+            ShopStatus::Loading
+        } else {
+            ShopStatus::Failed
+        };
+    }
+
     pub fn apply_account_manager(&mut self) {
         let enabled = self.settings.account_manager_enabled;
         if !enabled {
@@ -873,7 +923,7 @@ impl AppState {
                         self.self_recent_matches.clear();
                         self.inspector = None;
                         self.shop = None;
-                        self.shop_loading = false;
+                        self.shop_status = ShopStatus::Idle;
                         self.shop_images.clear();
                         self.friends.clear();
                         self.twitch_streams.clear();
@@ -888,6 +938,9 @@ impl AppState {
                     }
                     if let Some(id) = self_riot_id {
                         self.self_riot_id = Some(id);
+                    }
+                    if self.route == Route::Shop {
+                        self.request_shop(false);
                     }
                     // Wait for Menu to avoid duplicate lookups during PostGame.
                     if entered_menu && !self.is_fixture_scene
@@ -1027,10 +1080,22 @@ impl AppState {
                     }
                 }
                 RiotEvent::ShopLoaded(shop) => {
-                    self.shop = Some(shop);
-                    self.shop_loading = false;
-                    self.hydrate_icon_images(false);
+                    if self.shop_status == ShopStatus::Loading {
+                        self.shop = Some(shop);
+                        self.shop_status = ShopStatus::Fresh;
+                        self.hydrate_icon_images(false);
+                    }
                 }
+                RiotEvent::ShopIconsReady => self.hydrate_icon_images(false),
+                RiotEvent::ShopRefreshReady => {
+                    if self.shop_status == ShopStatus::Fresh { self.shop_status = ShopStatus::Idle; }
+                }
+                RiotEvent::ShopFailed | RiotEvent::ShopRetryReady => {
+                    if matches!(self.shop_status, ShopStatus::Loading | ShopStatus::Limited) {
+                        self.shop_status = ShopStatus::Failed;
+                    }
+                }
+                RiotEvent::ShopLimited => self.shop_status = ShopStatus::Limited,
                 RiotEvent::FriendsLoaded(friends) => {
                     self.friends = friends;
                 }
@@ -1113,6 +1178,21 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
     ("missing_names", scene_missing_names),
     ("missing_history", scene_missing_history),
     ("shop", scene_shop),
+    ("shop_offline", |s| {
+        init_fixture_base(s);
+        s.route = Route::Shop;
+        s.self_puuid = None;
+    }),
+    ("shop_loading", |s| {
+        scene_menu(s);
+        s.route = Route::Shop;
+        s.shop_status = ShopStatus::Loading;
+    }),
+    ("shop_error", |s| {
+        scene_menu(s);
+        s.route = Route::Shop;
+        s.shop_status = ShopStatus::Failed;
+    }),
     ("friends", scene_friends),
     ("accounts", scene_accounts),
     ("accounts_client_only", |s| {

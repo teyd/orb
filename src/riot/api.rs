@@ -547,32 +547,31 @@ impl RemoteRiotClient {
     }
 
     /// Fetch Daily Shop, Featured Bundle, and optional Night Market (`POST /store/v3/storefront/{puuid}`).
-    pub async fn post_storefront(
+    pub(super) async fn post_storefront(
         &self,
         auth: &RiotSessionAuth,
         catalog: &StaticCatalog,
+        limiter: &super::SharedRateLimiter,
     ) -> Result<ShopSnapshot, RiotApiError> {
         let url = format!(
             "{}/store/v3/storefront/{}",
             auth.pd_base(),
             auth.self_puuid
         );
-        let (store_bytes, wallet) = tokio::join!(
-            self.send_bytes(Method::POST, &url, auth, Some("{}".to_string())),
-            self.get_wallet(auth)
-        );
-        let bytes = store_bytes?;
-        let wallet = wallet.unwrap_or_default();
-        Ok(parse_storefront_v3(&bytes, wallet, catalog))
+        limiter.pace_request(super::PD_MIN_REQUEST_GAP_MS).await;
+        let bytes = self.send_bytes(Method::POST, &url, auth, Some("{}".to_string())).await?;
+        let mut shop = parse_storefront_v3(&bytes, catalog)?;
+        limiter.pace_request(super::PD_MIN_REQUEST_GAP_MS).await;
+        shop.wallet = self.get_wallet(auth).await?;
+        Ok(shop)
     }
 }
 
 /// Zero-copy typed parser for `POST /store/v3/storefront/{puuid}`.
 fn parse_storefront_v3(
     bytes: &[u8],
-    wallet: WalletBalances,
     catalog: &StaticCatalog,
-) -> ShopSnapshot {
+) -> Result<ShopSnapshot, RiotApiError> {
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct StoreResp {
@@ -630,12 +629,7 @@ fn parse_storefront_v3(
         offer: RawOffer,
     }
 
-    let Ok(parsed) = serde_json::from_slice::<StoreResp>(bytes) else {
-        return ShopSnapshot {
-            wallet,
-            ..ShopSnapshot::default()
-        };
-    };
+    let parsed = serde_json::from_slice::<StoreResp>(bytes)?;
 
     let resolve_skin = |offer_id: &str| -> (String, String, u32, Option<String>) {
         let key = offer_id.to_ascii_lowercase();
@@ -729,14 +723,14 @@ fn parse_storefront_v3(
         _ => (None, Vec::new()),
     };
 
-    ShopSnapshot {
-        wallet,
+    Ok(ShopSnapshot {
+        wallet: WalletBalances::default(),
         daily_remaining_secs,
         daily_offers,
         featured_bundle,
         night_market_remaining_secs,
         night_market,
-    }
+    })
 }
 
 /// Extract current competitive rank and normalized all-time peak rank from `/mmr/v1/players/{puuid}`.
@@ -1057,6 +1051,11 @@ pub fn parse_match_summary(raw_json: &[u8], target_puuid: &str) -> Option<MatchS
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn malformed_shop_is_not_a_zero_balance_snapshot() {
+        assert!(parse_storefront_v3(b"invalid", &StaticCatalog::default()).is_err());
+    }
+
     #[test]
     fn competitive_updates_keep_signed_rr_and_legacy_history_has_no_delta() {
         let data = br#"{"Matches":[{"MatchID":"m1","MatchStartTime":123,"RankedRatingEarned":-17},
