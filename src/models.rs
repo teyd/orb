@@ -374,6 +374,27 @@ impl WindowMaterial {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UiFont {
+    #[default]
+    Inter,
+    #[serde(rename = "Segoe UI")]
+    SegoeUi,
+    Calibri,
+}
+
+impl UiFont {
+    pub const ALL: [Self; 3] = [Self::Inter, Self::SegoeUi, Self::Calibri];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Inter => "Inter",
+            Self::SegoeUi => "Segoe UI",
+            Self::Calibri => "Calibri",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum UiDensity {
     #[default]
     Compact,
@@ -643,6 +664,7 @@ pub struct AppSettings {
     pub streamer_mode: bool,
     pub window_material: WindowMaterial,
     pub ui_density: UiDensity,
+    pub ui_font: UiFont,
     pub dodge_list_enabled: bool,
     pub rename_history_enabled: bool,
     pub dodge_toast_enabled: bool,
@@ -670,6 +692,7 @@ impl Default for AppSettings {
             streamer_mode: true, // Default ON per user requirement
             window_material: WindowMaterial::SolidDark,
             ui_density: UiDensity::Compact,
+            ui_font: UiFont::default(),
             dodge_list_enabled: true,
             rename_history_enabled: true,
             dodge_toast_enabled: false,

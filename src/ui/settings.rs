@@ -4,7 +4,7 @@ use rune::{Color, El, ScrollSpec, TextEdit, WindowBackdrop, col, el, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, Switch, TextInput};
 
 use crate::config::build_ai_agent_prompt;
-use crate::models::{ExternalTool, UiDensity, WindowMaterial, validate_url_template};
+use crate::models::{ExternalTool, UiDensity, UiFont, WindowMaterial, validate_url_template};
 use crate::platform;
 use crate::riot::RiotCommand;
 use crate::ui::state::{Route, SettingsCategory, AppState, ToolEditorState};
@@ -216,6 +216,36 @@ fn view_appearance(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 ),
         );
 
+    let mut fonts = row().gap(6.0).center_y();
+    for font in UiFont::ALL {
+        fonts = fonts.child(
+            Button::new(font.label())
+                .variant(if s.settings.ui_font == font {
+                    ButtonVariant::Neutral
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .on_press(move |s: &mut AppState| {
+                    if s.settings.ui_font != font {
+                        s.settings.ui_font = font;
+                        s.persist_settings();
+                    }
+                })
+                .build(k),
+        );
+    }
+    let font_row = row()
+        .py(4.0)
+        .gap(16.0)
+        .center_y()
+        .child(
+            col().grow(1.0).min_w(0.0).gap(3.0)
+                .child(text("Interface Font").font(ui_medium_style(k, 13.5)).color(k.c.text_base))
+                .child(text("Ascent  ·  13–9  ·  248 ACS  ·  26% HS")
+                    .font(crate::ui::theme::tabular_style(k, 12.0)).color(k.c.text_muted)),
+        )
+        .child(fonts);
+
     let density_row = row()
         .py(4.0)
         .gap(20.0)
@@ -291,6 +321,7 @@ fn view_appearance(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 k,
             ),
             mat_row,
+            font_row,
             density_row,
         ],
     )

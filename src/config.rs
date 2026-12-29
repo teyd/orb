@@ -98,6 +98,7 @@ pub fn build_ai_agent_prompt(config_path: &str) -> String {
          - `auto_updates`: bool (Velopack automatic updates)\n\
          - `streamer_mode`: bool (default true; masks Incognito players across UI, search, copy, and external links)\n\
          - `window_material`: \"SolidDark\" | \"Mica\" (Windows 11 Mica shell backdrop)\n\
+         - `ui_font`: \"Inter\" | \"Segoe UI\" | \"Calibri\" (default Inter)\n\
          - `ui_density`: \"Compact\" | \"Comfortable\"\n\
          - `dodge_list_enabled`: bool (show/hide Dodge List UI; saved entries stay in SQLite)\n\
          - `rename_history_enabled`: bool (track Riot ID changes by immutable PUUID)\n\
@@ -147,6 +148,19 @@ Optional symptom and time:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn font_preference_supports_existing_configs_and_all_choices() {
+        use crate::models::UiFont;
+        let mut settings: AppSettings = toml::from_str("streamer_mode = false").unwrap();
+        assert_eq!(settings.ui_font, UiFont::Inter);
+        for font in UiFont::ALL {
+            settings.ui_font = font;
+            let stored = toml::to_string(&settings).unwrap();
+            let restored: AppSettings = toml::from_str(&stored).unwrap();
+            assert_eq!(restored, settings);
+        }
+    }
 
     #[test]
     fn config_toml_roundtrips_and_creates_default() {

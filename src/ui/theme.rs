@@ -1,12 +1,24 @@
-use rune::{Color, El, Icon, Image, SurfaceFit, TextStyle, el};
+use rune::{Color, El, Family, Icon, Image, SurfaceFit, TextStyle, el};
 use rune_kit::Kit;
 
-use crate::models::UiDensity;
+use crate::models::{UiDensity, UiFont};
 
 /// Build Orb's high-contrast Solid Dark `Kit` (grounded in `rune-theme-opencode` + `anomalyco/hex`
 /// deep neutral surfaces: `#080808` shell, `#121212` panel, `#161616` cards, `#FAFAFA` / `#AEAEAE` text).
-pub fn app_kit() -> Kit {
+pub fn app_kit(font: UiFont) -> Kit {
     let mut k = rune_theme_opencode::kit(true).clone();
+    // Rune resolves installed families on demand and falls back to our bundled Inter.
+    if font != UiFont::Inter {
+        let ty = &mut k.ty;
+        for style in [
+            &mut ty.ui, &mut ty.ui_medium, &mut ty.ui_compact,
+            &mut ty.small, &mut ty.small_medium, &mut ty.body, &mut ty.body_medium,
+            &mut ty.text_small, &mut ty.text_small_medium,
+            &mut ty.text_xsmall, &mut ty.text_xsmall_medium,
+        ] {
+            style.family = Family::Named(font.label());
+        }
+    }
     k.c.page = Color::srgb(0x080808);
     k.c.bg_deep = Color::srgb(0x080808);
     k.c.bg_base = Color::srgb(0x121212);

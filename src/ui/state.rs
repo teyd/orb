@@ -1203,6 +1203,15 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
     ("dodge_list", scene_dodge_list),
     ("settings", scene_settings_links),
     ("settings_general", scene_settings_general),
+    ("font_segoe", |s| {
+        scene_settings_general(s);
+        s.settings_category = SettingsCategory::AppearancePrivacy;
+        s.settings.ui_font = crate::models::UiFont::SegoeUi;
+    }),
+    ("font_calibri", |s| {
+        scene_ingame(s);
+        s.settings.ui_font = crate::models::UiFont::Calibri;
+    }),
     ("settings_appearance", |s| {
         scene_settings_general(s);
         s.settings_category = SettingsCategory::AppearancePrivacy;

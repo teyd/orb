@@ -138,7 +138,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let k = app_kit();
+    let k = app_kit(s.settings.ui_font);
     let m = DensityMetrics::for_density(s.settings.ui_density);
 
     let shell_bg = if cx.window_backdrop().is_active() {
