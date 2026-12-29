@@ -67,8 +67,10 @@ pub enum RiotCommand {
     InspectPlayer {
         puuid: String,
         depth: usize,
+        start: usize,
         generation: u64,
     },
+    CloseInspector,
     LoadShop,
     LoadFriends,
     SaveCurrentAccount,
@@ -186,32 +188,28 @@ impl SharedRateLimiter {
         self.epoch.elapsed().as_millis() as u64
     }
 
-    /// Reserve the next paced request slot so concurrent tasks do not burst Riot's PD rate limit.
+    /// Recheck both gates after every wake so a shared cooldown never ends in a burst.
     async fn pace_request(&self, min_gap_ms: u64) {
-        self.wait_until_clear().await;
-        let wait_ms = loop {
+        loop {
+            self.wait_until_clear().await;
             let now = self.now_ms();
             let prev = self.next_slot_ms.load(Ordering::Acquire);
-            let slot = prev.max(now);
-            let next = slot.saturating_add(min_gap_ms);
-            if self
-                .next_slot_ms
-                .compare_exchange(prev, next, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                break slot.saturating_sub(now);
+            if prev > now {
+                tokio::time::sleep(Duration::from_millis(prev - now)).await;
+                continue;
             }
-        };
-        if wait_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+            if self.next_slot_ms.compare_exchange(
+                prev, now.saturating_add(min_gap_ms), Ordering::AcqRel, Ordering::Acquire,
+            ).is_ok() {
+                return;
+            }
         }
-        self.wait_until_clear().await;
     }
 
-    /// Record a `429 Retry-After` cooldown (clamped to `[2, 30]` seconds) and return the clamped wait.
+    /// Record a `429 Retry-After` cooldown (at least two seconds) and return the clamped wait.
     fn record_429(&self, retry_after_secs: u64) -> u64 {
-        let wait_secs = retry_after_secs.clamp(2, 30);
-        let target_ms = self.now_ms().saturating_add(wait_secs * 1000);
+        let wait_secs = retry_after_secs.max(2);
+        let target_ms = self.now_ms().saturating_add(wait_secs.saturating_mul(1000));
         self.until_ms.fetch_max(target_ms, Ordering::AcqRel);
         wait_secs
     }
@@ -443,6 +441,7 @@ async fn run_service_loop(
     let (cfg_tx, mut cfg_rx) = mpsc::unbounded_channel::<()>();
     let _cfg_watcher = start_config_watcher(cfg_tx);
 
+    let mut inspection: Option<tokio::task::AbortHandle> = None;
     let mut session_tasks = tokio::task::JoinSet::<()>::new();
     let mut active_local: Option<LocalRiotClient> = None;
     let mut reset_session = false;
@@ -675,7 +674,7 @@ async fn run_service_loop(
 
         tokio::select! {
             Some(result) = session_tasks.join_next(), if !session_tasks.is_empty() => {
-                if result.is_err() {
+                if result.is_err_and(|e| !e.is_cancelled()) {
                     warn!("session task failed");
                 }
             }
@@ -776,7 +775,10 @@ async fn run_service_loop(
                             }
                         }
                     }
-                    RiotCommand::InspectPlayer { puuid, depth, generation } => {
+                    RiotCommand::InspectPlayer { puuid, depth, start, generation } => {
+                        if let Some(task) = inspection.take() {
+                            task.abort();
+                        }
                         let Some(auth) = active_auth.clone() else {
                             push_event(&events, &waker, RiotEvent::PlayerHistoryProgress {
                                 puuid,
@@ -794,20 +796,26 @@ async fn run_service_loop(
                         let waker_c = waker.clone();
                         let rate_limiter_c = rate_limiter.clone();
                         let match_deduper_c = match_deduper.clone();
-                        session_tasks.spawn(async move {
+                        inspection = Some(session_tasks.spawn(async move {
                             load_player_history_on_demand(
                                 remote_c,
                                 storage_c,
                                 auth,
                                 puuid,
                                 depth,
+                                start,
                                 generation,
                                 rate_limiter_c,
                                 match_deduper_c,
                                 events_c,
                                 waker_c,
                             ).await;
-                        });
+                        }));
+                    }
+                    RiotCommand::CloseInspector => {
+                        if let Some(task) = inspection.take() {
+                            task.abort();
+                        }
                     }
                     RiotCommand::LoadShop => {
                         let Some(auth) = active_auth.clone() else {
@@ -1639,7 +1647,7 @@ fn enrich_players(
             async move {
                 let mut attempt = 0_u32;
                 let entries_opt = loop {
-                    rate_limiter.wait_until_clear().await;
+                    rate_limiter.pace_request(PD_MIN_REQUEST_GAP_MS).await;
                     match remote.batch_name_service(&auth, &puuids).await {
                         Ok(entries) => break Some(entries),
                         Err(RiotApiError::RateLimited(secs)) if attempt < 2 => {
@@ -1648,6 +1656,10 @@ fn enrich_players(
                             push_event(&events, &waker, RiotEvent::RateLimitNotice(Some(wait)));
                             rate_limiter.wait_until_clear().await;
                             push_event(&events, &waker, RiotEvent::RateLimitNotice(None));
+                        }
+                        Err(RiotApiError::RateLimited(secs)) => {
+                            rate_limiter.record_429(secs);
+                            break None;
                         }
                         Err(_) => break None,
                     }
@@ -1718,7 +1730,7 @@ fn enrich_players(
                     }
                 }
 
-                // Fetch remaining PUUIDs concurrently (up to 4 in flight over HTTP/2) with shared 429 cooldown.
+                // Fetch remaining PUUIDs concurrently (up to 2 in flight over HTTP/2) with shared 429 cooldown.
                 let mut fetches = stream::iter(to_fetch)
                     .map(|puuid| {
                         let remote = Arc::clone(&remote);
@@ -1780,7 +1792,10 @@ fn enrich_players(
                                             RiotEvent::RateLimitNotice(None),
                                         );
                                     }
-                                    Err(_) => {
+                                    Err(err) => {
+                                        if let RiotApiError::RateLimited(secs) = err {
+                                            rate_limiter.record_429(secs);
+                                        }
                                         let rec = storage
                                             .lock()
                                             .ok()
@@ -1821,6 +1836,7 @@ async fn load_player_history_on_demand(
     auth: RiotSessionAuth,
     puuid: String,
     depth: usize,
+    start: usize,
     generation: u64,
     rate_limiter: SharedRateLimiter,
     match_deduper: MatchInFlightDeduper,
@@ -1828,7 +1844,7 @@ async fn load_player_history_on_demand(
     waker: rune::Waker,
 ) {
     // Respect any active 429 cooldown before querying match history.
-    let history = {
+    let mut history = {
         let mut attempt = 0_u32;
         loop {
             if let Some(wait) = rate_limiter.remaining_secs() {
@@ -1846,7 +1862,7 @@ async fn load_player_history_on_demand(
                 );
                 rate_limiter.wait_until_clear().await;
             }
-            match remote.get_match_history(&auth, &puuid, depth).await {
+            match remote.get_match_history(&auth, &puuid, start, &rate_limiter).await {
                 Ok(h) => break h,
                 Err(RiotApiError::RateLimited(secs)) if attempt < 1 => {
                     attempt += 1;
@@ -1900,6 +1916,14 @@ async fn load_player_history_on_demand(
         }
     };
 
+    // Do not fetch a duplicate detail or attach RR to a different match.
+    let mut ids = HashSet::new();
+    history.retain(|item| !item.match_id.is_empty() && ids.insert(item.match_id.clone()));
+    history.truncate(depth.min(20));
+    if start > 0 {
+        let cutoff = (Utc::now().timestamp() - 90 * 86400) * 1000;
+        history.retain(|item| item.game_start_time >= cutoff);
+    }
     let total = history.len();
     let mut slots: Vec<Option<MatchSummary>> = vec![None; total];
     let mut misses: Vec<(usize, String, String, i64)> = Vec::new();
@@ -1918,8 +1942,9 @@ async fn load_player_history_on_demand(
         if let Some(zstd_blob) = compressed_hits.get(&item.match_id)
             && let Ok(raw_bytes) = zstd::stream::decode_all(zstd_blob.as_slice())
             && let Some(summary) = parse_match_summary(&raw_bytes, &puuid)
+            && summary.match_id == item.match_id
         {
-            slots[idx] = Some(summary);
+            slots[idx] = Some(MatchSummary { rr_delta: item.rr_delta, ..summary });
         } else {
             misses.push((
                 idx,
@@ -2028,6 +2053,10 @@ async fn load_player_history_on_demand(
                                             RiotEvent::RateLimitNotice(None),
                                         );
                                     }
+                                    Err(RiotApiError::RateLimited(secs)) => {
+                                        rate_limiter.record_429(secs);
+                                        break None;
+                                    }
                                     Err(_) => break None,
                                 }
                             };
@@ -2046,8 +2075,8 @@ async fn load_player_history_on_demand(
         .buffer_unordered(HTTP2_CONCURRENCY_LIMIT);
 
     while let Some((idx, summary)) = fetch_stream.next().await {
-        if let Some(s) = summary {
-            slots[idx] = Some(s);
+        if let Some(s) = summary && s.match_id == history[idx].match_id {
+            slots[idx] = Some(MatchSummary { rr_delta: history[idx].rr_delta, ..s });
         }
         loaded_count += 1;
         push_event(
@@ -2167,9 +2196,9 @@ mod tests {
         assert_eq!(limiter.record_429(1), 2);
         assert!(limiter.remaining_secs().is_some());
 
-        assert_eq!(limiter.record_429(120), 30);
+        assert_eq!(limiter.record_429(120), 120);
         let rem = limiter.remaining_secs().unwrap();
-        assert!(rem >= 29 && rem <= 30);
+        assert!((119..=120).contains(&rem));
     }
 
     #[test]

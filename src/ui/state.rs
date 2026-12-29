@@ -60,6 +60,14 @@ impl SettingsCategory {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Breakdown {
+    #[default]
+    Recent,
+    Agents,
+    Maps,
+}
+
 #[derive(Debug, Clone)]
 pub struct InspectorState {
     pub puuid: String,
@@ -68,6 +76,10 @@ pub struct InspectorState {
     pub loaded_count: usize,
     pub total_count: usize,
     pub matches: Vec<MatchSummary>,
+    pub breakdown: Breakdown,
+    pub older: Vec<MatchSummary>,
+    pub page_start: usize,
+    pub page_size: usize,
     pub expanded_match_id: Option<String>,
     pub rate_limited_secs: Option<u64>,
     pub note_draft: TextEdit,
@@ -75,6 +87,12 @@ pub struct InspectorState {
 }
 
 impl InspectorState {
+    pub fn sample(&self, now: i64) -> Vec<&MatchSummary> {
+        self.matches.iter().chain(&self.older)
+            .filter(|m| (now - 90 * 86400..=now).contains(&m.started_at))
+            .collect()
+    }
+
     pub fn new(puuid: String, generation: u64, dodge: Option<&DodgeEntry>) -> Self {
         let note_text = dodge.map(|d| d.note.clone()).unwrap_or_default();
         Self {
@@ -84,6 +102,10 @@ impl InspectorState {
             loaded_count: 0,
             total_count: 0,
             matches: Vec::new(),
+            breakdown: Breakdown::Recent,
+            older: Vec::new(),
+            page_start: 0,
+            page_size: 10,
             expanded_match_id: None,
             rate_limited_secs: None,
             note_draft: TextEdit::new(note_text),
@@ -593,12 +615,41 @@ impl AppState {
             generation,
             existing_dodge.as_ref(),
         ));
+        if let Some(ins) = &mut self.inspector {
+            ins.page_size = self.settings.match_history_depth.clamp(1, 20);
+        }
         if let Some(tx) = &self.cmd_tx {
             let _ = tx.send(RiotCommand::InspectPlayer {
                 puuid,
                 depth: self.settings.match_history_depth,
+                start: 0,
                 generation,
             });
+        }
+    }
+
+    pub fn close_inspector(&mut self) {
+        self.inspector = None;
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::CloseInspector);
+        }
+    }
+
+    pub fn load_older_matches(&mut self) {
+        let (Some(ins), Some(tx)) = (&mut self.inspector, &self.cmd_tx) else { return };
+        if ins.loading || ins.total_count < ins.page_size { return; }
+        let start = ins.page_start + ins.total_count;
+        let depth = 20;
+        self.next_inspector_gen = self.next_inspector_gen.wrapping_add(1);
+        if tx.send(RiotCommand::InspectPlayer {
+            puuid: ins.puuid.clone(), start, depth, generation: self.next_inspector_gen,
+        }).is_ok() {
+            ins.generation = self.next_inspector_gen;
+            ins.page_start = start;
+            ins.page_size = depth;
+            ins.loaded_count = 0;
+            ins.total_count = 0;
+            ins.loading = true;
         }
     }
 
@@ -916,7 +967,7 @@ impl AppState {
                     matches,
                     rate_limited_secs,
                 } => {
-                    if self
+                    if loaded == total && !matches.is_empty() && self
                         .self_puuid
                         .as_deref()
                         .is_some_and(|sp| sp.eq_ignore_ascii_case(&puuid))
@@ -949,9 +1000,17 @@ impl AppState {
                     {
                         ins.loaded_count = loaded;
                         ins.total_count = total;
-                        ins.matches = matches;
+                        if ins.page_start == 0 {
+                            ins.matches = matches;
+                        } else {
+                            for m in matches {
+                                if !ins.matches.iter().chain(&ins.older).any(|p| p.match_id == m.match_id) {
+                                    ins.older.push(m);
+                                }
+                            }
+                        }
                         ins.rate_limited_secs = rate_limited_secs;
-                        ins.loading = loaded < total && rate_limited_secs.is_none();
+                        ins.loading = loaded < total;
                     }
                 }
                 RiotEvent::ShopLoaded(shop) => {
@@ -1004,6 +1063,14 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
     ("in_queue", scene_in_queue),
     ("pregame", scene_pregame),
     ("ingame", scene_ingame),
+    ("agents", |s| {
+        scene_ingame(s);
+        s.inspector.as_mut().unwrap().breakdown = Breakdown::Agents;
+    }),
+    ("maps", |s| {
+        scene_ingame(s);
+        s.inspector.as_mut().unwrap().breakdown = Breakdown::Maps;
+    }),
     ("match_history", scene_match_history),
     ("match_history_detail", scene_match_history_detail),
     ("custom_2v2", scene_custom_2v2),
@@ -1033,6 +1100,24 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
     ("settings_features", scene_settings_features),
     ("settings_about", scene_settings_about),
 ];
+
+#[test]
+fn ninety_day_sample_preserves_recent_window_and_excludes_future_games() {
+    let now = 1_766_900_000;
+    let mut ins = InspectorState::new("p".into(), 1, None);
+    ins.matches = synthetic_matches();
+    ins.older = ins.matches.split_off(1);
+    ins.older[0].started_at = now - 90 * 86400;
+    ins.older[1].started_at = now - 90 * 86400 - 1;
+    ins.older[2].started_at = now + 1;
+    ins.older[3].started_at = 0;
+    let sample = ins.sample(now);
+    assert_eq!(sample.len(), 2);
+    assert_eq!(ins.matches.len(), 1);
+    let stats = crate::models::AggregateStats::from_refs(sample);
+    assert_eq!(stats.sample_count, 2);
+    assert_eq!(stats.combat.opening_pct(), Some(60.0));
+}
 
 fn synthetic_matches() -> Vec<MatchSummary> {
     vec![
@@ -1342,6 +1427,9 @@ fn scene_ingame(s: &mut AppState) {
     ins.loaded_count = 5;
     ins.total_count = 5;
     ins.matches = synthetic_matches();
+    ins.matches[1].agent_id = "sage".into();
+    ins.matches[2].agent_id = "sage".into();
+    ins.page_size = 5;
     ins.expanded_match_id = Some("m-2".into());
     s.inspector = Some(ins);
     s.twitch_streams.insert(

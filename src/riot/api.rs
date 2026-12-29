@@ -220,7 +220,7 @@ pub struct NameServiceEntry {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct MatchHistoryResponse {
-    #[serde(default)]
+    #[serde(alias = "Matches")]
     pub history: Vec<MatchHistoryItem>,
 }
 
@@ -229,8 +229,10 @@ pub struct MatchHistoryResponse {
 pub struct MatchHistoryItem {
     #[serde(rename = "MatchID")]
     pub match_id: String,
-    #[serde(default)]
+    #[serde(alias = "MatchStartTime", default)]
     pub game_start_time: i64,
+    #[serde(rename = "RankedRatingEarned")]
+    pub rr_delta: Option<i32>,
     #[serde(rename = "QueueID", default)]
     pub queue_id: String,
 }
@@ -244,6 +246,7 @@ pub struct ExtractedRanks {
 /// Remote Riot API client with strict TLS validation and `429` Retry-After handling.
 pub struct RemoteRiotClient {
     http: Client,
+    history: std::sync::Mutex<HashMap<(String, String, usize), (std::time::Instant, Vec<MatchHistoryItem>)>>,
 }
 
 impl RemoteRiotClient {
@@ -262,7 +265,7 @@ impl RemoteRiotClient {
             .http2_keep_alive_timeout(Duration::from_secs(10))
             .http2_keep_alive_while_idle(true)
             .build()?;
-        Ok(Self { http })
+        Ok(Self { http, history: Default::default() })
     }
 
     pub fn http(&self) -> &Client {
@@ -468,21 +471,52 @@ impl RemoteRiotClient {
         Ok(extract_ranks_from_mmr(&val, seasons))
     }
 
-    pub async fn get_match_history(
+    pub(super) async fn get_match_history(
         &self,
         auth: &RiotSessionAuth,
         puuid: &str,
-        depth: usize,
+        start: usize,
+        limiter: &super::SharedRateLimiter,
     ) -> Result<Vec<MatchHistoryItem>, RiotApiError> {
-        let end = depth.clamp(1, 20);
-        let url = format!(
-            "{}/match-history/v1/history/{}?startIndex=0&endIndex={end}&queue=competitive",
-            auth.pd_base(),
-            puuid
-        );
-        let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
-        let parsed: MatchHistoryResponse = serde_json::from_slice(&bytes)?;
-        Ok(parsed.history)
+        let key = (auth.self_puuid.clone(), puuid.to_owned(), start);
+        let ttl = Duration::from_secs(90);
+        if let Ok(cache) = self.history.lock()
+            && let Some((at, items)) = cache.get(&key)
+            && at.elapsed() < ttl
+        {
+            return Ok(items.clone());
+        }
+
+        // Competitive updates supply both the history index and the signed RR in one call.
+        let end = start + 20;
+        let query = format!("{puuid}?startIndex={start}&endIndex={end}&queue=competitive");
+        let base = auth.pd_base();
+        let url = format!("{base}/mmr/v1/players/{puuid}/competitiveupdates?startIndex={start}&endIndex={end}&queue=competitive");
+        limiter.pace_request(super::PD_MIN_REQUEST_GAP_MS).await;
+        let result = self.send_bytes(Method::GET, &url, auth, None).await
+            .and_then(|bytes| Ok(serde_json::from_slice::<MatchHistoryResponse>(&bytes)?.history));
+        let mut items = match result {
+            Err(err @ RiotApiError::RateLimited(_)) => return Err(err),
+            Ok(items) if !items.is_empty() || start > 0 => items,
+            _ => {
+                limiter.pace_request(super::PD_MIN_REQUEST_GAP_MS).await;
+                let url = format!("{base}/match-history/v1/history/{query}");
+                let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
+                serde_json::from_slice::<MatchHistoryResponse>(&bytes)?.history
+            }
+        };
+        items.truncate(20);
+        for item in &mut items {
+            item.queue_id = "competitive".into();
+        }
+        if let Ok(mut cache) = self.history.lock() {
+            cache.retain(|_, (at, _)| at.elapsed() < ttl);
+            if cache.len() >= 64 {
+                cache.clear();
+            }
+            cache.insert(key, (std::time::Instant::now(), items.clone()));
+        }
+        Ok(items)
     }
 
     pub async fn get_match_details_raw(
@@ -1023,6 +1057,17 @@ pub fn parse_match_summary(raw_json: &[u8], target_puuid: &str) -> Option<MatchS
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn competitive_updates_keep_signed_rr_and_legacy_history_has_no_delta() {
+        let data = br#"{"Matches":[{"MatchID":"m1","MatchStartTime":123,"RankedRatingEarned":-17},
+            {"MatchID":"m2","RankedRatingEarned":0},{"MatchID":"m3","RankedRatingEarned":21}]}"#;
+        let items = serde_json::from_slice::<MatchHistoryResponse>(data).unwrap().history;
+        assert_eq!(items[0].game_start_time, 123);
+        assert_eq!(items.iter().map(|m| m.rr_delta).collect::<Vec<_>>(), [Some(-17), Some(0), Some(21)]);
+        let old = br#"{"History":[{"MatchID":"m","GameStartTime":456}]}"#;
+        assert_eq!(serde_json::from_slice::<MatchHistoryResponse>(old).unwrap().history[0].rr_delta, None);
+    }
+
     #[test]
     fn trade_window_and_openings_use_round_time_and_opposing_teams() {
         let kill = |killer, victim, time| serde_json::json!({

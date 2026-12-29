@@ -125,7 +125,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
                 ins.open_in_open = false;
                 return true;
             }
-            s.inspector = None;
+            s.close_inspector();
             return true;
         }
         if s.route == Route::MatchHistory && s.selected_recorded_match.is_some() {
@@ -270,7 +270,7 @@ fn view_panel_header(s: &AppState, k: &Kit) -> El {
                     .label("Back to Match History")
                     .on_press(|s: &mut AppState| {
                         s.selected_recorded_match = None;
-                        s.inspector = None;
+                        s.close_inspector();
                     })
                     .build(k),
             )
@@ -460,7 +460,7 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 
 fn navigate_to(s: &mut AppState, target: Route) {
     if s.route != target {
-        s.inspector = None;
+        s.close_inspector();
     }
     s.route = target;
     if s.is_fixture_scene {
