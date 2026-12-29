@@ -11,8 +11,7 @@ pub fn import_legacy_data() -> Result<(), Box<dyn std::error::Error>> {
     )
 }
 
-fn import(db: &Path, config: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let local = db.parent().unwrap();
+pub(crate) fn import_settings(config: &Path) -> std::io::Result<()> {
     let roaming = config.parent().unwrap();
     let old_config = roaming.with_file_name("Spot").join("config.toml");
     if !config.try_exists()? && old_config.try_exists()? {
@@ -26,6 +25,12 @@ fn import(db: &Path, config: &Path) -> Result<(), Box<dyn std::error::Error>> {
         fs::rename(temp, config)?;
     }
 
+    Ok(())
+}
+
+fn import(db: &Path, config: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    import_settings(config)?;
+    let local = db.parent().unwrap();
     let legacy = local.with_file_name("Spot");
     let source = legacy.join("data.db");
     if !db.try_exists()? && source.try_exists()? {
@@ -65,6 +70,17 @@ fn copy_images(from: &Path, to: &Path, depth: u8) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_frame_loads_legacy_preferences_before_database_bootstrap() {
+        let root = std::env::temp_dir().join(format!("orb-preferences-{}", std::process::id()));
+        fs::create_dir_all(root.join("Spot")).unwrap();
+        fs::write(root.join("Spot/config.toml"), "autostart = true").unwrap();
+        let file = crate::config::ConfigFile::new(root.join("Orb/config.toml"));
+        assert!(file.load_or_create().unwrap().autostart);
+        assert!(!root.join("Orb/data.db").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn imports_wal_and_settings_once_without_overwriting_user_changes() {

@@ -46,6 +46,10 @@ impl ConfigFile {
 
     /// Load `config.toml`, creating a clean default file if it does not exist yet.
     pub fn load_or_create(&self) -> Result<AppSettings> {
+        // The first window reads settings before the background database import runs.
+        if self.path.ends_with("Orb/config.toml") {
+            crate::migration::import_settings(&self.path)?;
+        }
         if !self.path.exists() {
             let defaults = AppSettings::default();
             self.save(&defaults)?;
