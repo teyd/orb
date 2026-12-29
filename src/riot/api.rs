@@ -775,12 +775,23 @@ pub fn extract_ranks_from_mmr(
         let norm_comp = normalize_tier(comp_tier, is_pre_ep5);
 
         if seasons.active_act_id.as_deref() == Some(season_id.as_str()) {
+            let act_games = entry
+                .get("NumberOfGames")
+                .and_then(|v| v.as_u64())
+                .map(|x| x as u32);
+            let act_wins = entry
+                .get("NumberOfWinsWithPlacements")
+                .or_else(|| entry.get("NumberOfWins"))
+                .and_then(|v| v.as_u64())
+                .map(|x| x as u32);
             current = Some(RankInfo {
                 tier: norm_comp,
                 rr: if norm_comp > 2 { rr } else { None },
                 leaderboard_rank: if norm_comp >= 24 { lb } else { None },
                 season_id: Some(season_id.clone()),
                 season_name: season_name.clone(),
+                act_wins,
+                act_games,
             });
         }
 
@@ -817,6 +828,8 @@ pub fn extract_ranks_from_mmr(
                         leaderboard_rank: None,
                         season_id: Some(season_id),
                         season_name,
+                        act_wins: None,
+                        act_games: None,
                     },
                 ));
             }

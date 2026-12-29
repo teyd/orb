@@ -137,6 +137,10 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
         }
     }
     if ev.key == Key::Escape {
+        if s.batch_open_menu.is_some() {
+            s.batch_open_menu = None;
+            return true;
+        }
         if s.tool_editor.is_some() {
             s.tool_editor = None;
             return true;
@@ -184,7 +188,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     };
 
     let mut panel_body = row().grow(1.0).min_h(0.0).child(main_route);
-    if let Some(ins) = &s.inspector {
+    if s.route != Route::LiveMatch
+        && let Some(ins) = &s.inspector
+    {
         panel_body = panel_body
             .child(el().w(0.5).fill(k.c.border_muted))
             .child(view_inspector(s, ins, &k, m));
@@ -530,32 +536,12 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         ));
     }
 
-    let (status_dot_color, status_label) = match &s.phase {
-        GamePhase::WaitingForRiot => (k.c.text_faint, "Riot Client offline"),
-        GamePhase::WaitingForValorant { .. } => (k.c.warning.fg, "Riot Client ready"),
-        _ => (k.c.success.fg, "VALORANT connected"),
-    };
-    let status_footer = row()
-        .px(10.0)
-        .py(6.0)
-        .gap(7.0)
-        .center_y()
-        .child(
-            if riot_offline {
-                el().w(7.0).h(7.0).radius(3.5).border(1.2, status_dot_color)
-            } else {
-                el().w(7.0).h(7.0).radius(3.5).fill(status_dot_color)
-            },
-        )
-        .child(
-            text(status_label)
-                .font(ui_style(k, 11.5))
-                .color(k.c.text_faint),
-        );
-
-    let bottom = col()
-        .gap(4.0)
-        .child(status_footer)
+    col()
+        .key("orb-sidebar")
+        .w(188.0)
+        .padding(8.0)
+        .justify_between()
+        .child(top)
         .child(nav_item(
             "Settings",
             &oc_icons::SETTINGS_GEAR,
@@ -564,15 +550,7 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             None,
             k,
             m,
-        ));
-
-    col()
-        .key("orb-sidebar")
-        .w(188.0)
-        .padding(8.0)
-        .justify_between()
-        .child(top)
-        .child(bottom)
+        ))
 }
 
 fn navigate_to(s: &mut AppState, target: Route) {

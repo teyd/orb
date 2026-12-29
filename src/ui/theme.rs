@@ -395,3 +395,50 @@ pub fn disconnected_state_block(
         .center()
         .child(card)
 }
+
+/// Unified split-button pill: shared outer border & radius, matching 28px height, 0.5px inner divider.
+pub fn split_action_pill<S: 'static>(
+    k: &Kit,
+    primary_label: impl Into<String>,
+    primary_help: impl Into<String>,
+    show_dropdown: bool,
+    on_primary: impl Fn(&mut S) + 'static,
+    on_dropdown: impl Fn(&mut S) + 'static,
+) -> El {
+    let primary = row()
+        .h(28.0)
+        .px(10.0)
+        .center_y()
+        .hover(k.c.hover)
+        .help(primary_help)
+        .on_press(on_primary)
+        .child(
+            text(primary_label.into())
+                .font(ui_medium_style(k, 12.0))
+                .color(k.c.text_base),
+        );
+
+    let mut pill = row()
+        .h(28.0)
+        .radius(k.radius.md)
+        .fill(k.c.bg_button_neutral)
+        .border(0.5, k.c.border_base)
+        .clip_rounded(k.radius.md)
+        .center_y()
+        .child(primary);
+
+    if show_dropdown {
+        let chevron = row()
+            .w(26.0)
+            .h(28.0)
+            .center()
+            .hover(k.c.hover)
+            .help("Choose another external link")
+            .on_press(on_dropdown)
+            .child(icon(&oc_icons::CHEVRON_DOWN, 13.0).color(k.c.text_muted));
+        pill = pill
+            .child(el().w(0.5).h(18.0).fill(k.c.border_base))
+            .child(chevron);
+    }
+    pill
+}

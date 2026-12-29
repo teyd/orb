@@ -179,6 +179,7 @@ pub struct AppState {
     pub players_renamed_only: bool,
 
     pub tool_editor: Option<ToolEditorState>,
+    pub batch_open_menu: Option<String>,
     pub toast_message: Option<String>,
     pub toast_shown_at: Option<f64>,
     pub undo_dodge: Option<DodgeEntry>,
@@ -300,6 +301,7 @@ impl AppState {
             search_edit: TextEdit::default(),
             players_renamed_only: false,
             tool_editor: None,
+            batch_open_menu: None,
             toast_message: None,
             toast_shown_at: None,
             undo_dodge: None,
@@ -772,21 +774,171 @@ impl AppState {
         self.next_inspector_gen = self.next_inspector_gen.wrapping_add(1);
         let generation = self.next_inspector_gen;
         let existing_dodge = self.find_player_record(&puuid).and_then(|r| r.dodge);
-        self.inspector = Some(InspectorState::new(
-            puuid.clone(),
-            generation,
-            existing_dodge.as_ref(),
-        ));
-        if let Some(ins) = &mut self.inspector {
-            ins.page_size = self.settings.match_history_depth.clamp(1, 20);
+        let mut ins = InspectorState::new(puuid, generation, existing_dodge.as_ref());
+        ins.loading = false;
+        self.inspector = Some(ins);
+    }
+
+    /// Count how many locally recorded matches include `puuid` as another player (zero I/O).
+    pub fn local_seen_count(&self, puuid: &str) -> usize {
+        self.recorded_matches
+            .iter()
+            .filter(|m| {
+                m.players
+                    .iter()
+                    .any(|p| !p.is_self && p.puuid.eq_ignore_ascii_case(puuid))
+            })
+            .count()
+    }
+
+    /// Open a single player in the chosen enabled external tool (respecting Streamer Mode).
+    pub fn open_player_in_tool(
+        &mut self,
+        puuid: &str,
+        riot_id: Option<&str>,
+        incognito: Option<bool>,
+        tool_idx: usize,
+    ) {
+        let proj = crate::models::ProjectedIdentity::project(
+            riot_id,
+            None,
+            incognito,
+            None,
+            None,
+            self.settings.streamer_mode,
+        );
+        if !proj.can_open_external {
+            self.toast_message = Some("Player is hidden by Streamer Mode".to_string());
+            return;
         }
-        if let Some(tx) = &self.cmd_tx {
-            let _ = tx.send(RiotCommand::InspectPlayer {
-                puuid,
-                depth: self.settings.match_history_depth,
-                start: 0,
-                generation,
+        let enabled: Vec<_> = self
+            .settings
+            .external_tools
+            .iter()
+            .filter(|t| t.enabled)
+            .collect();
+        let Some(tool) = enabled.get(tool_idx).or_else(|| enabled.first()) else {
+            self.route = Route::Settings;
+            self.settings_category = SettingsCategory::ExternalLinks;
+            return;
+        };
+        let id = riot_id.unwrap_or_default();
+        let (name, tag) = id.split_once('#').unwrap_or((id, ""));
+        match crate::models::expand_template(&tool.url_template, puuid, name, tag) {
+            Ok(url) => {
+                if let Err(e) = crate::platform::open_external_url(&url) {
+                    self.toast_message = Some(e);
+                }
+            }
+            Err(e) => self.toast_message = Some(e),
+        }
+    }
+
+    /// Open a team/lobby batch of players in the chosen enabled external tool, skipping
+    /// Streamer-Mode-masked or unresolved players.
+    pub fn open_players_batch_in_tool(
+        &mut self,
+        players: &[crate::riot::RosterPlayer],
+        tool_idx: usize,
+        group_label: &str,
+    ) {
+        let enabled: Vec<_> = self
+            .settings
+            .external_tools
+            .iter()
+            .filter(|t| t.enabled)
+            .cloned()
+            .collect();
+        let Some(tool) = enabled.get(tool_idx).or_else(|| enabled.first()) else {
+            self.route = Route::Settings;
+            self.settings_category = SettingsCategory::ExternalLinks;
+            return;
+        };
+        let mut urls = Vec::new();
+        let mut skipped = 0usize;
+        for p in players {
+            if p.role != crate::models::ParticipantRole::Player {
+                continue;
+            }
+            let riot_id = p
+                .record
+                .as_ref()
+                .map(|r| r.riot_id())
+                .filter(|s| !s.is_empty());
+            let proj = crate::models::ProjectedIdentity::project(
+                riot_id.as_deref(),
+                None,
+                p.incognito,
+                p.account_level,
+                p.hide_account_level,
+                self.settings.streamer_mode,
+            );
+            if !proj.can_open_external {
+                skipped += 1;
+                continue;
+            }
+            let id = riot_id.as_deref().unwrap_or_default();
+            let (name, tag) = id.split_once('#').unwrap_or((id, ""));
+            if let Ok(url) = crate::models::expand_template(&tool.url_template, &p.puuid, name, tag)
+            {
+                urls.push(url);
+            }
+        }
+        self.batch_open_menu = None;
+        if urls.is_empty() {
+            self.toast_message = Some(if skipped > 0 {
+                format!("All {group_label} players are hidden by Streamer Mode")
+            } else {
+                format!("No {group_label} profiles available to open")
             });
+            return;
+        }
+        match crate::platform::open_external_urls_batch(urls) {
+            Ok(n) => {
+                let msg = if skipped > 0 {
+                    format!(
+                        "Opening {n} {} on {} ({skipped} hidden by Streamer Mode)",
+                        if n == 1 { "profile" } else { "profiles" },
+                        tool.name
+                    )
+                } else {
+                    format!(
+                        "Opening {n} {} on {}",
+                        if n == 1 { "profile" } else { "profiles" },
+                        tool.name
+                    )
+                };
+                self.toast_message = Some(msg);
+            }
+            Err(e) => self.toast_message = Some(e),
+        }
+    }
+
+    pub fn toggle_dodge_quick(&mut self, puuid: &str) {
+        let is_flagged = self
+            .find_player_record(puuid)
+            .and_then(|r| r.dodge)
+            .is_some();
+        if is_flagged {
+            self.remove_dodge_for_puuid(puuid);
+        } else {
+            let now = chrono::Utc::now().timestamp();
+            if let Some(st) = &self.storage
+                && let Ok(mut db) = st.lock()
+            {
+                let _ = db.set_dodge(puuid, "", now);
+            }
+            self.apply_dodge_in_memory(
+                puuid,
+                Some(DodgeEntry {
+                    puuid: puuid.to_string(),
+                    note: String::new(),
+                    created_at: now,
+                    updated_at: now,
+                }),
+            );
+            self.reload_directories();
+            self.toast_message = Some("Added to Dodge List".to_string());
         }
     }
 
@@ -1706,6 +1858,8 @@ fn make_fixture_player(
             leaderboard_rank: None,
             season_id: Some("act-now".into()),
             season_name: Some("Episode 9 · Act 3".into()),
+            act_wins: (tier > 2).then_some(14 + (level % 15)),
+            act_games: (tier > 2).then_some(28 + (level % 20)),
         }),
         peak_rank: Some(RankInfo {
             tier: peak,
@@ -1713,6 +1867,8 @@ fn make_fixture_player(
             leaderboard_rank: None,
             season_id: Some("act-peak".into()),
             season_name: Some("Episode 8 · Act 2".into()),
+            act_wins: None,
+            act_games: None,
         }),
         mmr_loading: false,
         record: Some(PlayerRecord {
@@ -1755,6 +1911,8 @@ fn scene_menu(s: &mut AppState) {
         leaderboard_rank: None,
         season_id: None,
         season_name: Some("Episode 9 · Act 3".into()),
+        act_wins: Some(24),
+        act_games: Some(42),
     });
     s.self_peak_rank = Some(RankInfo {
         tier: 21,
@@ -1762,6 +1920,8 @@ fn scene_menu(s: &mut AppState) {
         leaderboard_rank: None,
         season_id: None,
         season_name: Some("Episode 8 · Act 2".into()),
+        act_wins: None,
+        act_games: None,
     });
     s.self_recent_matches = synthetic_matches();
 }

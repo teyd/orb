@@ -77,9 +77,19 @@ pub struct RankInfo {
     pub leaderboard_rank: Option<u32>,
     pub season_id: Option<String>,
     pub season_name: Option<String>,
+    #[serde(default)]
+    pub act_wins: Option<u32>,
+    #[serde(default)]
+    pub act_games: Option<u32>,
 }
 
 impl RankInfo {
+    /// Current Act competitive winrate percentage (0..=100) when games > 0.
+    pub fn act_winrate_pct(&self) -> Option<u32> {
+        let games = self.act_games.filter(|&g| g > 0)?;
+        let wins = self.act_wins.unwrap_or(0).min(games);
+        Some(((wins as f64 / games as f64) * 100.0).round() as u32)
+    }
     /// Human-readable full rank name for Episode 5+ normalized tiers.
     pub fn tier_name(&self) -> &'static str {
         tier_full_name(self.tier)

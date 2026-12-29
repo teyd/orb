@@ -2673,6 +2673,8 @@ mod tests {
             leaderboard_rank: None,
             season_id: None,
             season_name: None,
+            act_wins: Some(14),
+            act_games: Some(25),
         };
         cache.insert("AbCd-1234", Some(rank.clone()), Some(rank));
 

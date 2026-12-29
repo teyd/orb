@@ -1,18 +1,28 @@
 use std::path::Path;
 use std::process::Command;
 
-/// Open an HTTPS URL in the user's default Windows browser.
+/// Open an HTTPS URL in the user's default Windows browser using native `ShellExecuteExW`
+/// (zero intermediate `rundll32.exe` processes, zero console flashes).
 pub fn open_external_url(url: &str) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err("Only https:// URLs can be opened".to_string());
     }
     #[cfg(windows)]
     {
-        // Use cmd /c start with empty title so & and % characters are handled safely by rundll32/ShellExecute.
-        Command::new("rundll32.exe")
-            .args(["url.dll,FileProtocolHandler", url])
-            .spawn()
-            .map_err(|e| format!("Failed to launch browser: {e}"))?;
+        use windows_sys::Win32::UI::Shell::{SHELLEXECUTEINFOW, ShellExecuteExW};
+        const SW_SHOWNORMAL: i32 = 1;
+        let op: Vec<u16> = "open\0".encode_utf16().collect();
+        let target: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.lpVerb = op.as_ptr();
+        info.lpFile = target.as_ptr();
+        info.nShow = SW_SHOWNORMAL;
+        // SAFETY: Valid zero-initialized SHELLEXECUTEINFOW with null-terminated UTF-16 verb and URL.
+        let ok = unsafe { ShellExecuteExW(&mut info) };
+        if ok == 0 {
+            return Err("Failed to launch default browser".to_string());
+        }
         Ok(())
     }
     #[cfg(not(windows))]
@@ -20,6 +30,30 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
         let _ = url;
         Err("Unsupported platform".to_string())
     }
+}
+
+/// Open a batch of validated `https://` URLs on a background thread with staggered pacing
+/// (450 ms after the first tab so a cold browser initializes cleanly, then 160 ms between tabs).
+pub fn open_external_urls_batch(urls: Vec<String>) -> Result<usize, String> {
+    let valid: Vec<String> = urls
+        .into_iter()
+        .filter(|u| u.starts_with("https://"))
+        .collect();
+    if valid.is_empty() {
+        return Err("No eligible profile URLs to open".to_string());
+    }
+    let count = valid.len();
+    std::thread::Builder::new()
+        .name("orb-open-urls".to_string())
+        .spawn(move || {
+            for (idx, url) in valid.into_iter().enumerate() {
+                let _ = open_external_url(&url);
+                let delay_ms = if idx == 0 { 450 } else { 160 };
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+        })
+        .map_err(|e| format!("Failed to start browser batch opener: {e}"))?;
+    Ok(count)
 }
 
 /// Open a local folder in Windows Explorer.
