@@ -35,6 +35,8 @@ pub struct MapAsset {
     pub uuid: String,
     pub display_name: String,
     pub map_url: String,
+    #[serde(default)]
+    pub list_view_icon_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,6 +196,7 @@ struct RawMap {
     uuid: String,
     display_name: String,
     map_url: String,
+    list_view_icon: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -370,6 +373,7 @@ pub async fn sync_static_catalog(
                 uuid: m.uuid,
                 display_name: m.display_name,
                 map_url: m.map_url,
+                list_view_icon_url: m.list_view_icon,
             },
         );
     }
@@ -470,8 +474,10 @@ pub async fn download_missing_icons(http: &Client, catalog: &StaticCatalog) {
     };
     let agents_dir = StaticCatalog::assets_root_dir().join(manifest).join("agents");
     let tiers_dir = StaticCatalog::assets_root_dir().join(manifest).join("tiers");
+    let maps_dir = StaticCatalog::assets_root_dir().join(manifest).join("maps");
     let _ = tokio::fs::create_dir_all(&agents_dir).await;
     let _ = tokio::fs::create_dir_all(&tiers_dir).await;
+    let _ = tokio::fs::create_dir_all(&maps_dir).await;
 
     let mut tasks: Vec<(String, PathBuf)> = Vec::new();
     for (key, agent) in &catalog.agents {
@@ -485,6 +491,15 @@ pub async fn download_missing_icons(http: &Client, catalog: &StaticCatalog) {
     for (tier_num, tier) in &catalog.tiers {
         if let Some(url) = &tier.small_icon_url {
             let path = tiers_dir.join(format!("{tier_num}.png"));
+            if !path.exists() {
+                tasks.push((url.clone(), path));
+            }
+        }
+    }
+    for map in catalog.maps_by_url.values() {
+        if let Some(url) = &map.list_view_icon_url {
+            let key = map.display_name.to_ascii_lowercase();
+            let path = maps_dir.join(format!("{key}.png"));
             if !path.exists() {
                 tasks.push((url.clone(), path));
             }

@@ -3,21 +3,44 @@ use rune_kit::Kit;
 
 use crate::models::UiDensity;
 
-/// Build Spot's dark `Kit` from `rune-theme-opencode` (`anomalyco/hex` standard).
-pub fn spot_kit() -> &'static Kit {
-    rune_theme_opencode::kit(true)
+/// Build Spot's high-contrast Solid Dark `Kit` (grounded in `rune-theme-opencode` + `anomalyco/hex`
+/// deep neutral surfaces: `#080808` shell, `#121212` panel, `#161616` cards, `#FAFAFA` / `#AEAEAE` text).
+pub fn spot_kit() -> Kit {
+    let mut k = rune_theme_opencode::kit(true).clone();
+    k.c.page = Color::srgb(0x080808);
+    k.c.bg_deep = Color::srgb(0x080808);
+    k.c.bg_base = Color::srgb(0x121212);
+    k.c.layer_01 = Color::srgb(0x161616);
+    k.c.layer_02 = Color::srgb(0x1C1C1F);
+    k.c.layer_03 = Color::srgb(0x242429);
+    k.c.layer_04 = Color::srgb(0x2E2E35);
+    k.c.surface_base = Color::srgb(0x161616);
+    k.c.surface_hover = Color::srgb(0x222226);
+
+    k.c.text_base = Color::srgb(0xFAFAFA);
+    k.c.text_muted = Color::srgb(0xAEAEAE);
+    k.c.text_faint = Color::srgb(0x76767D);
+
+    k.c.border_muted = Color::srgb(0x222226);
+    k.c.border_base = Color::srgb(0x2E2E34);
+    k.c.border_strong = Color::srgb(0x4A4A54);
+
+    k.c.bg_accent = Color::srgb(0x5B82F6);
+    k.c.text_accent = Color::srgb(0xA2BCFF);
+    k.c.border_focus = Color::srgb(0xA2BCFF);
+    k
 }
 
 pub fn blue_team() -> Color {
-    Color::srgb(0x84B9FF)
+    Color::srgb(0x7AB4FF)
 }
 
 pub fn red_team() -> Color {
-    Color::srgb(0xFF949A)
+    Color::srgb(0xFF7B85)
 }
 
-pub fn selected_row_bg(k: &Kit) -> Color {
-    k.c.layer_02
+pub fn selected_row_bg(_k: &Kit) -> Color {
+    Color::srgb(0x1A253A)
 }
 
 /// Text style with `'tnum' 1` tabular numerals for live numbers (RR, K/D, ACS, HS%, levels).

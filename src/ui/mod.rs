@@ -14,7 +14,7 @@ use rune::{
     Anim, Color, Cx, El, Icon, ImageCache, Key, KeyEvent, Tx, Waker, WindowBackdrop, col, el, icon,
     row, text,
 };
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit};
+use rune_kit::{Button, ButtonVariant, Kit};
 use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{GamePhase, WindowMaterial};
@@ -26,7 +26,7 @@ use crate::ui::inspector::view_inspector;
 use crate::ui::live_match::view_live_match;
 use crate::ui::settings::view_settings;
 use crate::ui::shop::view_shop;
-use crate::ui::state::{Route, SettingsCategory, SpotApp};
+use crate::ui::state::{Route, SpotApp};
 use crate::ui::theme::{
     DensityMetrics, ICON_ACCOUNTS, ICON_FLAG, ICON_FRIENDS, ICON_LIVE, ICON_SHOP, ICON_USERS,
     selected_row_bg, spot_kit, ui_medium_style, ui_style,
@@ -136,25 +136,25 @@ pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
         k.c.bg_deep
     };
 
-    let sidebar = view_sidebar(s, k, m);
-    let panel_header = view_panel_header(s, k);
+    let sidebar = view_sidebar(s, &k, m);
+    let panel_header = view_panel_header(s, &k);
 
     let main_route = match s.route {
-        Route::LiveMatch => view_live_match(s, k, m),
-        Route::DodgeList if s.settings.dodge_list_enabled => view_dodge_list(s, k, m),
-        Route::DodgeList => view_live_match(s, k, m),
-        Route::PlayersHistory => view_players_history(s, k, m),
-        Route::Shop => view_shop(s, k, m),
-        Route::Friends => view_friends(s, k, m),
-        Route::Accounts => view_accounts(s, k, m),
-        Route::Settings => view_settings(s, k, m),
+        Route::LiveMatch => view_live_match(s, &k, m),
+        Route::DodgeList if s.settings.dodge_list_enabled => view_dodge_list(s, &k, m),
+        Route::DodgeList => view_live_match(s, &k, m),
+        Route::PlayersHistory => view_players_history(s, &k, m),
+        Route::Shop => view_shop(s, &k, m),
+        Route::Friends => view_friends(s, &k, m),
+        Route::Accounts => view_accounts(s, &k, m),
+        Route::Settings => view_settings(s, &k, m),
     };
 
     let mut panel_body = row().grow(1.0).min_h(0.0).child(main_route);
     if let Some(ins) = &s.inspector {
         panel_body = panel_body
             .child(el().w(0.5).fill(k.c.border_muted))
-            .child(view_inspector(s, ins, k, m));
+            .child(view_inspector(s, ins, &k, m));
     }
 
     // Hex Two-Tone Shell: raised rounded content panel over deep window canvas.
@@ -181,7 +181,7 @@ pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
                 .fill(k.c.warning.bg)
                 .child(
                     text(format!("Riot is limiting requests · retrying in {secs}s"))
-                        .font(ui_style(k, 12.0))
+                        .font(ui_style(&k, 12.0))
                         .color(k.c.warning.fg),
                 ),
         );
@@ -197,7 +197,7 @@ pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
             .justify_between()
             .center_y()
             .fill(k.c.layer_01)
-            .child(text(msg).font(ui_style(k, 12.0)).color(k.c.text_base));
+            .child(text(msg).font(ui_style(&k, 12.0)).color(k.c.text_base));
 
         let mut actions = row().gap(8.0).center_y();
         if s.undo_dodge.is_some() {
@@ -205,7 +205,7 @@ pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
                 Button::new("Undo")
                     .variant(ButtonVariant::Neutral)
                     .on_press(|s: &mut SpotApp| s.undo_last_dodge_removal())
-                    .build(k),
+                    .build(&k),
             );
         }
         actions = actions.child(
@@ -215,7 +215,7 @@ pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
                     s.toast_message = None;
                     s.undo_dodge = None;
                 })
-                .build(k),
+                .build(&k),
         );
         panel = panel
             .child(el().key("toast-divider").h(0.5).fill(k.c.border_muted))
@@ -232,6 +232,7 @@ pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
     rune_kit::root(window, Vec::new())
 }
 
+/// Minimal, calm Hex-style panel header — no green "Connected" pills or Streamer Mode slop.
 fn view_panel_header(s: &SpotApp, k: &Kit) -> El {
     let route_title = match s.route {
         Route::LiveMatch => "Live Match",
@@ -242,86 +243,43 @@ fn view_panel_header(s: &SpotApp, k: &Kit) -> El {
         Route::Accounts => "Accounts",
         Route::Settings => "Settings",
     };
-    let phase_label = build_phase_pill_text(s);
-    let phase_variant = match s.phase {
-        GamePhase::InGame | GamePhase::PreGame | GamePhase::InQueue { .. } => BadgeVariant::Accent,
-        GamePhase::Menu | GamePhase::PostGame => BadgeVariant::Success,
-        GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. } => BadgeVariant::Subtle,
-    };
 
-    let (privacy_icon, privacy_text, privacy_color) = if s.settings.streamer_mode {
-        (&oc_icons::OUTLINE_EYE_SLASH, "Streamer Mode On", k.c.text_muted)
-    } else {
-        (&oc_icons::OUTLINE_EYE, "Streamer Mode Off", k.c.warning.fg)
-    };
-
-    row()
-        .key("spot-header")
-        .h(48.0)
-        .px(16.0)
-        .justify_between()
-        .center_y()
-        .child(
-            row()
-                .gap(12.0)
-                .center_y()
-                .child(
-                    text(route_title)
-                        .font(ui_medium_style(k, 15.0))
-                        .color(k.c.text_base),
-                )
-                .child(
-                    el().on_press(|s: &mut SpotApp| s.route = Route::LiveMatch)
-                        .child(Badge::new(phase_label).variant(phase_variant).build(k)),
-                ),
-        )
-        .child(
-            row()
-                .gap(6.0)
-                .px(8.0)
-                .py(5.0)
-                .radius(k.radius.md)
-                .center_y()
-                .hover(k.c.hover)
-                .on_press(|s: &mut SpotApp| {
-                    s.route = Route::Settings;
-                    s.settings_category = SettingsCategory::AppearancePrivacy;
-                })
-                .child(icon(privacy_icon, 14.0).color(privacy_color))
-                .child(text(privacy_text).font(ui_style(k, 12.0)).color(privacy_color)),
-        )
-}
-
-fn build_phase_pill_text(s: &SpotApp) -> String {
-    match &s.phase {
+    // Show quiet muted phase context only when actively in Queue / Agent Select / In-Game.
+    let quiet_context = match &s.phase {
         GamePhase::InQueue { queue_id, .. } => {
             let q = s.catalog.queue_display_name(queue_id, "", false);
             if q.is_empty() {
-                "In Queue".to_string()
+                Some("In Queue".to_string())
             } else {
-                format!("In Queue · {q}")
+                Some(format!("In Queue · {q}"))
             }
         }
-        GamePhase::PreGame | GamePhase::InGame => {
-            let mut parts = vec![s.phase.label().to_string()];
-            if let Some(lm) = &s.live_match {
-                if let Some(map) = s.resolve_map_name(&lm.map_id) {
-                    parts.push(map);
-                }
-                let mode_label = s
-                    .catalog
-                    .queue_display_name(&lm.queue_id, &lm.mode_id, lm.is_custom);
-                if !mode_label.is_empty() {
-                    parts.push(mode_label);
-                }
-                if !lm.server_label.is_empty() {
-                    parts.push(lm.server_label.clone());
-                }
-            }
-            parts.join(" · ")
-        }
-        _ => s.phase.label().to_string(),
+        GamePhase::PreGame => Some("Agent Select".to_string()),
+        GamePhase::InGame => Some("In-Game".to_string()),
+        GamePhase::PostGame => Some("Post-Game".to_string()),
+        _ => None,
+    };
+
+    let mut left = row().gap(10.0).center_y().child(
+        text(route_title)
+            .font(ui_medium_style(k, 15.0))
+            .color(k.c.text_base),
+    );
+    if let Some(ctx) = quiet_context {
+        left = left.child(
+            text(format!("·  {ctx}"))
+                .font(ui_style(k, 12.5))
+                .color(k.c.text_muted),
+        );
     }
+
+    row()
+        .key("spot-header")
+        .h(46.0)
+        .px(16.0)
+        .justify_between()
+        .center_y()
+        .child(left)
 }
 
 fn view_sidebar(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {

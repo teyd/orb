@@ -317,17 +317,31 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
     }
     body = body.child(streak);
 
-    // Expandable Match Rows with Agent Portraits
+    // Aligned Tabular Match History (all key stats visible inline per row)
     let mut match_list = col()
         .fill(k.c.layer_01)
         .border(0.5, k.c.border_muted)
         .radius(k.radius.lg)
-        .clip_soft(0.0);
+        .clip_soft(0.0)
+        .child(
+            row()
+                .h(26.0)
+                .px(10.0)
+                .gap(6.0)
+                .center_y()
+                .fill(k.c.layer_02)
+                .child(el().w(24.0).child(text("Res").font(ui_style(k, 10.5)).color(k.c.text_faint)))
+                .child(el().grow(1.0).child(text("Map").font(ui_style(k, 10.5)).color(k.c.text_faint)))
+                .child(el().w(40.0).child(text("Score").font(ui_style(k, 10.5)).color(k.c.text_faint)))
+                .child(el().w(58.0).child(text("K/D/A").font(ui_style(k, 10.5)).color(k.c.text_faint)))
+                .child(el().w(30.0).child(text("ACS").font(ui_style(k, 10.5)).color(k.c.text_faint)))
+                .child(el().w(32.0).child(text("HS%").font(ui_style(k, 10.5)).color(k.c.text_faint)))
+                .child(el().w(34.0).child(text("RR").font(ui_style(k, 10.5)).color(k.c.text_faint))),
+        );
     for (idx, mt) in ins.matches.iter().enumerate() {
         if idx > 0 {
             match_list = match_list.child(el().h(0.5).mx(10.0).fill(k.c.border_muted));
         }
-        let expanded = ins.expanded_match_id.as_deref() == Some(mt.match_id.as_str());
         let map = s
             .resolve_map_name(&mt.map_id)
             .unwrap_or_else(|| "Map".to_string());
@@ -336,75 +350,61 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
             _ => "—".to_string(),
         };
         let kda = format!("{}/{}/{}", mt.kills, mt.deaths, mt.assists);
-        let mid = mt.match_id.clone();
+        let acs = if mt.rounds_played > 0 {
+            format!("{}", (mt.score as f64 / mt.rounds_played as f64).round() as u32)
+        } else {
+            "—".to_string()
+        };
+        let hs = match (mt.headshots, mt.bodyshots, mt.legshots) {
+            (Some(h), Some(b), Some(l)) if h + b + l > 0 => {
+                format!("{:.0}%", (h as f64 / (h + b + l) as f64) * 100.0)
+            }
+            _ => "—".to_string(),
+        };
+        let (rr_str, rr_color) = match mt.rr_delta {
+            Some(d) if d > 0 => (format!("+{d}"), k.c.success.fg),
+            Some(d) if d < 0 => (format!("{d}"), k.c.danger.fg),
+            Some(_) => ("0".to_string(), k.c.text_muted),
+            None => ("—".to_string(), k.c.text_faint),
+        };
 
-        let mut card = col()
+        let row_el = row()
             .key(format!("ins-match-{}", mt.match_id))
+            .h(34.0)
             .px(10.0)
-            .py(7.0)
-            .gap(4.0)
+            .gap(6.0)
+            .center_y()
             .hover(k.c.hover)
-            .on_press(move |s: &mut SpotApp| {
-                if let Some(ins) = &mut s.inspector {
-                    if ins.expanded_match_id.as_deref() == Some(mid.as_str()) {
-                        ins.expanded_match_id = None;
-                    } else {
-                        ins.expanded_match_id = Some(mid.clone());
-                    }
-                }
-            })
+            .child(el().w(24.0).center_y().child(outcome_chip(mt.outcome, k)))
             .child(
                 row()
-                    .justify_between()
+                    .grow(1.0)
+                    .gap(6.0)
                     .center_y()
-                    .child(
-                        row()
-                            .gap(8.0)
-                            .center_y()
-                            .child(agent_portrait(k, s.agent_image(&mt.agent_id), 22.0))
-                            .child(outcome_chip(mt.outcome, k))
-                            .child(text(map).font(ui_medium_style(k, 12.0)).color(k.c.text_base)),
-                    )
-                    .child(
-                        row()
-                            .gap(10.0)
-                            .center_y()
-                            .child(text(score).font(tabular_style(k, 12.0)).color(k.c.text_base))
-                            .child(text(kda).font(tabular_style(k, 12.0)).color(k.c.text_muted)),
-                    ),
+                    .child(agent_portrait(k, s.agent_image(&mt.agent_id), 20.0))
+                    .child(text(map).font(ui_medium_style(k, 12.0)).color(k.c.text_base)),
+            )
+            .child(
+                el().w(40.0)
+                    .child(text(score).font(tabular_style(k, 12.0)).color(k.c.text_base)),
+            )
+            .child(
+                el().w(58.0)
+                    .child(text(kda).font(tabular_style(k, 11.5)).color(k.c.text_muted)),
+            )
+            .child(
+                el().w(30.0)
+                    .child(text(acs).font(tabular_style(k, 11.5)).color(k.c.text_muted)),
+            )
+            .child(
+                el().w(32.0)
+                    .child(text(hs).font(tabular_style(k, 11.5)).color(k.c.text_muted)),
+            )
+            .child(
+                el().w(34.0)
+                    .child(text(rr_str).font(tabular_style(k, 12.0)).color(rr_color)),
             );
-
-        if expanded {
-            let acs = if mt.rounds_played > 0 {
-                format!(
-                    "{}",
-                    (mt.score as f64 / mt.rounds_played as f64).round() as u32
-                )
-            } else {
-                "—".to_string()
-            };
-            let hs = match (mt.headshots, mt.bodyshots, mt.legshots) {
-                (Some(h), Some(b), Some(l)) if h + b + l > 0 => {
-                    format!("{:.0}%", (h as f64 / (h + b + l) as f64) * 100.0)
-                }
-                _ => "—".to_string(),
-            };
-            let rr = match mt.rr_delta {
-                Some(d) if d > 0 => format!("+{d} RR"),
-                Some(d) => format!("{d} RR"),
-                None => "—".to_string(),
-            };
-            card = card.child(
-                row()
-                    .gap(16.0)
-                    .pl(30.0)
-                    .pt(2.0)
-                    .child(text(format!("ACS {acs}")).font(tabular_style(k, 11.0)).color(k.c.text_faint))
-                    .child(text(format!("HS {hs}")).font(tabular_style(k, 11.0)).color(k.c.text_faint))
-                    .child(text(format!("RR {rr}")).font(tabular_style(k, 11.0)).color(k.c.text_faint)),
-            );
-        }
-        match_list = match_list.child(card);
+        match_list = match_list.child(row_el);
     }
     if !ins.matches.is_empty() {
         body = body.child(match_list);
@@ -446,7 +446,7 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
         body = body.child(rename_box);
     }
 
-    // Radically simplified Dodge List: single web Switch + optional Note input (NO reasons!)
+    // Radically simplified Dodge List: clean stacked toggle row + optional Note input (NO reasons!)
     if s.settings.dodge_list_enabled {
         let is_flagged = record.as_ref().and_then(|r| r.dodge.as_ref()).is_some();
 
@@ -457,12 +457,33 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
             .padding(12.0)
             .gap(10.0)
             .child(
-                Switch::new(is_flagged)
-                    .web()
-                    .label("Dodge List")
-                    .description("Flag this player locally across all accounts.")
-                    .on_toggle(|s: &mut SpotApp| s.toggle_dodge_for_inspector())
-                    .build(k),
+                row()
+                    .gap(12.0)
+                    .justify_between()
+                    .center_y()
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .gap(2.0)
+                            .child(
+                                text("Dodge List")
+                                    .font(ui_medium_style(k, 13.0))
+                                    .color(k.c.text_base),
+                            )
+                            .child(
+                                text("Flag this player locally across all accounts.")
+                                    .font(ui_style(k, 12.0))
+                                    .color(k.c.text_muted),
+                            ),
+                    )
+                    .child(
+                        Switch::new(is_flagged)
+                            .web()
+                            .label("Dodge List")
+                            .hide_label()
+                            .on_toggle(|s: &mut SpotApp| s.toggle_dodge_for_inspector())
+                            .build(k),
+                    ),
             );
 
         if is_flagged && proj.can_show_note {
@@ -497,7 +518,7 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
 
     col()
         .key("player-inspector")
-        .w(432.0)
+        .w(440.0)
         .fill(k.c.bg_base)
         .child(header)
         .child(el().h(0.5).fill(k.c.border_muted))

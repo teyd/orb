@@ -109,6 +109,7 @@ pub struct SpotApp {
     pub agent_images: HashMap<String, Image>,
     pub tier_images: HashMap<u32, Image>,
     pub shop_images: HashMap<String, Image>,
+    pub map_images: HashMap<String, Image>,
 
     pub shop: Option<ShopSnapshot>,
     pub shop_loading: bool,
@@ -197,6 +198,7 @@ impl Default for SpotApp {
             agent_images: HashMap::new(),
             tier_images: HashMap::new(),
             shop_images: HashMap::new(),
+            map_images: HashMap::new(),
             shop: None,
             shop_loading: false,
             friends: Vec::new(),
@@ -313,6 +315,53 @@ impl SpotApp {
                 }
             }
         }
+
+        // Load cached map listViewIcon banner PNGs if present.
+        let maps_dir = root.join("maps");
+        if let Ok(entries) = std::fs::read_dir(&maps_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) == Some("png")
+                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                {
+                    let key = stem.to_ascii_lowercase();
+                    if let std::collections::hash_map::Entry::Vacant(e) =
+                        self.map_images.entry(key)
+                    {
+                        let img = cache.file_scaled(&path, 520.0, 2.0);
+                        if wait_sync {
+                            let _ = img.wait();
+                        }
+                        e.insert(img);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn map_image(&self, map_id: &str) -> Option<&Image> {
+        if map_id.is_empty() {
+            return None;
+        }
+        if let Some(name) = self.resolve_map_name(map_id) {
+            let key: String = name
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            if let Some(img) = self.map_images.get(&key) {
+                return Some(img);
+            }
+        }
+        let direct: String = map_id
+            .rsplit('/')
+            .next()
+            .unwrap_or(map_id)
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        self.map_images.get(&direct)
     }
 
     pub fn shop_image(&self, id: &str) -> Option<&Image> {
@@ -711,6 +760,7 @@ pub static SCENES: &[(&str, fn(&mut SpotApp))] = &[
     ("accounts", scene_accounts),
     ("dodge_list", scene_dodge_list),
     ("settings", scene_settings_links),
+    ("settings_features", scene_settings_features),
     ("settings_about", scene_settings_about),
 ];
 
@@ -1019,6 +1069,12 @@ fn scene_dodge_list(s: &mut SpotApp) {
         .filter_map(|p| p.record.clone())
         .filter(|r| r.dodge.is_some())
         .collect();
+}
+
+fn scene_settings_features(s: &mut SpotApp) {
+    scene_menu(s);
+    s.route = Route::Settings;
+    s.settings_category = SettingsCategory::Features;
 }
 
 fn scene_settings_links(s: &mut SpotApp) {

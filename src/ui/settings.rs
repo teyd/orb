@@ -66,61 +66,106 @@ pub fn view_settings(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         )
 }
 
+fn setting_toggle_row(
+    title: &str,
+    description: &str,
+    checked: bool,
+    on_toggle: impl Fn(&mut SpotApp) + 'static,
+    k: &Kit,
+) -> El {
+    row()
+        .py(4.0)
+        .gap(20.0)
+        .justify_between()
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .gap(3.0)
+                .child(
+                    text(title)
+                        .font(ui_medium_style(k, 13.5))
+                        .color(k.c.text_base),
+                )
+                .child(
+                    text(description)
+                        .wrap()
+                        .font(ui_style(k, 12.0))
+                        .color(k.c.text_muted),
+                ),
+        )
+        .child(
+            Switch::new(checked)
+                .web()
+                .label(title)
+                .hide_label()
+                .on_toggle(on_toggle)
+                .build(k),
+        )
+}
+
 fn view_general(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     settings_card(
         "General",
         k,
         m,
         vec![
-            Switch::new(s.settings.autostart)
-                .web()
-                .label("Windows Autostart")
-                .description("Launch Spot automatically when signing into Windows.")
-                .on_toggle(|s: &mut SpotApp| {
+            setting_toggle_row(
+                "Windows Autostart",
+                "Launch Spot automatically when signing into Windows.",
+                s.settings.autostart,
+                |s: &mut SpotApp| {
                     let target = !s.settings.autostart;
                     s.settings.autostart = target;
                     let _ = rune::set_login_item(target);
                     s.persist_settings();
-                })
-                .build(k),
-            Switch::new(s.settings.start_minimized)
-                .web()
-                .label("Start Minimized to Tray")
-                .description("Keep Spot in the Windows system tray on launch.")
-                .on_toggle(|s: &mut SpotApp| {
+                },
+                k,
+            ),
+            setting_toggle_row(
+                "Start Minimized to Tray",
+                "Keep Spot in the Windows system tray on launch.",
+                s.settings.start_minimized,
+                |s: &mut SpotApp| {
                     s.settings.start_minimized = !s.settings.start_minimized;
                     s.persist_settings();
-                })
-                .build(k),
-            Switch::new(s.settings.auto_updates)
-                .web()
-                .label("Automatic Updates (Velopack)")
-                .description("Check for and stage delta updates from GitHub Releases automatically.")
-                .on_toggle(|s: &mut SpotApp| {
+                },
+                k,
+            ),
+            setting_toggle_row(
+                "Automatic Updates (Velopack)",
+                "Check for and stage delta updates from GitHub Releases automatically.",
+                s.settings.auto_updates,
+                |s: &mut SpotApp| {
                     s.settings.auto_updates = !s.settings.auto_updates;
                     s.persist_settings();
-                })
-                .build(k),
+                },
+                k,
+            ),
         ],
     )
 }
 
 fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     let mat_row = row()
+        .py(4.0)
+        .gap(20.0)
         .justify_between()
         .center_y()
         .child(
             col()
-                .gap(2.0)
+                .grow(1.0)
+                .gap(3.0)
                 .child(
                     text("Window Material")
-                        .font(ui_medium_style(k, 13.0))
+                        .font(ui_medium_style(k, 13.5))
                         .color(k.c.text_base),
                 )
                 .child(
-                    text("Mica applies to the deep shell on supported Windows 11 builds.")
+                    text("Solid Dark renders crisp neutral surfaces; Mica applies translucent Windows 11 backdrop to the outer shell.")
+                        .wrap()
                         .font(ui_style(k, 12.0))
-                        .color(k.c.text_faint),
+                        .color(k.c.text_muted),
                 ),
         )
         .child(
@@ -159,20 +204,24 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         );
 
     let density_row = row()
+        .py(4.0)
+        .gap(20.0)
         .justify_between()
         .center_y()
         .child(
             col()
-                .gap(2.0)
+                .grow(1.0)
+                .gap(3.0)
                 .child(
                     text("UI Density")
-                        .font(ui_medium_style(k, 13.0))
+                        .font(ui_medium_style(k, 13.5))
                         .color(k.c.text_base),
                 )
                 .child(
                     text("Compact fits all 10 match rows comfortably without scrolling.")
+                        .wrap()
                         .font(ui_style(k, 12.0))
-                        .color(k.c.text_faint),
+                        .color(k.c.text_muted),
                 ),
         )
         .child(
@@ -211,13 +260,11 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         k,
         m,
         vec![
-            Switch::new(s.settings.streamer_mode)
-                .web()
-                .label("Respect Streamer Mode (Default: On)")
-                .description(
-                    "Masks Incognito players as their Agent name across Live Match, directories, search, and links. Turn Off to reveal real Riot IDs.",
-                )
-                .on_toggle(|s: &mut SpotApp| {
+            setting_toggle_row(
+                "Respect Streamer Mode",
+                "Masks Incognito players as their Agent name across Live Match, directories, search, and links. Turn Off to reveal real Riot IDs.",
+                s.settings.streamer_mode,
+                |s: &mut SpotApp| {
                     s.settings.streamer_mode = !s.settings.streamer_mode;
                     if s.settings.streamer_mode {
                         s.search_edit = TextEdit::default();
@@ -226,8 +273,9 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         }
                     }
                     s.persist_settings();
-                })
-                .build(k),
+                },
+                k,
+            ),
             mat_row,
             density_row,
         ],
@@ -236,20 +284,24 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
 
 fn view_features(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     let depth_row = row()
+        .py(4.0)
+        .gap(20.0)
         .justify_between()
         .center_y()
         .child(
             col()
-                .gap(2.0)
+                .grow(1.0)
+                .gap(3.0)
                 .child(
                     text("Match History Depth")
-                        .font(ui_medium_style(k, 13.0))
+                        .font(ui_medium_style(k, 13.5))
                         .color(k.c.text_base),
                 )
                 .child(
                     text("Recent competitive games aggregated when inspecting a player.")
+                        .wrap()
                         .font(ui_style(k, 12.0))
-                        .color(k.c.text_faint),
+                        .color(k.c.text_muted),
                 ),
         )
         .child(
@@ -265,27 +317,24 @@ fn view_features(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         k,
         m,
         vec![
-            Switch::new(s.settings.dodge_list_enabled)
-                .web()
-                .label("Dodge List")
-                .description(
-                    "Flag players locally with notes across all accounts. Disabling hides the UI while preserving saved records.",
-                )
-                .on_toggle(|s: &mut SpotApp| {
+            setting_toggle_row(
+                "Dodge List",
+                "Flag players locally with notes across all accounts. Disabling hides the UI while preserving saved records.",
+                s.settings.dodge_list_enabled,
+                |s: &mut SpotApp| {
                     s.settings.dodge_list_enabled = !s.settings.dodge_list_enabled;
                     if !s.settings.dodge_list_enabled && s.route == Route::DodgeList {
                         s.route = Route::LiveMatch;
                     }
                     s.persist_settings();
-                })
-                .build(k),
-            Switch::new(s.settings.rename_history_enabled)
-                .web()
-                .label("Rename History Tracking")
-                .description(
-                    "Track Riot ID changes by immutable PUUID across all local accounts. Disabling stops recording while preserving saved records.",
-                )
-                .on_toggle(|s: &mut SpotApp| {
+                },
+                k,
+            ),
+            setting_toggle_row(
+                "Rename History Tracking",
+                "Track Riot ID changes by immutable PUUID across all local accounts. Disabling stops recording while preserving saved records.",
+                s.settings.rename_history_enabled,
+                |s: &mut SpotApp| {
                     s.settings.rename_history_enabled = !s.settings.rename_history_enabled;
                     if let Some(tx) = &s.cmd_tx {
                         let _ = tx.send(RiotCommand::SetTrackRenames(
@@ -293,19 +342,21 @@ fn view_features(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         ));
                     }
                     s.persist_settings();
-                })
-                .build(k),
-            Switch::new(s.settings.dodge_toast_enabled && s.settings.dodge_list_enabled)
-                .web()
-                .label("Dodge List Windows Notifications")
-                .description("Post a count-only Windows toast when a flagged player enters your match.")
-                .on_toggle(|s: &mut SpotApp| {
+                },
+                k,
+            ),
+            setting_toggle_row(
+                "Dodge List Windows Notifications",
+                "Post a count-only Windows toast when a flagged player enters your match.",
+                s.settings.dodge_toast_enabled && s.settings.dodge_list_enabled,
+                |s: &mut SpotApp| {
                     if s.settings.dodge_list_enabled {
                         s.settings.dodge_toast_enabled = !s.settings.dodge_toast_enabled;
                         s.persist_settings();
                     }
-                })
-                .build(k),
+                },
+                k,
+            ),
             depth_row,
         ],
     )

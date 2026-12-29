@@ -1,4 +1,4 @@
-use rune::{Color, El, ScrollSpec, col, el, icon, row, text};
+use rune::{Color, El, ScrollSpec, SurfaceFit, col, el, icon, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit};
 use rune_theme_opencode::icons as oc_icons;
 
@@ -281,6 +281,67 @@ fn view_menu(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     root.child(self_card).child(last_match_section)
 }
 
+fn view_map_banner(
+    s: &SpotApp,
+    map_id: &str,
+    queue_label: &str,
+    server: &str,
+    right_badge: Option<String>,
+    k: &Kit,
+) -> El {
+    let map_name = s
+        .resolve_map_name(map_id)
+        .unwrap_or_else(|| "Unknown Map".to_string());
+    let mut meta_parts: Vec<&str> = Vec::new();
+    if !queue_label.is_empty() {
+        meta_parts.push(queue_label);
+    }
+    if !server.is_empty() {
+        meta_parts.push(server);
+    }
+    let meta = meta_parts.join("  ·  ");
+
+    let mut overlay = row()
+        .grow(1.0)
+        .h(76.0)
+        .px(18.0)
+        .fill(Color::srgb(0x09090B).alpha(0.68))
+        .justify_between()
+        .center_y()
+        .child(
+            col()
+                .gap(3.0)
+                .child(
+                    text(map_name)
+                        .font(ui_medium_style(k, 18.0))
+                        .color(k.c.text_base),
+                )
+                .child(
+                    text(meta)
+                        .font(ui_style(k, 12.5))
+                        .color(k.c.text_muted),
+                ),
+        );
+
+    if let Some(badge) = right_badge {
+        overlay = overlay.child(Badge::new(badge).variant(BadgeVariant::Subtle).build(k));
+    }
+
+    let mut banner = el()
+        .key("map-splash-banner")
+        .h(76.0)
+        .radius(k.radius.lg)
+        .clip_rounded(k.radius.lg)
+        .fill(k.c.layer_01)
+        .border(0.5, k.c.border_base)
+        .child(overlay);
+
+    if let Some(img) = s.map_image(map_id) {
+        banner = banner.pixels_fit(img.pixels(), SurfaceFit::Fill);
+    }
+    banner
+}
+
 fn view_pregame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     let Some(lm) = &s.live_match else {
         return view_menu(s, k, m);
@@ -290,12 +351,28 @@ fn view_pregame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         Some((locked, total)) => format!("Enemy locks {locked}/{total}"),
         None => "Enemy locks unavailable".to_string(),
     };
+    let queue_label = s
+        .catalog
+        .queue_display_name(&lm.queue_id, &lm.mode_id, lm.is_custom);
+    let banner = view_map_banner(
+        s,
+        &lm.map_id,
+        &queue_label,
+        &lm.server_label,
+        Some(enemy_pill),
+        k,
+    );
 
     let mut table = col()
         .fill(k.c.layer_01)
         .border(0.5, k.c.border_muted)
         .radius(k.radius.lg)
         .clip_soft(0.0)
+        .child(plain_section_header(
+            &format!("Allies ({})", lm.players.len()),
+            k,
+            m,
+        ))
         .child(roster_header_row(k, m));
 
     for (idx, player) in lm.players.iter().enumerate() {
@@ -307,21 +384,7 @@ fn view_pregame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
 
     col()
         .gap(m.group_gap)
-        .child(
-            row()
-                .justify_between()
-                .center_y()
-                .child(
-                    text(format!("Allies ({})", lm.players.len()))
-                        .font(ui_medium_style(k, 14.0))
-                        .color(k.c.text_base),
-                )
-                .child(
-                    Badge::new(enemy_pill)
-                        .variant(BadgeVariant::Subtle)
-                        .build(k),
-                ),
-        )
+        .child(banner)
         .child(table)
         .child(
             text("Enemy identities appear when the match loads.")
@@ -334,6 +397,11 @@ fn view_ingame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     let Some(lm) = &s.live_match else {
         return view_menu(s, k, m);
     };
+
+    let queue_label = s
+        .catalog
+        .queue_display_name(&lm.queue_id, &lm.mode_id, lm.is_custom);
+    let banner = view_map_banner(s, &lm.map_id, &queue_label, &lm.server_label, None, k);
 
     let active_players: Vec<&RosterPlayer> = lm
         .players
@@ -454,7 +522,7 @@ fn view_ingame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         }
     }
 
-    col().gap(m.group_gap).child(container)
+    col().gap(m.group_gap).child(banner).child(container)
 }
 
 fn plain_section_header(title: &str, k: &Kit, m: DensityMetrics) -> El {
@@ -523,10 +591,10 @@ fn roster_header_row(k: &Kit, m: DensityMetrics) -> El {
     row()
         .h(28.0)
         .px(m.cell_inset)
-        .gap(10.0)
+        .gap(8.0)
         .center_y()
         .child(
-            el().w(44.0)
+            el().w(36.0)
                 .child(text("Agent").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
         .child(
@@ -534,15 +602,19 @@ fn roster_header_row(k: &Kit, m: DensityMetrics) -> El {
                 .child(text("Player").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
         .child(
-            el().w(116.0)
-                .child(text("Current").font(ui_style(k, 11.0)).color(k.c.text_faint)),
+            el().w(126.0)
+                .child(text("Current rank").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
         .child(
-            el().w(56.0)
-                .child(text("Peak").font(ui_style(k, 11.0)).color(k.c.text_faint)),
+            el().w(40.0)
+                .child(text("RR").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
         .child(
-            el().w(44.0)
+            el().w(112.0)
+                .child(text("Peak rank").font(ui_style(k, 11.0)).color(k.c.text_faint)),
+        )
+        .child(
+            el().w(34.0)
                 .child(text("Lvl").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
 }
@@ -582,7 +654,7 @@ fn roster_player_row(
     } else {
         agent_portrait(k, s.agent_image(&p.character_id), m.portrait_size)
     };
-    let agent_cell = el().w(44.0).center_y().child(portrait);
+    let agent_cell = el().w(36.0).center_y().child(portrait);
 
     // Player identity: Name in medium, #Tag in muted; Streamer Mode uses subtle eye-slash icon (no pill).
     let mut name_row = row().gap(6.0).center_y();
@@ -621,7 +693,7 @@ fn roster_player_row(
         name_row = name_row.child(
             text("You")
                 .font(ui_style(k, 11.0))
-                .color(k.c.text_faint),
+                .color(k.c.text_accent),
         );
     }
 
@@ -637,42 +709,63 @@ fn roster_player_row(
         }
     }
 
-    // Current Rank PNG icon + tabular RR
+    // Current Rank PNG icon + full rank tier name (Astra 6.3 table layout)
     let current_cell = if p.mmr_loading && p.current_rank.is_none() {
-        el().w(116.0)
+        el().w(126.0)
             .child(text("…").font(ui_style(k, 12.0)).color(k.c.text_faint))
     } else if let Some(r) = &p.current_rank {
         if r.is_unranked() {
             row()
-                .w(116.0)
+                .w(126.0)
                 .gap(6.0)
                 .center_y()
                 .child(rank_icon(k, s.tier_image(0), m.tier_size, "—"))
                 .child(text("Unranked").font(ui_style(k, 12.0)).color(k.c.text_faint))
         } else {
-            let rr_str = r
-                .rr
-                .map(|rr| format!("{rr} RR"))
-                .unwrap_or_else(|| r.short_name().to_string());
             row()
-                .w(116.0)
+                .w(126.0)
                 .gap(6.0)
                 .center_y()
                 .child(rank_icon(k, s.tier_image(r.tier), m.tier_size, r.short_name()))
-                .child(text(rr_str).font(tabular_style(k, 12.0)).color(k.c.text_base))
+                .child(
+                    text(r.tier_name())
+                        .font(ui_style(k, 12.0))
+                        .color(k.c.text_base),
+                )
         }
     } else {
-        el().w(116.0)
+        el().w(126.0)
             .child(text("—").font(ui_style(k, 12.0)).color(k.c.text_faint))
     };
 
-    // Peak Rank PNG icon alone (clean & scannable)
+    // Dedicated RR column (tabular numerals)
+    let rr_text = p
+        .current_rank
+        .as_ref()
+        .filter(|r| !r.is_unranked())
+        .and_then(|r| r.rr)
+        .map(|rr| rr.to_string())
+        .unwrap_or_else(|| "—".to_string());
+    let rr_cell = el().w(40.0).child(
+        text(rr_text)
+            .font(tabular_style(k, 12.0))
+            .color(k.c.text_base),
+    );
+
+    // Peak Rank PNG icon + tier name
     let peak_cell = if let Some(pk) = &p.peak_rank {
-        el().w(56.0)
+        row()
+            .w(112.0)
+            .gap(6.0)
             .center_y()
             .child(rank_icon(k, s.tier_image(pk.tier), m.tier_size, pk.short_name()))
+            .child(
+                text(pk.tier_name())
+                    .font(ui_style(k, 11.5))
+                    .color(k.c.text_muted),
+            )
     } else {
-        el().w(56.0)
+        el().w(112.0)
             .child(text("—").font(ui_style(k, 12.0)).color(k.c.text_faint))
     };
 
@@ -693,7 +786,7 @@ fn roster_player_row(
         .min_h(m.roster_row_h)
         .px(m.cell_inset)
         .py(5.0)
-        .gap(10.0)
+        .gap(8.0)
         .center_y()
         .fill(row_bg)
         .hover(k.c.hover)
@@ -703,9 +796,10 @@ fn roster_player_row(
         .child(agent_cell)
         .child(el().grow(1.0).child(name_row))
         .child(current_cell)
+        .child(rr_cell)
         .child(peak_cell)
         .child(
-            el().w(44.0).child(
+            el().w(34.0).child(
                 text(level_text)
                     .font(tabular_style(k, 12.0))
                     .color(k.c.text_muted),
