@@ -17,7 +17,7 @@ pub fn view_live_match(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         GamePhase::WaitingForValorant { local_alias } => {
             view_waiting(s, k, m, local_alias.as_deref())
         }
-        GamePhase::Menu | GamePhase::PostGame => view_menu(s, k, m),
+        GamePhase::Menu | GamePhase::PostGame | GamePhase::InQueue { .. } => view_menu(s, k, m),
         GamePhase::PreGame => view_pregame(s, k, m),
         GamePhase::InGame => view_ingame(s, k, m),
     };
@@ -234,10 +234,51 @@ fn view_menu(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
             )
     };
 
-    col()
-        .gap(m.group_gap)
-        .child(self_card)
-        .child(last_match_section)
+    let mut root = col().gap(m.group_gap);
+
+    if let GamePhase::InQueue {
+        queue_id,
+        party_size,
+    } = &s.phase
+    {
+        let queue_name = s.catalog.queue_display_name(queue_id, "", false);
+        let title = if queue_name.is_empty() {
+            "Searching for Match…".to_string()
+        } else {
+            format!("In Queue · {queue_name}")
+        };
+        let party_label = party_size
+            .map(|(sz, max)| format!("Party {sz}/{max}"))
+            .unwrap_or_else(|| "Matchmaking".to_string());
+        root = root.child(
+            row()
+                .key("in-queue-banner")
+                .fill(k.c.info.bg)
+                .border(0.5, k.c.info.border)
+                .radius(k.radius.lg)
+                .px(m.page_inset)
+                .py(12.0)
+                .justify_between()
+                .center_y()
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(text(title).font(ui_medium_style(k, 14.0)).color(k.c.info.fg))
+                        .child(
+                            text("Agent Select will appear here automatically once a match is found.")
+                                .font(ui_style(k, 12.0))
+                                .color(k.c.text_muted),
+                        ),
+                )
+                .child(
+                    Badge::new(party_label)
+                        .variant(BadgeVariant::Accent)
+                        .build(k),
+                ),
+        );
+    }
+
+    root.child(self_card).child(last_match_section)
 }
 
 fn view_pregame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {

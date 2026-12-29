@@ -10,6 +10,10 @@ pub enum GamePhase {
         local_alias: Option<String>,
     },
     Menu,
+    InQueue {
+        queue_id: String,
+        party_size: Option<(u32, u32)>,
+    },
     PreGame,
     InGame,
     PostGame,
@@ -20,7 +24,8 @@ impl GamePhase {
         match self {
             Self::WaitingForRiot => "Waiting for Riot Client",
             Self::WaitingForValorant { .. } => "Waiting for VALORANT",
-            Self::Menu => "Connected (Menu)",
+            Self::Menu => "Connected · Menu",
+            Self::InQueue { .. } => "In Queue",
             Self::PreGame => "Agent Select",
             Self::InGame => "In-Game",
             Self::PostGame => "Post-Game",

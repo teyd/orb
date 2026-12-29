@@ -175,6 +175,7 @@ pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
     if let Some(secs) = s.rate_limit_banner {
         panel = panel.child(
             row()
+                .key("rate-limit-banner")
                 .px(16.0)
                 .py(6.0)
                 .fill(k.c.warning.bg)
@@ -190,6 +191,7 @@ pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
 
     if let Some(msg) = &s.toast_message {
         let bar = row()
+            .key("toast-bar")
             .px(16.0)
             .py(8.0)
             .justify_between()
@@ -216,7 +218,7 @@ pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
                 .build(k),
         );
         panel = panel
-            .child(el().h(0.5).fill(k.c.border_muted))
+            .child(el().key("toast-divider").h(0.5).fill(k.c.border_muted))
             .child(bar.child(actions));
     }
 
@@ -242,7 +244,7 @@ fn view_panel_header(s: &SpotApp, k: &Kit) -> El {
     };
     let phase_label = build_phase_pill_text(s);
     let phase_variant = match s.phase {
-        GamePhase::InGame | GamePhase::PreGame => BadgeVariant::Accent,
+        GamePhase::InGame | GamePhase::PreGame | GamePhase::InQueue { .. } => BadgeVariant::Accent,
         GamePhase::Menu | GamePhase::PostGame => BadgeVariant::Success,
         GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. } => BadgeVariant::Subtle,
     };
@@ -291,7 +293,15 @@ fn view_panel_header(s: &SpotApp, k: &Kit) -> El {
 }
 
 fn build_phase_pill_text(s: &SpotApp) -> String {
-    match s.phase {
+    match &s.phase {
+        GamePhase::InQueue { queue_id, .. } => {
+            let q = s.catalog.queue_display_name(queue_id, "", false);
+            if q.is_empty() {
+                "In Queue".to_string()
+            } else {
+                format!("In Queue · {q}")
+            }
+        }
         GamePhase::PreGame | GamePhase::InGame => {
             let mut parts = vec![s.phase.label().to_string()];
             if let Some(lm) = &s.live_match {

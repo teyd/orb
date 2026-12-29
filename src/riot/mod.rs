@@ -2,7 +2,7 @@ pub mod api;
 pub mod local;
 pub mod static_data;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -694,13 +694,17 @@ async fn run_service_loop(
                                             });
                                         });
                                     }
-                                } else if current_phase != GamePhase::Menu && current_phase != GamePhase::PostGame {
-                                    current_phase = GamePhase::Menu;
-                                    push_event(&events, &waker, RiotEvent::PhaseChanged {
-                                        phase: GamePhase::Menu,
-                                        self_puuid: Some(auth.self_puuid.clone()),
-                                        self_riot_id: None,
-                                    });
+                                } else if current_phase != GamePhase::PostGame {
+                                    // In MENUS: inspect local presence to distinguish Menu vs InQueue (MATCHMAKING).
+                                    let detected = detect_menu_or_queue_phase(&auth.self_puuid).await;
+                                    if current_phase != detected {
+                                        current_phase = detected.clone();
+                                        push_event(&events, &waker, RiotEvent::PhaseChanged {
+                                            phase: detected,
+                                            self_puuid: Some(auth.self_puuid.clone()),
+                                            self_riot_id: None,
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -772,11 +776,7 @@ async fn bootstrap_session(
                 && let Some(priv_b64) = p.private.as_deref()
                 && let Some(parsed) = parse_valorant_private_presence(priv_b64)
             {
-                initial_phase = match parsed.session_loop_state.as_deref() {
-                    Some("PREGAME") => GamePhase::PreGame,
-                    Some("INGAME") => GamePhase::InGame,
-                    _ => GamePhase::Menu,
-                };
+                initial_phase = phase_from_parsed_presence(&parsed);
             }
         }
     }
@@ -815,7 +815,7 @@ async fn run_local_ws_listener(
         }
     }
 
-    let mut seen_phases = HashSet::new();
+    let mut last_phase: Option<GamePhase> = None;
     while let Some(Ok(msg)) = ws.next().await {
         let Message::Text(text) = msg else { continue };
         let Ok(arr) = serde_json::from_str::<serde_json::Value>(&text) else {
@@ -837,14 +837,10 @@ async fn run_local_ws_listener(
                 }
                 if let Some(priv_b64) = p.get("private").and_then(|x| x.as_str())
                     && let Some(parsed) = parse_valorant_private_presence(priv_b64)
-                    && let Some(state_str) = parsed.session_loop_state
                 {
-                    let phase = match state_str.as_str() {
-                        "PREGAME" => GamePhase::PreGame,
-                        "INGAME" => GamePhase::InGame,
-                        _ => GamePhase::Menu,
-                    };
-                    if seen_phases.insert(state_str) {
+                    let phase = phase_from_parsed_presence(&parsed);
+                    if last_phase.as_ref() != Some(&phase) {
+                        last_phase = Some(phase.clone());
                         push_event(
                             &events,
                             &waker,
@@ -860,6 +856,49 @@ async fn run_local_ws_listener(
         }
         let _ = (&remote, &seasons, &storage, track_renames);
     }
+}
+
+fn phase_from_parsed_presence(parsed: &local::ParsedPresence) -> GamePhase {
+    match parsed.session_loop_state.as_deref() {
+        Some("PREGAME") => GamePhase::PreGame,
+        Some("INGAME") => GamePhase::InGame,
+        _ => {
+            if parsed
+                .party_state
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case("MATCHMAKING"))
+            {
+                let party_size = match (parsed.party_size, parsed.max_party_size) {
+                    (Some(s), Some(m)) => Some((s, m)),
+                    _ => None,
+                };
+                GamePhase::InQueue {
+                    queue_id: parsed.queue_id.clone().unwrap_or_default(),
+                    party_size,
+                }
+            } else {
+                GamePhase::Menu
+            }
+        }
+    }
+}
+
+async fn detect_menu_or_queue_phase(self_puuid: &str) -> GamePhase {
+    if let Ok(lf) = LockfileData::read_default()
+        && let Ok(local) = LocalRiotClient::new(lf)
+        && let Ok(presences) = local.fetch_presences().await
+    {
+        for p in presences.presences {
+            if p.puuid.eq_ignore_ascii_case(self_puuid)
+                && p.product == "valorant"
+                && let Some(priv_b64) = p.private.as_deref()
+                && let Some(parsed) = parse_valorant_private_presence(priv_b64)
+            {
+                return phase_from_parsed_presence(&parsed);
+            }
+        }
+    }
+    GamePhase::Menu
 }
 
 fn build_pregame_snapshot(

@@ -679,6 +679,7 @@ impl SpotApp {
 pub static SCENES: &[(&str, fn(&mut SpotApp))] = &[
     ("waiting", scene_waiting),
     ("menu", scene_menu),
+    ("in_queue", scene_in_queue),
     ("pregame", scene_pregame),
     ("ingame", scene_ingame),
     ("custom_2v2", scene_custom_2v2),
@@ -909,6 +910,14 @@ fn scene_menu(s: &mut SpotApp) {
         season_name: Some("Episode 8 · Act 2".into()),
     });
     s.self_recent_matches = synthetic_matches();
+}
+
+fn scene_in_queue(s: &mut SpotApp) {
+    scene_menu(s);
+    s.phase = GamePhase::InQueue {
+        queue_id: "competitive".into(),
+        party_size: Some((2, 5)),
+    };
 }
 
 fn scene_pregame(s: &mut SpotApp) {

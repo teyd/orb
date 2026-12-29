@@ -252,6 +252,7 @@ pub struct LocalPresence {
 #[derive(Debug, Clone, Default)]
 pub struct ParsedPresence {
     pub session_loop_state: Option<String>,
+    pub party_state: Option<String>,
     pub queue_id: Option<String>,
     pub party_id: Option<String>,
     pub map_id: Option<String>,
@@ -281,9 +282,17 @@ pub fn parse_valorant_private_presence(b64: &str) -> Option<ParsedPresence> {
         })
         .map(str::to_owned);
 
+    let party_state = v
+        .pointer("/partyPresenceData/partyState")
+        .and_then(|x| x.as_str())
+        .or_else(|| v.get("partyState").and_then(|x| x.as_str()))
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
     let queue_id = v
         .pointer("/matchPresenceData/queueId")
         .and_then(|x| x.as_str())
+        .or_else(|| v.pointer("/partyPresenceData/queueId").and_then(|x| x.as_str()))
         .or_else(|| v.get("queueId").and_then(|x| x.as_str()))
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
@@ -325,6 +334,7 @@ pub fn parse_valorant_private_presence(b64: &str) -> Option<ParsedPresence> {
 
     Some(ParsedPresence {
         session_loop_state,
+        party_state,
         queue_id,
         party_id,
         map_id,
