@@ -290,7 +290,7 @@ async fn run_service_loop(
                         &events,
                         &waker,
                         RiotEvent::PhaseChanged {
-                            phase: initial_phase,
+                            phase: initial_phase.clone(),
                             self_puuid: Some(auth.self_puuid.clone()),
                             self_riot_id: self_riot_id.clone(),
                         },
@@ -334,6 +334,53 @@ async fn run_service_loop(
                                 peak: ranks.peak,
                             },
                         );
+                    }
+                    // Immediately hydrate active Pre-Game or In-Game match if Spot was launched mid-match!
+                    match initial_phase {
+                        GamePhase::PreGame => {
+                            if let Ok(mid) = remote.get_pregame_match_id(&auth).await {
+                                active_pregame_id = Some(mid.clone());
+                                if let Ok(pg) = remote.get_pregame_match(&auth, &mid).await {
+                                    if !pg.queue_id.is_empty() {
+                                        last_queue_id = pg.queue_id.clone();
+                                    }
+                                    let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &cached_ranks, &storage);
+                                    let puuids: Vec<String> = snap.players.iter().map(|p| p.puuid.clone()).collect();
+                                    push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
+                                    enrich_players(
+                                        Arc::clone(&remote),
+                                        Arc::clone(&storage),
+                                        auth.clone(),
+                                        seasons.clone(),
+                                        puuids,
+                                        track_renames,
+                                        Arc::clone(&events),
+                                        waker.clone(),
+                                    );
+                                }
+                            }
+                        }
+                        GamePhase::InGame => {
+                            if let Ok(mid) = remote.get_coregame_match_id(&auth).await {
+                                last_core_match_id = Some(mid.clone());
+                                if let Ok(cg) = remote.get_coregame_match(&auth, &mid).await {
+                                    let snap = build_coregame_snapshot(&cg, &auth.self_puuid, &last_queue_id, &cached_ranks, &storage);
+                                    let puuids: Vec<String> = snap.players.iter().map(|p| p.puuid.clone()).collect();
+                                    push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
+                                    enrich_players(
+                                        Arc::clone(&remote),
+                                        Arc::clone(&storage),
+                                        auth.clone(),
+                                        seasons.clone(),
+                                        puuids,
+                                        track_renames,
+                                        Arc::clone(&events),
+                                        waker.clone(),
+                                    );
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                     active_auth = Some(auth);
                     // Spawn local WS listener that notifies us on phase/RMS changes.
@@ -599,7 +646,7 @@ async fn run_service_loop(
                     } else if let Ok(sess) = remote.get_session(auth).await {
                         match sess.loop_state.as_str() {
                             "PREGAME" => {
-                                if current_phase != GamePhase::PreGame {
+                                if current_phase != GamePhase::PreGame || active_pregame_id.is_none() {
                                     current_phase = GamePhase::PreGame;
                                     push_event(&events, &waker, RiotEvent::PhaseChanged {
                                         phase: GamePhase::PreGame,
@@ -631,7 +678,7 @@ async fn run_service_loop(
                             }
                             "INGAME" => {
                                 active_pregame_id = None;
-                                if current_phase != GamePhase::InGame {
+                                if current_phase != GamePhase::InGame || last_core_match_id.is_none() {
                                     current_phase = GamePhase::InGame;
                                     push_event(&events, &waker, RiotEvent::PhaseChanged {
                                         phase: GamePhase::InGame,
