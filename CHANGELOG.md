@@ -1,3 +1,12 @@
+## Orb 0.5.1
+
+### SQLite
+
+- Speed up player lookups, recent players and the Dodge List. Save lobby names in one transaction.
+- Avoid reloading 200 matches on rank updates and Dodge List edits.
+- Preserve privacy flags during name refreshes and keep late live updates from replacing completed match results.
+- Upgrade existing databases automatically. The new indexes use additional disk space and can make individual player writes slower.
+
 ## Orb 0.5.0
 
 ### new
