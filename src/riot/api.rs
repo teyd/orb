@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use futures_util::future::try_join_all;
 use reqwest::{Client, Method, StatusCode};
 use serde::Deserialize;
 use thiserror::Error;
@@ -253,8 +254,13 @@ impl RemoteRiotClient {
             .pool_max_idle_per_host(8)
             .pool_idle_timeout(Duration::from_secs(90))
             .tcp_nodelay(true)
+            .tcp_keepalive(Some(Duration::from_secs(30)))
+            .gzip(true)
+            .zstd(true)
             .http2_adaptive_window(true)
             .http2_keep_alive_interval(Some(Duration::from_secs(20)))
+            .http2_keep_alive_timeout(Duration::from_secs(10))
+            .http2_keep_alive_while_idle(true)
             .build()?;
         Ok(Self { http })
     }
@@ -398,6 +404,7 @@ impl RemoteRiotClient {
     }
 
     /// Resolve Riot IDs in safe chunks of 10 (Riot's name-service can drop entries above ~10).
+    /// Multiple chunks (e.g., 12-player Deathmatch) execute concurrently over HTTP/2.
     pub async fn batch_name_service(
         &self,
         auth: &RiotSessionAuth,
@@ -407,11 +414,24 @@ impl RemoteRiotClient {
             return Ok(Vec::new());
         }
         let url = format!("{}/name-service/v2/players", auth.pd_base());
-        let mut all = Vec::with_capacity(puuids.len());
-        for chunk in puuids.chunks(10) {
-            let body = serde_json::to_string(chunk)?;
+        if puuids.len() <= 10 {
+            let body = serde_json::to_string(puuids)?;
             let bytes = self.send_bytes(Method::PUT, &url, auth, Some(body)).await?;
-            let mut entries: Vec<NameServiceEntry> = serde_json::from_slice(&bytes)?;
+            return Ok(serde_json::from_slice(&bytes)?);
+        }
+
+        let chunk_futs = puuids.chunks(10).map(|chunk| {
+            let url = url.as_str();
+            async move {
+                let body = serde_json::to_string(chunk)?;
+                let bytes = self.send_bytes(Method::PUT, url, auth, Some(body)).await?;
+                let entries: Vec<NameServiceEntry> = serde_json::from_slice(&bytes)?;
+                Ok::<Vec<NameServiceEntry>, RiotApiError>(entries)
+            }
+        });
+        let chunk_results = try_join_all(chunk_futs).await?;
+        let mut all = Vec::with_capacity(puuids.len());
+        for mut entries in chunk_results {
             all.append(&mut entries);
         }
         Ok(all)

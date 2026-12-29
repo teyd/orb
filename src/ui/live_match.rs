@@ -716,6 +716,33 @@ fn roster_player_row(
         name_row = name_row.child(icon(&ICON_FLAG, 14.0).color(k.c.warning.fg));
     }
 
+    // Verified Live Twitch stream indicator (strictly suppressed when Streamer Mode masks player).
+    if !proj.is_masked
+        && let Some(stream) = s.twitch_stream(&p.puuid)
+    {
+        let (label, bg, fg) = if stream.high_confidence {
+            (
+                "LIVE",
+                Color::srgb(0x9146FF).alpha(0.22),
+                Color::srgb(0xBF94FF),
+            )
+        } else {
+            (
+                "Live",
+                Color::srgb(0x9146FF).alpha(0.14),
+                Color::srgb(0xAEAEAE),
+            )
+        };
+        name_row = name_row.child(
+            el().px(5.0)
+                .py(1.0)
+                .radius(4.0)
+                .fill(bg)
+                .border(0.5, Color::srgb(0x9146FF).alpha(0.45))
+                .child(text(label).font(ui_medium_style(k, 10.0)).color(fg)),
+        );
+    }
+
     // Current Rank PNG icon + tier name (110px fixed, immediately after Player).
     let current_cell = if p.mmr_loading && p.current_rank.is_none() {
         el().w(110.0)

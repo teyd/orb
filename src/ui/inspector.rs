@@ -236,6 +236,62 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
             .child(text(lvl_str).font(tabular_style(k, 12.0)).color(k.c.text_faint)),
     );
 
+    // Verified Live Twitch stream card (never displayed when Streamer Mode masks this player).
+    if !proj.is_masked
+        && let Some(stream) = s.twitch_stream(&ins.puuid)
+    {
+        let stream_url = stream.url();
+        let meta_line = if stream.high_confidence {
+            format!("Live on Twitch · twitch.tv/{} · {} viewers", stream.login, stream.viewers_count)
+        } else {
+            format!("Possible stream · twitch.tv/{} · {} viewers", stream.login, stream.viewers_count)
+        };
+        body = body.child(
+            row()
+                .key("inspector-twitch-live")
+                .fill(rune::Color::srgb(0x9146FF).alpha(0.12))
+                .border(0.5, rune::Color::srgb(0x9146FF).alpha(0.42))
+                .radius(k.radius.md)
+                .px(12.0)
+                .py(8.0)
+                .gap(10.0)
+                .justify_between()
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(meta_line)
+                                .min_w(0.0)
+                                .shrink()
+                                .truncate()
+                                .font(ui_medium_style(k, 12.0))
+                                .color(rune::Color::srgb(0xBF94FF)),
+                        )
+                        .child(
+                            text(&stream.title)
+                                .min_w(0.0)
+                                .shrink()
+                                .truncate()
+                                .font(ui_style(k, 11.5))
+                                .color(k.c.text_muted),
+                        ),
+                )
+                .child(
+                    Button::new("Watch")
+                        .variant(ButtonVariant::Neutral)
+                        .on_press(move |s: &mut SpotApp| {
+                            if let Err(e) = platform::open_external_url(&stream_url) {
+                                s.toast_message = Some(e);
+                            }
+                        })
+                        .build(k),
+                ),
+        );
+    }
+
     // Window & loading status
     let status_text = if let Some(secs) = ins.rate_limited_secs {
         format!("Riot is limiting requests · retrying in {secs}s")

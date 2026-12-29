@@ -141,44 +141,43 @@ fn view_match_list(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     let queues_cycle = queues.clone();
 
     let toolbar = row()
+        .justify_between()
         .center_y()
-        .gap(8.0)
+        .gap(12.0)
         .child(
-            el().w(148.0).child(
-                text(summary_text)
-                    .font(tabular_style(k, 12.5))
-                    .color(k.c.text_muted),
-            ),
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    TextInput::new(&s.history_search_edit)
+                        .width(Some(240.0))
+                        .placeholder("Search map or player…")
+                        .on_edit(|s: &mut SpotApp| &mut s.history_search_edit)
+                        .build(k),
+                )
+                .child(
+                    Button::new(acc_btn_label)
+                        .variant(ButtonVariant::Neutral)
+                        .on_press(move |s: &mut SpotApp| {
+                            s.history_account_filter =
+                                cycle_filter(s.history_account_filter.as_deref(), &accounts_cycle);
+                        })
+                        .build(k),
+                )
+                .child(
+                    Button::new(queue_btn_label)
+                        .variant(ButtonVariant::Neutral)
+                        .on_press(move |s: &mut SpotApp| {
+                            s.history_queue_filter =
+                                cycle_filter(s.history_queue_filter.as_deref(), &queues_cycle);
+                        })
+                        .build(k),
+                ),
         )
         .child(
-            el().w(144.0).child(
-                Button::new(acc_btn_label)
-                    .variant(ButtonVariant::Neutral)
-                    .on_press(move |s: &mut SpotApp| {
-                        s.history_account_filter =
-                            cycle_filter(s.history_account_filter.as_deref(), &accounts_cycle);
-                    })
-                    .build(k),
-            ),
-        )
-        .child(
-            el().w(112.0).child(
-                Button::new(queue_btn_label)
-                    .variant(ButtonVariant::Neutral)
-                    .on_press(move |s: &mut SpotApp| {
-                        s.history_queue_filter =
-                            cycle_filter(s.history_queue_filter.as_deref(), &queues_cycle);
-                    })
-                    .build(k),
-            ),
-        )
-        .child(
-            el().grow(1.0).min_w(0.0).child(
-                TextInput::new(&s.history_search_edit)
-                    .placeholder("Search map or player…")
-                    .on_edit(|s: &mut SpotApp| &mut s.history_search_edit)
-                    .build(k),
-            ),
+            text(summary_text)
+                .font(tabular_style(k, 12.0))
+                .color(k.c.text_faint),
         );
 
     let list_body = if s.recorded_matches.is_empty() {
@@ -633,7 +632,16 @@ fn detail_player_row(s: &SpotApp, p: &RecordedMatchPlayer, k: &Kit, m: DensityMe
 }
 
 fn queue_label(s: &SpotApp, rec: &RecordedMatch) -> String {
-    s.catalog.queue_display_name(&rec.queue_id, "", false)
+    let resolved = s.catalog.queue_display_name(&rec.queue_id, "", false);
+    if !resolved.is_empty() {
+        resolved
+    } else if rec.is_ffa {
+        "Deathmatch".to_string()
+    } else if !rec.queue_id.is_empty() {
+        rec.queue_id.clone()
+    } else {
+        "Unrated".to_string()
+    }
 }
 
 fn cycle_filter(current: Option<&str>, options: &[String]) -> Option<String> {

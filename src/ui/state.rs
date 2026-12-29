@@ -8,9 +8,9 @@ use tokio::sync::mpsc;
 use crate::config::ConfigFile;
 use crate::models::{
     AliasObservation, AppSettings, DodgeEntry, ExternalTool, FriendEntry, FriendStatus, GamePhase,
-    MatchOutcome, MatchSummary, NightMarketOffer, ParticipantRole, PlayerRecord, RankInfo,
-    RecordedMatch, RecordedMatchPlayer, SavedAccount, SelectionState, ShopBundle, ShopOfferItem,
-    ShopSnapshot, TeamSide, WalletBalances, WindowMaterial,
+    MatchOutcome, MatchSummary, NightMarketOffer, ParticipantRole, PlayerRecord, ProjectedIdentity,
+    RankInfo, RecordedMatch, RecordedMatchPlayer, SavedAccount, SelectionState, ShopBundle,
+    ShopOfferItem, ShopSnapshot, TeamSide, TwitchStreamInfo, WalletBalances, WindowMaterial,
 };
 use crate::platform;
 use crate::riot::static_data::StaticCatalog;
@@ -134,6 +134,8 @@ pub struct SpotApp {
     pub self_recent_matches: Vec<MatchSummary>,
 
     pub live_match: Option<LiveMatchSnapshot>,
+    pub twitch_streams: HashMap<String, TwitchStreamInfo>,
+    pub twitch_checked_keys: HashSet<String>,
     pub catalog: StaticCatalog,
     pub inspector: Option<InspectorState>,
     pub next_inspector_gen: u64,
@@ -227,6 +229,8 @@ impl Default for SpotApp {
             self_peak_rank: None,
             self_recent_matches: Vec::new(),
             live_match: None,
+            twitch_streams: HashMap::new(),
+            twitch_checked_keys: HashSet::new(),
             catalog,
             inspector: None,
             next_inspector_gen: 1,
@@ -403,6 +407,54 @@ impl SpotApp {
         }
     }
 
+    pub fn twitch_stream(&self, puuid: &str) -> Option<&TwitchStreamInfo> {
+        if !self.settings.twitch_live_enabled {
+            return None;
+        }
+        self.twitch_streams.get(&puuid.to_ascii_lowercase())
+    }
+
+    /// Trigger a single batched Twitch GQL lookup for unmasked players in the active match.
+    pub fn trigger_twitch_check_for_live_match(&mut self) {
+        if self.is_fixture_scene || !self.settings.twitch_live_enabled {
+            return;
+        }
+        let Some(lm) = &self.live_match else { return };
+        let Some(tx) = &self.cmd_tx else { return };
+
+        let mut to_check: Vec<(String, String, String)> = Vec::new();
+        for p in &lm.players {
+            let Some(rec) = &p.record else { continue };
+            if rec.game_name.is_empty() {
+                continue;
+            }
+            let riot_id = rec.riot_id();
+            let proj = ProjectedIdentity::project(
+                Some(&riot_id),
+                None,
+                p.incognito,
+                p.account_level,
+                p.hide_account_level,
+                self.settings.streamer_mode,
+            );
+            // Streamer Mode privacy: never query Twitch for masked Incognito players.
+            if proj.is_masked {
+                continue;
+            }
+            let key = format!("{}:{}", lm.match_id, p.puuid.to_ascii_lowercase());
+            if self.twitch_checked_keys.insert(key) {
+                to_check.push((
+                    p.puuid.to_ascii_lowercase(),
+                    rec.game_name.clone(),
+                    rec.tag_line.clone(),
+                ));
+            }
+        }
+        if !to_check.is_empty() {
+            let _ = tx.send(RiotCommand::CheckTwitchStreams(to_check));
+        }
+    }
+
     pub fn record_live_match_snapshot(&mut self) {
         if self.is_fixture_scene || self.phase != GamePhase::InGame {
             return;
@@ -440,12 +492,26 @@ impl SpotApp {
                 assists: None,
             })
             .collect();
+        let queue_resolved = if !lm.queue_id.is_empty() {
+            lm.queue_id.clone()
+        } else {
+            let q = self
+                .catalog
+                .queue_display_name(&lm.queue_id, &lm.mode_id, lm.is_custom);
+            if !q.is_empty() {
+                q
+            } else if lm.is_ffa {
+                "deathmatch".to_string()
+            } else {
+                lm.mode_id.clone()
+            }
+        };
         let rec = RecordedMatch {
             match_id: lm.match_id.clone(),
             self_puuid: self_puuid.to_ascii_lowercase(),
             self_riot_id: self.self_riot_id.clone().unwrap_or_default(),
             map_id: lm.map_id.clone(),
-            queue_id: lm.queue_id.clone(),
+            queue_id: queue_resolved,
             server_label: lm.server_label.clone(),
             is_ffa: lm.is_ffa,
             self_team: lm.self_team,
@@ -728,6 +794,7 @@ impl SpotApp {
                             }
                         }
                     }
+                    self.trigger_twitch_check_for_live_match();
                 }
                 RiotEvent::MatchUpdated(snap) => {
                     if self.settings.dodge_list_enabled && self.settings.dodge_toast_enabled {
@@ -746,6 +813,12 @@ impl SpotApp {
                     }
                     self.live_match = Some(snap);
                     self.record_live_match_snapshot();
+                    self.trigger_twitch_check_for_live_match();
+                }
+                RiotEvent::TwitchStreamsLoaded(found) => {
+                    for (puuid, info) in found {
+                        self.twitch_streams.insert(puuid.to_ascii_lowercase(), info);
+                    }
                 }
                 RiotEvent::PlayerRankLoaded {
                     puuid,
@@ -1165,6 +1238,26 @@ fn scene_ingame(s: &mut SpotApp) {
     ins.matches = synthetic_matches();
     ins.expanded_match_id = Some("m-2".into());
     s.inspector = Some(ins);
+    s.twitch_streams.insert(
+        "e-3".into(),
+        TwitchStreamInfo {
+            login: "skyrun_val".into(),
+            display_name: "SkyRUN".into(),
+            title: "EU Radiant Grind · !sens".into(),
+            viewers_count: 184,
+            high_confidence: true,
+        },
+    );
+    s.twitch_streams.insert(
+        "p-3".into(),
+        TwitchStreamInfo {
+            login: "finn_one".into(),
+            display_name: "Finn".into(),
+            title: "Ascendant / Diamond Ranked".into(),
+            viewers_count: 42,
+            high_confidence: true,
+        },
+    );
 }
 
 fn scene_dodge_list(s: &mut SpotApp) {

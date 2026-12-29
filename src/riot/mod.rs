@@ -1,22 +1,24 @@
 pub mod api;
 pub mod local;
 pub mod static_data;
+pub mod twitch;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, stream};
 use notify::{EventKind, RecursiveMode, Watcher};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
 use crate::config::ConfigFile;
 use crate::models::{
     AppSettings, FriendEntry, FriendStatus, GamePhase, MatchSummary, ParticipantRole, PlayerRecord,
-    RankInfo, SavedAccount, SelectionState, ShopSnapshot, TeamSide,
+    RankInfo, SavedAccount, SelectionState, ShopSnapshot, TeamSide, TwitchStreamInfo,
 };
 use crate::platform;
 use crate::riot::api::{RemoteRiotClient, RiotApiError, RiotSessionAuth, SeasonMetadata, parse_match_summary};
@@ -75,6 +77,7 @@ pub enum RiotCommand {
     RefreshStaticData,
     CheckUpdates,
     SetTrackRenames(bool),
+    CheckTwitchStreams(Vec<(String, String, String)>),
 }
 
 /// Events sent from the background Riot service to the Rune UI thread.
@@ -109,6 +112,7 @@ pub enum RiotEvent {
     ShopLoaded(ShopSnapshot),
     FriendsLoaded(Vec<FriendEntry>),
     AccountsUpdated(Vec<SavedAccount>),
+    TwitchStreamsLoaded(HashMap<String, TwitchStreamInfo>),
     StaticCatalogUpdated {
         catalog: StaticCatalog,
         refreshed: bool,
@@ -153,6 +157,175 @@ pub fn spawn_riot_service(
         .expect("failed to spawn Riot background thread");
 
     (cmd_tx, event_queue)
+}
+
+const MMR_CACHE_TTL: Duration = Duration::from_secs(60);
+const HTTP2_CONCURRENCY_LIMIT: usize = 4;
+
+/// Shared monotonic cooldown gate so any `429 Retry-After` pauses all concurrent HTTP/2 tasks
+/// without hammering Riot APIs.
+#[derive(Clone)]
+struct SharedRateLimiter {
+    epoch: Instant,
+    until_ms: Arc<AtomicU64>,
+}
+
+impl SharedRateLimiter {
+    fn new() -> Self {
+        Self {
+            epoch: Instant::now(),
+            until_ms: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
+    }
+
+    /// Record a `429 Retry-After` cooldown (clamped to `[2, 30]` seconds) and return the clamped wait.
+    fn record_429(&self, retry_after_secs: u64) -> u64 {
+        let wait_secs = retry_after_secs.clamp(2, 30);
+        let target_ms = self.now_ms().saturating_add(wait_secs * 1000);
+        self.until_ms.fetch_max(target_ms, Ordering::AcqRel);
+        wait_secs
+    }
+
+    fn remaining_duration(&self) -> Option<Duration> {
+        let rem_ms = self
+            .until_ms
+            .load(Ordering::Acquire)
+            .saturating_sub(self.now_ms());
+        (rem_ms > 0).then(|| Duration::from_millis(rem_ms))
+    }
+
+    fn remaining_secs(&self) -> Option<u64> {
+        self.remaining_duration()
+            .map(|d| d.as_secs().max(1))
+    }
+
+    async fn wait_until_clear(&self) {
+        while let Some(rem) = self.remaining_duration() {
+            tokio::time::sleep(rem).await;
+        }
+    }
+}
+
+type MatchFlightPayload = Option<Arc<Vec<u8>>>;
+type MatchFlightMap = HashMap<String, watch::Receiver<Option<MatchFlightPayload>>>;
+
+/// Single-flight deduplicator for `GET /match-details/v1/matches/{id}` so shared matches across
+/// players or rapid back-and-forth clicks never issue duplicate network requests.
+#[derive(Clone, Default)]
+struct MatchInFlightDeduper {
+    in_flight: Arc<Mutex<MatchFlightMap>>,
+}
+
+enum MatchFlightRole {
+    Leader(MatchFlightGuard),
+    Follower(watch::Receiver<Option<MatchFlightPayload>>),
+}
+
+struct MatchFlightGuard {
+    match_id: String,
+    tx: Option<watch::Sender<Option<MatchFlightPayload>>>,
+    map: Arc<Mutex<MatchFlightMap>>,
+}
+
+impl MatchFlightGuard {
+    fn complete(mut self, payload: MatchFlightPayload) {
+        if let Ok(mut guard) = self.map.lock() {
+            guard.remove(&self.match_id);
+        }
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(payload));
+        }
+    }
+}
+
+impl Drop for MatchFlightGuard {
+    fn drop(&mut self) {
+        if self.tx.is_some() {
+            if let Ok(mut guard) = self.map.lock() {
+                guard.remove(&self.match_id);
+            }
+            // Dropping `tx` wakes any followers with `Err(RecvError)` so they never hang.
+            self.tx.take();
+        }
+    }
+}
+
+impl MatchInFlightDeduper {
+    fn acquire(&self, match_id: &str) -> MatchFlightRole {
+        let mut guard = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(rx) = guard.get(match_id) {
+            return MatchFlightRole::Follower(rx.clone());
+        }
+        let (tx, rx) = watch::channel(None);
+        guard.insert(match_id.to_string(), rx);
+        MatchFlightRole::Leader(MatchFlightGuard {
+            match_id: match_id.to_string(),
+            tx: Some(tx),
+            map: Arc::clone(&self.in_flight),
+        })
+    }
+}
+
+#[derive(Clone)]
+struct CachedMmrEntry {
+    current: Option<RankInfo>,
+    peak: Option<RankInfo>,
+    fetched_at: Instant,
+}
+
+/// In-memory TTL cache for player MMR responses, keyed by lowercased PUUID.
+#[derive(Clone, Default)]
+struct MmrTtlCache {
+    entries: Arc<Mutex<HashMap<String, CachedMmrEntry>>>,
+}
+
+impl MmrTtlCache {
+    fn get_fresh(
+        &self,
+        puuid: &str,
+        ttl: Duration,
+    ) -> Option<(Option<RankInfo>, Option<RankInfo>)> {
+        let key = puuid.to_ascii_lowercase();
+        let guard = self.entries.lock().ok()?;
+        let entry = guard.get(&key)?;
+        (entry.fetched_at.elapsed() < ttl).then(|| (entry.current.clone(), entry.peak.clone()))
+    }
+
+    fn get_with_freshness(
+        &self,
+        puuid: &str,
+        ttl: Duration,
+    ) -> Option<(Option<RankInfo>, Option<RankInfo>, bool)> {
+        let key = puuid.to_ascii_lowercase();
+        let guard = self.entries.lock().ok()?;
+        let entry = guard.get(&key)?;
+        Some((
+            entry.current.clone(),
+            entry.peak.clone(),
+            entry.fetched_at.elapsed() < ttl,
+        ))
+    }
+
+    fn insert(&self, puuid: &str, current: Option<RankInfo>, peak: Option<RankInfo>) {
+        let key = puuid.to_ascii_lowercase();
+        if let Ok(mut guard) = self.entries.lock() {
+            guard.insert(
+                key,
+                CachedMmrEntry {
+                    current,
+                    peak,
+                    fetched_at: Instant::now(),
+                },
+            );
+        }
+    }
 }
 
 fn push_event(queue: &Arc<Mutex<Vec<RiotEvent>>>, waker: &rune::Waker, event: RiotEvent) {
@@ -238,7 +411,9 @@ async fn run_service_loop(
     let mut current_phase = GamePhase::WaitingForRiot;
     let mut last_queue_id = String::new();
     let mut last_core_match_id: Option<String> = None;
-    let mut cached_ranks: HashMap<String, (Option<RankInfo>, Option<RankInfo>)> = HashMap::new();
+    let mmr_cache = MmrTtlCache::default();
+    let rate_limiter = SharedRateLimiter::new();
+    let match_deduper = MatchInFlightDeduper::default();
 
     let mut reconnect_tick = tokio::time::interval(Duration::from_secs(3));
     let mut pregame_poll = tokio::time::interval(Duration::from_millis(1800));
@@ -304,9 +479,10 @@ async fn run_service_loop(
                     );
                     let self_level = level_res.ok().filter(|&l| l > 0);
                     if let Ok(ranks) = ranks_res {
-                        cached_ranks.insert(
-                            auth.self_puuid.clone(),
-                            (ranks.current.clone(), ranks.peak.clone()),
+                        mmr_cache.insert(
+                            &auth.self_puuid,
+                            ranks.current.clone(),
+                            ranks.peak.clone(),
                         );
                         if let Ok(db) = storage.lock() {
                             let (gname, gtag) = self_riot_id
@@ -359,7 +535,7 @@ async fn run_service_loop(
                                     if !pg.queue_id.is_empty() {
                                         last_queue_id = pg.queue_id.clone();
                                     }
-                                    let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &cached_ranks, &storage);
+                                    let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &mmr_cache, &storage);
                                     let puuids: Vec<String> = snap.players.iter().map(|p| p.puuid.clone()).collect();
                                     push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
                                     enrich_players(
@@ -369,6 +545,8 @@ async fn run_service_loop(
                                         seasons.clone(),
                                         puuids,
                                         track_renames,
+                                        mmr_cache.clone(),
+                                        rate_limiter.clone(),
                                         Arc::clone(&events),
                                         waker.clone(),
                                     );
@@ -379,7 +557,7 @@ async fn run_service_loop(
                             if let Ok(mid) = remote.get_coregame_match_id(&auth).await {
                                 last_core_match_id = Some(mid.clone());
                                 if let Ok(cg) = remote.get_coregame_match(&auth, &mid).await {
-                                    let snap = build_coregame_snapshot(&cg, &auth.self_puuid, &last_queue_id, &cached_ranks, &storage);
+                                    let snap = build_coregame_snapshot(&cg, &auth.self_puuid, &last_queue_id, &mmr_cache, &storage);
                                     let puuids: Vec<String> = snap.players.iter().map(|p| p.puuid.clone()).collect();
                                     push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
                                     enrich_players(
@@ -389,6 +567,8 @@ async fn run_service_loop(
                                         seasons.clone(),
                                         puuids,
                                         track_renames,
+                                        mmr_cache.clone(),
+                                        rate_limiter.clone(),
                                         Arc::clone(&events),
                                         waker.clone(),
                                     );
@@ -432,6 +612,21 @@ async fn run_service_loop(
                     RiotCommand::SetTrackRenames(v) => {
                         track_renames = v;
                     }
+                    RiotCommand::CheckTwitchStreams(players) => {
+                        let http = remote.http().clone();
+                        let events_c = Arc::clone(&events);
+                        let waker_c = waker.clone();
+                        tokio::spawn(async move {
+                            let found = twitch::check_live_valorant_streams(&http, &players).await;
+                            if !found.is_empty() {
+                                push_event(
+                                    &events_c,
+                                    &waker_c,
+                                    RiotEvent::TwitchStreamsLoaded(found),
+                                );
+                            }
+                        });
+                    }
                     RiotCommand::RefreshStaticData => {
                         match sync_static_catalog(remote.http(), (!catalog.manifest_id.is_empty()).then_some(&catalog)).await {
                             Ok((new_cat, refreshed)) => {
@@ -465,6 +660,8 @@ async fn run_service_loop(
                         let storage_c = Arc::clone(&storage);
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
+                        let rate_limiter_c = rate_limiter.clone();
+                        let match_deduper_c = match_deduper.clone();
                         tokio::spawn(async move {
                             load_player_history_on_demand(
                                 remote_c,
@@ -473,6 +670,8 @@ async fn run_service_loop(
                                 puuid,
                                 depth,
                                 generation,
+                                rate_limiter_c,
+                                match_deduper_c,
                                 events_c,
                                 waker_c,
                             ).await;
@@ -545,9 +744,9 @@ async fn run_service_loop(
                                 } else {
                                     (String::new(), String::new())
                                 };
-                                let (cur_tier, cur_rr, peak_tier) = cached_ranks
-                                    .get(&auth.self_puuid)
-                                    .map(|(c, p)| {
+                                let (cur_tier, cur_rr, peak_tier) = mmr_cache
+                                    .get_with_freshness(&auth.self_puuid, MMR_CACHE_TTL)
+                                    .map(|(c, p, _)| {
                                         (
                                             c.as_ref().map(|r| r.tier),
                                             c.as_ref().and_then(|r| r.rr),
@@ -639,7 +838,7 @@ async fn run_service_loop(
                         if !pg.queue_id.is_empty() {
                             last_queue_id = pg.queue_id.clone();
                         }
-                        let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &cached_ranks, &storage);
+                        let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &mmr_cache, &storage);
                         push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
                     } else {
                         active_pregame_id = None;
@@ -674,7 +873,7 @@ async fn run_service_loop(
                                             if !pg.queue_id.is_empty() {
                                                 last_queue_id = pg.queue_id.clone();
                                             }
-                                            let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &cached_ranks, &storage);
+                                            let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &mmr_cache, &storage);
                                             let puuids: Vec<String> = snap.players.iter().map(|p| p.puuid.clone()).collect();
                                             push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
                                             enrich_players(
@@ -684,6 +883,8 @@ async fn run_service_loop(
                                                 seasons.clone(),
                                                 puuids,
                                                 track_renames,
+                                                mmr_cache.clone(),
+                                                rate_limiter.clone(),
                                                 Arc::clone(&events),
                                                 waker.clone(),
                                             );
@@ -703,7 +904,7 @@ async fn run_service_loop(
                                     if let Ok(mid) = remote.get_coregame_match_id(auth).await {
                                         last_core_match_id = Some(mid.clone());
                                         if let Ok(cg) = remote.get_coregame_match(auth, &mid).await {
-                                            let snap = build_coregame_snapshot(&cg, &auth.self_puuid, &last_queue_id, &cached_ranks, &storage);
+                                            let snap = build_coregame_snapshot(&cg, &auth.self_puuid, &last_queue_id, &mmr_cache, &storage);
                                             let puuids: Vec<String> = snap.players.iter().map(|p| p.puuid.clone()).collect();
                                             push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
                                             enrich_players(
@@ -713,6 +914,8 @@ async fn run_service_loop(
                                                 seasons.clone(),
                                                 puuids,
                                                 track_renames,
+                                                mmr_cache.clone(),
+                                                rate_limiter.clone(),
                                                 Arc::clone(&events),
                                                 waker.clone(),
                                             );
@@ -736,6 +939,7 @@ async fn run_service_loop(
                                         let ev = Arc::clone(&events);
                                         let wk = waker.clone();
                                         let seas = seasons.clone();
+                                        let cache_c = mmr_cache.clone();
                                         tokio::spawn(async move {
                                             tokio::time::sleep(Duration::from_secs(3)).await;
                                             if let Ok(raw) = r.get_match_details_raw(&a, &last_mid).await
@@ -744,6 +948,11 @@ async fn run_service_loop(
                                                 let _ = db.put_match_payload(&last_mid, "", Utc::now().timestamp(), &raw, Utc::now().timestamp());
                                             }
                                             if let Ok(ranks) = r.get_player_ranks(&a, &a.self_puuid, &seas).await {
+                                                cache_c.insert(
+                                                    &a.self_puuid,
+                                                    ranks.current.clone(),
+                                                    ranks.peak.clone(),
+                                                );
                                                 push_event(&ev, &wk, RiotEvent::SelfRankUpdated {
                                                     current: ranks.current,
                                                     peak: ranks.peak,
@@ -967,7 +1176,7 @@ async fn detect_menu_or_queue_phase(self_puuid: &str) -> GamePhase {
 fn build_pregame_snapshot(
     pg: &api::PregameMatchResponse,
     self_puuid: &str,
-    cached_ranks: &HashMap<String, (Option<RankInfo>, Option<RankInfo>)>,
+    mmr_cache: &MmrTtlCache,
     storage: &Arc<Mutex<Storage>>,
 ) -> LiveMatchSnapshot {
     let db = storage.lock().ok();
@@ -991,10 +1200,9 @@ fn build_pregame_snapshot(
             } else {
                 SelectionState::Selected
             };
-            let (cur, pk) = cached_ranks
-                .get(&p.subject)
-                .cloned()
-                .unwrap_or((None, None));
+            let (cur, pk, is_fresh) = mmr_cache
+                .get_with_freshness(&p.subject, MMR_CACHE_TTL)
+                .unwrap_or((None, None, false));
             let rec = db
                 .as_ref()
                 .and_then(|s| s.get_player_record(&p.subject).ok().flatten());
@@ -1010,7 +1218,7 @@ fn build_pregame_snapshot(
                 hide_account_level: Some(p.player_identity.hide_account_level),
                 current_rank: cur,
                 peak_rank: pk,
-                mmr_loading: true,
+                mmr_loading: !is_fresh,
                 record: rec,
             });
         }
@@ -1035,7 +1243,7 @@ fn build_coregame_snapshot(
     cg: &api::CoreGameMatchResponse,
     self_puuid: &str,
     queue_id: &str,
-    cached_ranks: &HashMap<String, (Option<RankInfo>, Option<RankInfo>)>,
+    mmr_cache: &MmrTtlCache,
     storage: &Arc<Mutex<Storage>>,
 ) -> LiveMatchSnapshot {
     let db = storage.lock().ok();
@@ -1090,10 +1298,9 @@ fn build_coregame_snapshot(
             } else {
                 ParticipantRole::Player
             };
-            let (cur, pk) = cached_ranks
-                .get(&p.subject)
-                .cloned()
-                .unwrap_or((None, None));
+            let (cur, pk, is_fresh) = mmr_cache
+                .get_with_freshness(&p.subject, MMR_CACHE_TTL)
+                .unwrap_or((None, None, false));
             let rec = db
                 .as_ref()
                 .and_then(|s| s.get_player_record(&p.subject).ok().flatten());
@@ -1109,7 +1316,7 @@ fn build_coregame_snapshot(
                 hide_account_level: Some(p.player_identity.hide_account_level),
                 current_rank: cur,
                 peak_rank: pk,
-                mmr_loading: true,
+                mmr_loading: !is_fresh,
                 record: rec,
             }
         })
@@ -1237,84 +1444,199 @@ fn enrich_players(
     seasons: SeasonMetadata,
     puuids: Vec<String>,
     track_renames: bool,
+    mmr_cache: MmrTtlCache,
+    rate_limiter: SharedRateLimiter,
     events: Arc<Mutex<Vec<RiotEvent>>>,
     waker: rune::Waker,
 ) {
     tokio::spawn(async move {
-        // 1. Batch name-service call (chunked by 10 inside batch_name_service) + immediate UI update.
-        if let Ok(entries) = remote.batch_name_service(&auth, &puuids).await {
-            let now = Utc::now().timestamp();
-            let mut resolved_records = Vec::with_capacity(entries.len());
-            if let Ok(mut db) = storage.lock() {
-                for e in entries {
-                    let (gname, gtag) = if !e.game_name.is_empty() {
-                        (e.game_name.as_str(), e.tag_line.as_str())
-                    } else if let Some((n, t)) = e.display_name.split_once('#') {
-                        (n, t)
-                    } else {
-                        (e.display_name.as_str(), "")
-                    };
-                    let _ = db.observe_player(&e.subject, gname, gtag, false, now, track_renames);
-                    if let Ok(Some(rec)) = db.get_player_record(&e.subject) {
-                        resolved_records.push(rec);
-                    }
-                }
-            }
-            if !resolved_records.is_empty() {
-                push_event(&events, &waker, RiotEvent::NamesResolved(resolved_records));
-            }
-            push_event(&events, &waker, RiotEvent::LocalDirectoriesChanged);
-        }
+        // Deduplicate PUUIDs case-insensitively while preserving roster order.
+        let mut seen = HashSet::with_capacity(puuids.len());
+        let unique_puuids: Vec<String> = puuids
+            .into_iter()
+            .filter(|p| seen.insert(p.to_ascii_lowercase()))
+            .collect();
 
-        // 2. Paced MMR requests (~2.5 req/s -> 400ms spacing) to stay safely under Riot rate limits.
-        for puuid in puuids {
-            let mut attempt = 0_u32;
-            loop {
-                match remote.get_player_ranks(&auth, &puuid, &seasons).await {
-                    Ok(ranks) => {
-                        let rec = storage
-                            .lock()
-                            .ok()
-                            .and_then(|db| db.get_player_record(&puuid).ok().flatten());
-                        push_event(
-                            &events,
-                            &waker,
-                            RiotEvent::PlayerRankLoaded {
-                                puuid: puuid.clone(),
-                                current: ranks.current,
-                                peak: ranks.peak,
-                                record: rec,
-                            },
-                        );
-                        break;
+        // Overlap name-service batch resolution and concurrent MMR fetching on the shared HTTP/2 pool.
+        let names_fut = {
+            let remote = Arc::clone(&remote);
+            let storage = Arc::clone(&storage);
+            let auth = auth.clone();
+            let puuids = unique_puuids.clone();
+            let rate_limiter = rate_limiter.clone();
+            let events = Arc::clone(&events);
+            let waker = waker.clone();
+            async move {
+                let mut attempt = 0_u32;
+                let entries_opt = loop {
+                    rate_limiter.wait_until_clear().await;
+                    match remote.batch_name_service(&auth, &puuids).await {
+                        Ok(entries) => break Some(entries),
+                        Err(RiotApiError::RateLimited(secs)) if attempt < 2 => {
+                            attempt += 1;
+                            let wait = rate_limiter.record_429(secs);
+                            push_event(&events, &waker, RiotEvent::RateLimitNotice(Some(wait)));
+                            rate_limiter.wait_until_clear().await;
+                            push_event(&events, &waker, RiotEvent::RateLimitNotice(None));
+                        }
+                        Err(_) => break None,
                     }
-                    Err(RiotApiError::RateLimited(secs)) if attempt < 2 => {
-                        attempt += 1;
-                        push_event(&events, &waker, RiotEvent::RateLimitNotice(Some(secs)));
-                        tokio::time::sleep(Duration::from_secs(secs.clamp(2, 30))).await;
-                        push_event(&events, &waker, RiotEvent::RateLimitNotice(None));
+                };
+                if let Some(entries) = entries_opt {
+                    let now = Utc::now().timestamp();
+                    let mut resolved_records = Vec::with_capacity(entries.len());
+                    if let Ok(mut db) = storage.lock() {
+                        for e in entries {
+                            let (gname, gtag) = if !e.game_name.is_empty() {
+                                (e.game_name.as_str(), e.tag_line.as_str())
+                            } else if let Some((n, t)) = e.display_name.split_once('#') {
+                                (n, t)
+                            } else {
+                                (e.display_name.as_str(), "")
+                            };
+                            let _ = db.observe_player(
+                                &e.subject,
+                                gname,
+                                gtag,
+                                false,
+                                now,
+                                track_renames,
+                            );
+                            if let Ok(Some(rec)) = db.get_player_record(&e.subject) {
+                                resolved_records.push(rec);
+                            }
+                        }
                     }
-                    Err(_) => {
-                        let rec = storage
-                            .lock()
-                            .ok()
-                            .and_then(|db| db.get_player_record(&puuid).ok().flatten());
-                        push_event(
-                            &events,
-                            &waker,
-                            RiotEvent::PlayerRankLoaded {
-                                puuid: puuid.clone(),
-                                current: None,
-                                peak: None,
-                                record: rec,
-                            },
-                        );
-                        break;
+                    if !resolved_records.is_empty() {
+                        push_event(&events, &waker, RiotEvent::NamesResolved(resolved_records));
                     }
+                    push_event(&events, &waker, RiotEvent::LocalDirectoriesChanged);
                 }
             }
-            tokio::time::sleep(Duration::from_millis(400)).await;
-        }
+        };
+
+        let mmr_fut = {
+            let remote = Arc::clone(&remote);
+            let storage = Arc::clone(&storage);
+            let auth = auth.clone();
+            let seasons = seasons.clone();
+            let mmr_cache = mmr_cache.clone();
+            let rate_limiter = rate_limiter.clone();
+            let events = Arc::clone(&events);
+            let waker = waker.clone();
+            async move {
+                // Partition into fresh 60s TTL cache hits vs network misses.
+                let mut to_fetch = Vec::with_capacity(unique_puuids.len());
+                for puuid in unique_puuids {
+                    if let Some((current, peak)) = mmr_cache.get_fresh(&puuid, MMR_CACHE_TTL) {
+                        let rec = storage
+                            .lock()
+                            .ok()
+                            .and_then(|db| db.get_player_record(&puuid).ok().flatten());
+                        push_event(
+                            &events,
+                            &waker,
+                            RiotEvent::PlayerRankLoaded {
+                                puuid,
+                                current,
+                                peak,
+                                record: rec,
+                            },
+                        );
+                    } else {
+                        to_fetch.push(puuid);
+                    }
+                }
+
+                // Fetch remaining PUUIDs concurrently (up to 4 in flight over HTTP/2) with shared 429 cooldown.
+                let mut fetches = stream::iter(to_fetch)
+                    .map(|puuid| {
+                        let remote = Arc::clone(&remote);
+                        let storage = Arc::clone(&storage);
+                        let auth = auth.clone();
+                        let seasons = seasons.clone();
+                        let mmr_cache = mmr_cache.clone();
+                        let rate_limiter = rate_limiter.clone();
+                        let events = Arc::clone(&events);
+                        let waker = waker.clone();
+                        async move {
+                            let mut attempt = 0_u32;
+                            loop {
+                                if let Some(wait) = rate_limiter.remaining_secs() {
+                                    push_event(
+                                        &events,
+                                        &waker,
+                                        RiotEvent::RateLimitNotice(Some(wait)),
+                                    );
+                                    rate_limiter.wait_until_clear().await;
+                                    push_event(&events, &waker, RiotEvent::RateLimitNotice(None));
+                                }
+                                match remote.get_player_ranks(&auth, &puuid, &seasons).await {
+                                    Ok(ranks) => {
+                                        mmr_cache.insert(
+                                            &puuid,
+                                            ranks.current.clone(),
+                                            ranks.peak.clone(),
+                                        );
+                                        let rec = storage
+                                            .lock()
+                                            .ok()
+                                            .and_then(|db| db.get_player_record(&puuid).ok().flatten());
+                                        push_event(
+                                            &events,
+                                            &waker,
+                                            RiotEvent::PlayerRankLoaded {
+                                                puuid,
+                                                current: ranks.current,
+                                                peak: ranks.peak,
+                                                record: rec,
+                                            },
+                                        );
+                                        break;
+                                    }
+                                    Err(RiotApiError::RateLimited(secs)) if attempt < 2 => {
+                                        attempt += 1;
+                                        let wait = rate_limiter.record_429(secs);
+                                        push_event(
+                                            &events,
+                                            &waker,
+                                            RiotEvent::RateLimitNotice(Some(wait)),
+                                        );
+                                        rate_limiter.wait_until_clear().await;
+                                        push_event(
+                                            &events,
+                                            &waker,
+                                            RiotEvent::RateLimitNotice(None),
+                                        );
+                                    }
+                                    Err(_) => {
+                                        let rec = storage
+                                            .lock()
+                                            .ok()
+                                            .and_then(|db| db.get_player_record(&puuid).ok().flatten());
+                                        push_event(
+                                            &events,
+                                            &waker,
+                                            RiotEvent::PlayerRankLoaded {
+                                                puuid,
+                                                current: None,
+                                                peak: None,
+                                                record: rec,
+                                            },
+                                        );
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    })
+                    .buffer_unordered(HTTP2_CONCURRENCY_LIMIT);
+
+                while fetches.next().await.is_some() {}
+            }
+        };
+
+        tokio::join!(names_fut, mmr_fut);
     });
 }
 
@@ -1326,40 +1648,81 @@ async fn load_player_history_on_demand(
     puuid: String,
     depth: usize,
     generation: u64,
+    rate_limiter: SharedRateLimiter,
+    match_deduper: MatchInFlightDeduper,
     events: Arc<Mutex<Vec<RiotEvent>>>,
     waker: rune::Waker,
 ) {
-    let history = match remote.get_match_history(&auth, &puuid, depth).await {
-        Ok(h) => h,
-        Err(RiotApiError::RateLimited(secs)) => {
-            push_event(
-                &events,
-                &waker,
-                RiotEvent::PlayerHistoryProgress {
-                    puuid,
-                    generation,
-                    loaded: 0,
-                    total: 0,
-                    matches: Vec::new(),
-                    rate_limited_secs: Some(secs),
-                },
-            );
-            return;
-        }
-        Err(_) => {
-            push_event(
-                &events,
-                &waker,
-                RiotEvent::PlayerHistoryProgress {
-                    puuid,
-                    generation,
-                    loaded: 0,
-                    total: 0,
-                    matches: Vec::new(),
-                    rate_limited_secs: None,
-                },
-            );
-            return;
+    // Respect any active 429 cooldown before querying match history.
+    let history = {
+        let mut attempt = 0_u32;
+        loop {
+            if let Some(wait) = rate_limiter.remaining_secs() {
+                push_event(
+                    &events,
+                    &waker,
+                    RiotEvent::PlayerHistoryProgress {
+                        puuid: puuid.clone(),
+                        generation,
+                        loaded: 0,
+                        total: 0,
+                        matches: Vec::new(),
+                        rate_limited_secs: Some(wait),
+                    },
+                );
+                rate_limiter.wait_until_clear().await;
+            }
+            match remote.get_match_history(&auth, &puuid, depth).await {
+                Ok(h) => break h,
+                Err(RiotApiError::RateLimited(secs)) if attempt < 1 => {
+                    attempt += 1;
+                    let wait = rate_limiter.record_429(secs);
+                    push_event(
+                        &events,
+                        &waker,
+                        RiotEvent::PlayerHistoryProgress {
+                            puuid: puuid.clone(),
+                            generation,
+                            loaded: 0,
+                            total: 0,
+                            matches: Vec::new(),
+                            rate_limited_secs: Some(wait),
+                        },
+                    );
+                    rate_limiter.wait_until_clear().await;
+                }
+                Err(RiotApiError::RateLimited(secs)) => {
+                    let wait = rate_limiter.record_429(secs);
+                    push_event(
+                        &events,
+                        &waker,
+                        RiotEvent::PlayerHistoryProgress {
+                            puuid,
+                            generation,
+                            loaded: 0,
+                            total: 0,
+                            matches: Vec::new(),
+                            rate_limited_secs: Some(wait),
+                        },
+                    );
+                    return;
+                }
+                Err(_) => {
+                    push_event(
+                        &events,
+                        &waker,
+                        RiotEvent::PlayerHistoryProgress {
+                            puuid,
+                            generation,
+                            loaded: 0,
+                            total: 0,
+                            matches: Vec::new(),
+                            rate_limited_secs: None,
+                        },
+                    );
+                    return;
+                }
+            }
         }
     };
 
@@ -1367,18 +1730,29 @@ async fn load_player_history_on_demand(
     let mut slots: Vec<Option<MatchSummary>> = vec![None; total];
     let mut misses: Vec<(usize, String, String, i64)> = Vec::new();
 
-    // Pass 1: Hydrate ALL SQLite-cached matches instantaneously (0 ms, zero network!).
-    {
-        if let Ok(db) = storage.lock() {
-            for (idx, item) in history.iter().enumerate() {
-                if let Ok(Some(bytes)) = db.get_match_payload(&item.match_id)
-                    && let Some(summary) = parse_match_summary(&bytes, &puuid)
-                {
-                    slots[idx] = Some(summary);
-                } else {
-                    misses.push((idx, item.match_id.clone(), item.queue_id.clone(), item.game_start_time));
-                }
-            }
+    // Pass 1: Instant SQLite batch hydration in ONE `IN (...)` query; release DB lock before zstd + JSON parse.
+    let compressed_hits = {
+        let id_refs: Vec<&str> = history.iter().map(|h| h.match_id.as_str()).collect();
+        storage
+            .lock()
+            .ok()
+            .and_then(|db| db.get_match_payloads_compressed_batch(&id_refs).ok())
+            .unwrap_or_default()
+    };
+
+    for (idx, item) in history.iter().enumerate() {
+        if let Some(zstd_blob) = compressed_hits.get(&item.match_id)
+            && let Ok(raw_bytes) = zstd::stream::decode_all(zstd_blob.as_slice())
+            && let Some(summary) = parse_match_summary(&raw_bytes, &puuid)
+        {
+            slots[idx] = Some(summary);
+        } else {
+            misses.push((
+                idx,
+                item.match_id.clone(),
+                item.queue_id.clone(),
+                item.game_start_time,
+            ));
         }
     }
 
@@ -1387,7 +1761,7 @@ async fn load_player_history_on_demand(
         slots.iter().filter_map(|s| s.clone()).collect()
     };
 
-    // Push cached matches immediately so UI shows results on frame 1!
+    // Emit a single immediate progress event with all cached matches before touching the network!
     push_event(
         &events,
         &waker,
@@ -1401,64 +1775,106 @@ async fn load_player_history_on_demand(
         },
     );
 
-    // Pass 2: Fetch only uncached matches with automatic 429 cooldown recovery (banner auto-clears!).
-    for (idx, match_id, queue_id, start_ms) in misses {
-        let mut attempts = 0u32;
-        let raw_opt = loop {
-            match remote.get_match_details_raw(&auth, &match_id).await {
-                Ok(bytes) => {
-                    if let Ok(db) = storage.lock() {
-                        let _ = db.put_match_payload(
-                            &match_id,
-                            &queue_id,
-                            start_ms / 1000,
-                            &bytes,
-                            Utc::now().timestamp(),
-                        );
-                    }
-                    break Some(bytes);
-                }
-                Err(RiotApiError::RateLimited(secs)) if attempts < 2 => {
-                    attempts += 1;
-                    let wait = secs.clamp(2, 20);
-                    push_event(
-                        &events,
-                        &waker,
-                        RiotEvent::PlayerHistoryProgress {
-                            puuid: puuid.clone(),
-                            generation,
-                            loaded: loaded_count,
-                            total,
-                            matches: collect_ordered(&slots),
-                            rate_limited_secs: Some(wait),
-                        },
-                    );
-                    tokio::time::sleep(Duration::from_secs(wait)).await;
-                    // Auto-clear rate limit notice before retrying!
-                    push_event(
-                        &events,
-                        &waker,
-                        RiotEvent::PlayerHistoryProgress {
-                            puuid: puuid.clone(),
-                            generation,
-                            loaded: loaded_count,
-                            total,
-                            matches: collect_ordered(&slots),
-                            rate_limited_secs: None,
-                        },
-                    );
-                }
-                Err(_) => break None,
-            }
-        };
+    if misses.is_empty() {
+        return;
+    }
 
-        if let Some(raw) = raw_opt
-            && let Some(summary) = parse_match_summary(&raw, &puuid)
-        {
-            slots[idx] = Some(summary);
+    // Pass 2: Bounded concurrent HTTP/2 fetching (up to 4 in flight) with single-flight deduplication
+    // and shared atomic `429 Retry-After` coordination.
+    let mut fetch_stream = stream::iter(misses)
+        .map(|(idx, match_id, queue_id, start_ms)| {
+            let remote = Arc::clone(&remote);
+            let storage = Arc::clone(&storage);
+            let auth = auth.clone();
+            let puuid = puuid.clone();
+            let rate_limiter = rate_limiter.clone();
+            let match_deduper = match_deduper.clone();
+            let events = Arc::clone(&events);
+            let waker = waker.clone();
+            async move {
+                let raw_arc: Option<Arc<Vec<u8>>> = match match_deduper.acquire(&match_id) {
+                    MatchFlightRole::Follower(mut rx) => {
+                        match rx.wait_for(|v| v.is_some()).await {
+                            Ok(val) => val.clone().flatten(),
+                            Err(_) => storage
+                                .lock()
+                                .ok()
+                                .and_then(|db| db.get_match_payload(&match_id).ok().flatten())
+                                .map(Arc::new),
+                        }
+                    }
+                    MatchFlightRole::Leader(guard) => {
+                        // Double-check SQLite in case a previous leader completed right before acquire.
+                        let cached = storage
+                            .lock()
+                            .ok()
+                            .and_then(|db| db.get_match_payload(&match_id).ok().flatten());
+                        if let Some(bytes) = cached {
+                            let arc = Arc::new(bytes);
+                            guard.complete(Some(Arc::clone(&arc)));
+                            Some(arc)
+                        } else {
+                            let mut attempts = 0_u32;
+                            let fetched = loop {
+                                if let Some(wait) = rate_limiter.remaining_secs() {
+                                    push_event(
+                                        &events,
+                                        &waker,
+                                        RiotEvent::RateLimitNotice(Some(wait)),
+                                    );
+                                    rate_limiter.wait_until_clear().await;
+                                    push_event(&events, &waker, RiotEvent::RateLimitNotice(None));
+                                }
+                                match remote.get_match_details_raw(&auth, &match_id).await {
+                                    Ok(bytes) => {
+                                        if let Ok(db) = storage.lock() {
+                                            let _ = db.put_match_payload(
+                                                &match_id,
+                                                &queue_id,
+                                                start_ms / 1000,
+                                                &bytes,
+                                                Utc::now().timestamp(),
+                                            );
+                                        }
+                                        break Some(Arc::new(bytes));
+                                    }
+                                    Err(RiotApiError::RateLimited(secs)) if attempts < 2 => {
+                                        attempts += 1;
+                                        let wait = rate_limiter.record_429(secs);
+                                        push_event(
+                                            &events,
+                                            &waker,
+                                            RiotEvent::RateLimitNotice(Some(wait)),
+                                        );
+                                        rate_limiter.wait_until_clear().await;
+                                        push_event(
+                                            &events,
+                                            &waker,
+                                            RiotEvent::RateLimitNotice(None),
+                                        );
+                                    }
+                                    Err(_) => break None,
+                                }
+                            };
+                            guard.complete(fetched.clone());
+                            fetched
+                        }
+                    }
+                };
+
+                let summary = raw_arc
+                    .as_deref()
+                    .and_then(|raw| parse_match_summary(raw, &puuid));
+                (idx, summary)
+            }
+        })
+        .buffer_unordered(HTTP2_CONCURRENCY_LIMIT);
+
+    while let Some((idx, summary)) = fetch_stream.next().await {
+        if let Some(s) = summary {
+            slots[idx] = Some(s);
         }
         loaded_count += 1;
-
         push_event(
             &events,
             &waker,
@@ -1468,10 +1884,9 @@ async fn load_player_history_on_demand(
                 loaded: loaded_count,
                 total,
                 matches: collect_ordered(&slots),
-                rate_limited_secs: None,
+                rate_limited_secs: rate_limiter.remaining_secs(),
             },
         );
-        tokio::time::sleep(Duration::from_millis(280)).await;
     }
 }
 
@@ -1548,4 +1963,87 @@ fn start_lockfile_watcher(
     .ok()?;
     watcher.watch(&dir, RecursiveMode::NonRecursive).ok()?;
     Some(watcher)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_rate_limiter_clamps_and_monotonic_max() {
+        let limiter = SharedRateLimiter::new();
+        assert!(limiter.remaining_secs().is_none());
+
+        assert_eq!(limiter.record_429(1), 2);
+        assert!(limiter.remaining_secs().is_some());
+
+        assert_eq!(limiter.record_429(120), 30);
+        let rem = limiter.remaining_secs().unwrap();
+        assert!(rem >= 29 && rem <= 30);
+    }
+
+    #[test]
+    fn mmr_ttl_cache_respects_ttl_and_case_insensitivity() {
+        let cache = MmrTtlCache::default();
+        let rank = RankInfo {
+            tier: 21,
+            rr: Some(45),
+            leaderboard_rank: None,
+            season_id: None,
+            season_name: None,
+        };
+        cache.insert("AbCd-1234", Some(rank.clone()), Some(rank));
+
+        let hit = cache.get_fresh("abcd-1234", Duration::from_secs(60));
+        assert!(hit.is_some());
+        assert_eq!(hit.unwrap().0.unwrap().tier, 21);
+
+        // Zero TTL forces expiration.
+        assert!(cache.get_fresh("abcd-1234", Duration::ZERO).is_none());
+    }
+
+    #[tokio::test]
+    async fn single_flight_match_deduper_coalesces_followers_and_cleans_up_on_drop() {
+        let deduper = MatchInFlightDeduper::default();
+
+        // Leader + follower share the same payload without duplicate work.
+        let leader = match deduper.acquire("match-shared") {
+            MatchFlightRole::Leader(g) => g,
+            MatchFlightRole::Follower(_) => panic!("first caller must be leader"),
+        };
+        let mut follower_rx = match deduper.acquire("match-shared") {
+            MatchFlightRole::Follower(rx) => rx,
+            MatchFlightRole::Leader(_) => panic!("second caller must be follower"),
+        };
+
+        let payload = Arc::new(b"{\"matchInfo\":{}}".to_vec());
+        leader.complete(Some(Arc::clone(&payload)));
+
+        let received = follower_rx
+            .wait_for(|v| v.is_some())
+            .await
+            .unwrap()
+            .clone()
+            .flatten()
+            .unwrap();
+        assert_eq!(received.as_slice(), payload.as_slice());
+
+        // Dropping a leader without calling complete() wakes followers cleanly and frees the key.
+        let cancelled_leader = match deduper.acquire("match-drop") {
+            MatchFlightRole::Leader(g) => g,
+            MatchFlightRole::Follower(_) => panic!("expected leader"),
+        };
+        let mut waiting_rx = match deduper.acquire("match-drop") {
+            MatchFlightRole::Follower(rx) => rx,
+            MatchFlightRole::Leader(_) => panic!("expected follower"),
+        };
+        drop(cancelled_leader);
+        assert!(waiting_rx.wait_for(|v| v.is_some()).await.is_err());
+
+        // Subsequent caller can acquire leadership again.
+        assert!(matches!(
+            deduper.acquire("match-drop"),
+            MatchFlightRole::Leader(_)
+        ));
+    }
 }

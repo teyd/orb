@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use thiserror::Error;
 
 use crate::models::{
@@ -573,6 +574,45 @@ impl Storage {
         }
     }
 
+    /// Batch-fetch zstd-compressed match payloads in a single SQLite `IN (...)` query so callers
+    /// can drop the `Storage` lock before running CPU-bound zstd decompression and JSON parsing.
+    pub fn get_match_payloads_compressed_batch(
+        &self,
+        match_ids: &[&str],
+    ) -> Result<HashMap<String, Vec<u8>>> {
+        if match_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let placeholders = vec!["?"; match_ids.len()].join(", ");
+        let sql = format!(
+            "SELECT match_id, payload_zstd FROM match_cache WHERE match_id IN ({placeholders})"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(match_ids.iter()), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut out = HashMap::with_capacity(match_ids.len());
+        for item in rows {
+            let (id, blob) = item?;
+            out.insert(id, blob);
+        }
+        Ok(out)
+    }
+
+    /// Batch-fetch and decompress cached match-details JSON payloads in a single SQLite query.
+    pub fn get_match_payloads_batch(
+        &self,
+        match_ids: &[&str],
+    ) -> Result<HashMap<String, Vec<u8>>> {
+        let compressed = self.get_match_payloads_compressed_batch(match_ids)?;
+        let mut out = HashMap::with_capacity(compressed.len());
+        for (id, blob) in compressed {
+            let decoded = zstd::stream::decode_all(blob.as_slice())?;
+            out.insert(id, decoded);
+        }
+        Ok(out)
+    }
+
     /// Cache static `valorant-api.com` JSON keyed by dataset name and `manifestId`.
     pub fn put_static_cache(
         &self,
@@ -800,6 +840,16 @@ mod tests {
             .unwrap();
         let restored = db.get_match_payload("m-123").unwrap().unwrap();
         assert_eq!(restored, payload);
+
+        let payload2 = br#"{"matchInfo":{"matchId":"m-456","isCompleted":true}}"#;
+        db.put_match_payload("m-456", "competitive", 5100, payload2, 5101)
+            .unwrap();
+        let batch = db
+            .get_match_payloads_batch(&["m-123", "m-missing", "m-456"])
+            .unwrap();
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch.get("m-123").map(Vec::as_slice), Some(payload.as_slice()));
+        assert_eq!(batch.get("m-456").map(Vec::as_slice), Some(payload2.as_slice()));
 
         let mut settings = AppSettings::default();
         assert!(settings.streamer_mode);

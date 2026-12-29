@@ -620,6 +620,8 @@ pub struct AppSettings {
     pub dodge_list_enabled: bool,
     pub rename_history_enabled: bool,
     pub dodge_toast_enabled: bool,
+    #[serde(default = "default_true")]
+    pub twitch_live_enabled: bool,
     pub match_history_depth: usize,
     pub external_tools: Vec<ExternalTool>,
 }
@@ -636,6 +638,7 @@ impl Default for AppSettings {
             dodge_list_enabled: true,
             rename_history_enabled: true,
             dodge_toast_enabled: false,
+            twitch_live_enabled: true,
             match_history_depth: 10,
             external_tools: ExternalTool::defaults(),
         }
@@ -819,6 +822,26 @@ impl FriendEntry {
         } else {
             format!("{}#{}", self.game_name, self.tag_line)
         }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Live Twitch stream metadata verified against Twitch GQL (`game.id == "516575"` / VALORANT).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TwitchStreamInfo {
+    pub login: String,
+    pub display_name: String,
+    pub title: String,
+    pub viewers_count: u32,
+    pub high_confidence: bool,
+}
+
+impl TwitchStreamInfo {
+    pub fn url(&self) -> String {
+        format!("https://www.twitch.tv/{}", self.login)
     }
 }
 

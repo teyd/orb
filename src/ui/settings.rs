@@ -356,6 +356,19 @@ fn view_features(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 },
                 k,
             ),
+            setting_toggle_row(
+                "Live Twitch Detection",
+                "Check if players in your match are currently streaming VALORANT live on Twitch (respects Streamer Mode).",
+                s.settings.twitch_live_enabled,
+                |s: &mut SpotApp| {
+                    s.settings.twitch_live_enabled = !s.settings.twitch_live_enabled;
+                    s.persist_settings();
+                    if s.settings.twitch_live_enabled {
+                        s.trigger_twitch_check_for_live_match();
+                    }
+                },
+                k,
+            ),
             depth_row,
         ],
     )
