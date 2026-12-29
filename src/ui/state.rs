@@ -1552,26 +1552,6 @@ fn scene_ingame(s: &mut AppState) {
     ins.page_size = 5;
     ins.expanded_match_id = Some("m-2".into());
     s.inspector = Some(ins);
-    s.twitch_streams.insert(
-        "e-3".into(),
-        TwitchStreamInfo {
-            login: "skyrun_val".into(),
-            display_name: "SkyRUN".into(),
-            title: "EU Radiant Grind · !sens".into(),
-            viewers_count: 184,
-            high_confidence: true,
-        },
-    );
-    s.twitch_streams.insert(
-        "p-3".into(),
-        TwitchStreamInfo {
-            login: "finn_one".into(),
-            display_name: "Finn".into(),
-            title: "Ascendant / Diamond Ranked".into(),
-            viewers_count: 42,
-            high_confidence: true,
-        },
-    );
 }
 
 fn scene_dodge_list(s: &mut AppState) {
