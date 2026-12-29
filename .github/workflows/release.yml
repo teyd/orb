@@ -30,7 +30,7 @@ jobs:
         run: cargo test --profile ci-test --lib --locked
 
   build-windows:
-    name: Build & Package Spot (Windows x64)
+    name: Build & Package Orb (Windows x64)
     runs-on: windows-latest
     timeout-minutes: 100
     defaults:
@@ -60,7 +60,7 @@ jobs:
           $inSection = $false
           $notes = @()
           foreach ($line in $lines) {
-            if ($line -match "^## Spot\s+$([regex]::Escape($ver))(\s|$)") {
+            if ($line -match "^## Orb\s+$([regex]::Escape($ver))(\s|$)") {
               $inSection = $true
               $notes += $line
               continue
@@ -73,14 +73,14 @@ jobs:
             }
           }
           if ($notes.Count -eq 0) {
-            $notes = @("## Spot $ver", "", "Release $ver.")
+            $notes = @("## Orb $ver", "", "Release $ver.")
           }
           $notes -join "`n" | Set-Content -Path release-notes.md -Encoding utf8
 
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Build optimized Windows release binary
-        run: cargo build --release --locked --bin spot --timings
+        run: cargo build --release --locked --bin orb --timings
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -92,13 +92,14 @@ jobs:
       - name: Stage release payload & pack Velopack installer
         run: |
           New-Item -ItemType Directory -Force -Path staging, dist | Out-Null
-          Copy-Item "target\release\spot.exe" "staging\spot.exe"
+          Copy-Item "target\release\orb.exe" "staging\orb.exe"
           & ".\.tools\vpk.exe" pack `
-            --packId Spot `
-            --packTitle "Spot" `
+            --packId Orb.Desktop `
+            --icon assets/windows/orb.ico `
+            --packTitle "Orb" `
             --packVersion "${{ steps.meta.outputs.version }}" `
             --packDir staging `
-            --mainExe spot.exe `
+            --mainExe orb.exe `
             --outputDir dist `
             --channel win-x64
 
@@ -130,4 +131,4 @@ jobs:
           set -euo pipefail
           compgen -G 'dist/*Setup.exe' >/dev/null
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "Spot ${GITHUB_REF_NAME#v}" --notes-file release-notes.md
+            --verify-tag --title "Orb ${GITHUB_REF_NAME#v}" --notes-file release-notes.md

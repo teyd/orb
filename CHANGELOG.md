@@ -1,3 +1,21 @@
+## Orb 0.4.0
+
+### new
+
+- Spot is now Orb, with the Orbit icon on Windows, in the installer and in the sidebar.
+- Install Orb separately and close Spot before the first launch. Orb imports the previous local database and settings once, keeping the originals intact. Later changes are independent.
+- Choose whether switching accounts launches VALORANT or only opens Riot Client.
+- Enable optional rotating local diagnostic logs under Settings > General.
+
+### improvements
+
+- Streamline match history and the waiting screen, resize settings, and bound the rank and shop caches.
+
+### fixes
+
+- Clear stale account data on sign-out, recognize newer persistent sessions, and verify the active account before saving.
+- Recover missing player names from local history and use agent names when Riot IDs are unavailable.
+
 ## Spot 0.3.0
 
 ### new
