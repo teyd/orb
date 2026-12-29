@@ -1,3 +1,19 @@
+## Orb 0.4.1
+
+### new
+
+- See KAST, damage differential per round, first kills, first deaths and opening duel win rate in the player inspector. KAST uses a five-second trade window.
+- Compare agents and maps across loaded competitive matches from the last 90 days. See how often the selected agent played on this map. Use Load older to expand the sample by up to 20 matches at a time.
+- Copy a diagnostic prompt in Settings > About & Updates. It asks a local AI agent to investigate logs, redact private details and request approval before publishing a GitHub issue.
+
+### improvements
+
+- Reuse recent competitive updates and cached match details, cancel obsolete inspections and honor longer Riot cooldowns.
+
+### fixes
+
+- Show signed RR changes from competitive updates when available, including zero.
+
 ## Orb 0.4.0
 
 ### new
