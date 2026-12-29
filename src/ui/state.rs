@@ -1013,6 +1013,10 @@ pub static SCENES: &[(&str, fn(&mut SpotApp))] = &[
     ("shop", scene_shop),
     ("friends", scene_friends),
     ("accounts", scene_accounts),
+    ("accounts_client_only", |s| {
+        scene_accounts(s);
+        s.settings.launch_valorant_on_switch = false;
+    }),
     ("accounts_logout", scene_accounts_logout),
     ("dodge_list", scene_dodge_list),
     ("settings", scene_settings_links),

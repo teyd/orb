@@ -320,9 +320,17 @@ pub fn resolve_riot_client_exe() -> std::path::PathBuf {
     std::path::PathBuf::from(r"C:\Riot Games\Riot Client\RiotClientServices.exe")
 }
 
-/// Safely swap `RiotGamesPrivateSettings.yaml` and launch VALORANT via Riot Client.
+fn launch_args(launch_valorant: bool) -> &'static [&'static str] {
+    if launch_valorant {
+        &["--launch-product=valorant", "--launch-patchline=live"]
+    } else {
+        &[]
+    }
+}
+
+/// Switch accounts and start Riot Client with the selected launch target.
 /// Refuses to run if VALORANT is currently active.
-pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8]) -> Result<(), String> {
+pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8], launch_valorant: bool) -> Result<(), String> {
     if is_valorant_running() {
         return Err("Close VALORANT before switching accounts.".to_string());
     }
@@ -363,7 +371,7 @@ pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8]) -> Result<(), Strin
 
     let exe = resolve_riot_client_exe();
     Command::new(&exe)
-        .args(["--launch-product=valorant", "--launch-patchline=live"])
+        .args(launch_args(launch_valorant))
         .spawn()
         .map_err(|e| format!("Failed to launch Riot Client ({}): {e}", exe.display()))?;
     Ok(())
@@ -396,6 +404,19 @@ pub fn acquire_single_instance_guard() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn account_switch_defaults_to_valorant_and_remembers_client_only() {
+        let mut settings: crate::models::AppSettings = toml::from_str("autostart = false").unwrap();
+        assert_eq!(
+            super::launch_args(settings.launch_valorant_on_switch),
+            &["--launch-product=valorant", "--launch-patchline=live"]
+        );
+        settings.launch_valorant_on_switch = false;
+        let saved = toml::to_string(&settings).unwrap();
+        let restored: crate::models::AppSettings = toml::from_str(&saved).unwrap();
+        assert!(super::launch_args(restored.launch_valorant_on_switch).is_empty());
+    }
+
     use super::*;
 
     #[test]

@@ -72,7 +72,7 @@ pub enum RiotCommand {
     LoadShop,
     LoadFriends,
     SaveCurrentAccount,
-    SwitchAccount(String),
+    SwitchAccount { target_puuid: String, launch_valorant: bool },
     DeleteSavedAccount(String),
     RefreshStaticData,
     CheckUpdates,
@@ -924,7 +924,7 @@ async fn run_service_loop(
                             }
                         }
                     }
-                    RiotCommand::SwitchAccount(target_puuid) => {
+                    RiotCommand::SwitchAccount { target_puuid, launch_valorant } => {
                         let blob_opt = storage
                             .lock()
                             .ok()
@@ -937,9 +937,16 @@ async fn run_service_loop(
                         let waker_c = waker.clone();
                         tokio::task::spawn_blocking(move || {
                             match platform::dpapi_unprotect(&blob)
-                                .and_then(|yaml| platform::switch_riot_account_and_launch(&yaml))
+                                .and_then(|yaml| platform::switch_riot_account_and_launch(&yaml, launch_valorant))
                             {
-                                Ok(()) => push_event(&events_c, &waker_c, RiotEvent::StatusMessage("Switched account and launched Riot Client".to_string())),
+                                Ok(()) => {
+                                    let message = if launch_valorant {
+                                        "Switching accounts and launching VALORANT…"
+                                    } else {
+                                        "Switching accounts and opening Riot Client…"
+                                    };
+                                    push_event(&events_c, &waker_c, RiotEvent::StatusMessage(message.into()));
+                                }
                                 Err(e) => push_event(&events_c, &waker_c, RiotEvent::StatusMessage(e)),
                             }
                         });

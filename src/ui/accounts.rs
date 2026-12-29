@@ -156,16 +156,23 @@ fn account_row(s: &SpotApp, acct: &SavedAccount, k: &Kit, m: DensityMetrics) -> 
     let puuid_switch = acct.puuid.clone();
     let can_switch = acct.has_session && !is_current && !s.valorant_running;
     let action_btn = if can_switch {
-        Button::new("Switch & Launch")
+        Button::new(if s.settings.launch_valorant_on_switch {
+            "Switch & Play VALORANT"
+        } else {
+            "Switch & Open Riot Client"
+        })
             .variant(ButtonVariant::Neutral)
             .on_press(move |s: &mut SpotApp| {
                 if let Some(tx) = &s.cmd_tx {
-                    let _ = tx.send(RiotCommand::SwitchAccount(puuid_switch.clone()));
+                    let _ = tx.send(RiotCommand::SwitchAccount {
+                        target_puuid: puuid_switch.clone(),
+                        launch_valorant: s.settings.launch_valorant_on_switch,
+                    });
                 }
             })
             .build(k)
     } else {
-        el().w(118.0)
+        el()
     };
 
     row()
@@ -206,5 +213,5 @@ fn account_row(s: &SpotApp, acct: &SavedAccount, k: &Kit, m: DensityMetrics) -> 
                 .child(text(lvl_str).font(tabular_style(k, 12.0)).color(k.c.text_faint)),
         )
         .child(el().w(96.0).child(status_badge))
-        .child(action_btn)
+        .child(el().w(174.0).child(action_btn))
 }

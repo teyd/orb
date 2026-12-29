@@ -90,6 +90,7 @@ pub fn build_ai_agent_prompt(config_path: &str) -> String {
          The central config file lives at `{config_path}` (TOML format). Spot watches this file and hot-reloads changes automatically.\n\
          \n\
          Top-level keys:\n\
+         - `launch_valorant_on_switch`: bool (default true, false opens only Riot Client)\n\
          - `autostart`: bool (launch Spot on Windows sign-in)\n\
          - `start_minimized`: bool (start minimized to system tray)\n\
          - `diagnostic_logging`: optional bool (defaults on in debug builds only)\n\

@@ -121,6 +121,16 @@ fn view_general(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 k,
             ),
             setting_toggle_row(
+                "Launch VALORANT after switching accounts",
+                "Turn off to open only the Riot Client.",
+                s.settings.launch_valorant_on_switch,
+                |s: &mut SpotApp| {
+                    s.settings.launch_valorant_on_switch = !s.settings.launch_valorant_on_switch;
+                    s.persist_settings();
+                },
+                k,
+            ),
+            setting_toggle_row(
                 "Windows Autostart",
                 "Launch Spot automatically when signing into Windows.",
                 s.settings.autostart,
