@@ -1,0 +1,644 @@
+use std::path::PathBuf;
+
+use rune::{El, ScrollSpec, TextEdit, WindowBackdrop, col, row, text};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, Switch, TextInput};
+
+use crate::models::{ExternalTool, UiDensity, WindowMaterial, validate_url_template};
+use crate::platform;
+use crate::riot::RiotCommand;
+use crate::ui::state::{Route, SettingsCategory, SpotApp, ToolEditorState};
+use crate::ui::theme::{DensityMetrics, selected_row_bg};
+
+pub fn view_settings(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+    let mut cat_list = col().w(176.0).gap(4.0);
+    for cat in SettingsCategory::ALL {
+        let active = s.settings_category == cat;
+        cat_list = cat_list.child(
+            row()
+                .key(format!("settings-cat-{}", cat.label()))
+                .h(m.nav_h)
+                .px(10.0)
+                .radius(6.0)
+                .center_y()
+                .fill(if active {
+                    selected_row_bg()
+                } else {
+                    rune::Color::TRANSPARENT
+                })
+                .on_press(move |s: &mut SpotApp| s.settings_category = cat)
+                .child(
+                    text(cat.label())
+                        .font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui })
+                        .color(if active { k.c.text_base } else { k.c.text_muted }),
+                ),
+        );
+    }
+
+    let detail = match s.settings_category {
+        SettingsCategory::General => view_general(s, k, m),
+        SettingsCategory::AppearancePrivacy => view_appearance(s, k, m),
+        SettingsCategory::Features => view_features(s, k, m),
+        SettingsCategory::ExternalLinks => view_external_links(s, k, m),
+        SettingsCategory::AboutUpdates => view_about(s, k, m),
+    };
+
+    col()
+        .key("settings-root")
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(m.page_inset)
+        .gap(m.group_gap)
+        .child(text("Settings").font(rune::TextStyle { size: 20.0, line_height: (20.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
+        .child(
+            row()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(20.0)
+                .child(cat_list)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .scroll(ScrollSpec::default())
+                        .child(detail),
+                ),
+        )
+}
+
+fn view_general(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+    settings_card(
+        "General",
+        k,
+        m,
+        vec![
+            Switch::new(s.settings.autostart)
+                .label("Windows Autostart")
+                .description("Launch Spot automatically when signing into Windows.")
+                .on_toggle(|s: &mut SpotApp| {
+                    let target = !s.settings.autostart;
+                    s.settings.autostart = target;
+                    let _ = rune::set_login_item(target);
+                    s.persist_settings();
+                })
+                .build(k),
+            Switch::new(s.settings.start_minimized)
+                .label("Start Minimized to Tray")
+                .description("Keep Spot in the Windows system tray on launch.")
+                .on_toggle(|s: &mut SpotApp| {
+                    s.settings.start_minimized = !s.settings.start_minimized;
+                    s.persist_settings();
+                })
+                .build(k),
+            Switch::new(s.settings.auto_updates)
+                .label("Automatic Updates (Velopack)")
+                .description("Check for and stage delta updates from GitHub Releases automatically.")
+                .on_toggle(|s: &mut SpotApp| {
+                    s.settings.auto_updates = !s.settings.auto_updates;
+                    s.persist_settings();
+                })
+                .build(k),
+        ],
+    )
+}
+
+fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+    let mat_row = row()
+        .justify_between()
+        .center_y()
+        .child(
+            col()
+                .gap(2.0)
+                .child(text("Window Material").font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
+                .child(
+                    text("Mica applies to the shell on supported Windows 11 builds.")
+                        .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                        .color(k.c.text_faint),
+                ),
+        )
+        .child(
+            row()
+                .gap(6.0)
+                .child(
+                    Button::new(WindowMaterial::SolidDark.label())
+                        .variant(if s.settings.window_material == WindowMaterial::SolidDark {
+                            ButtonVariant::Submit
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .on_press(|s: &mut SpotApp, tx: &mut rune::Tx| {
+                            s.settings.window_material = WindowMaterial::SolidDark;
+                            tx.set_window_backdrop(WindowBackdrop::None);
+                            s.persist_settings();
+                        })
+                        .build(k),
+                )
+                .child(
+                    Button::new(WindowMaterial::Mica.label())
+                        .variant(if s.settings.window_material == WindowMaterial::Mica {
+                            ButtonVariant::Submit
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .on_press(|s: &mut SpotApp, tx: &mut rune::Tx| {
+                            s.settings.window_material = WindowMaterial::Mica;
+                            tx.set_window_backdrop(WindowBackdrop::Mica);
+                            s.persist_settings();
+                        })
+                        .build(k),
+                ),
+        );
+
+    let density_row = row()
+        .justify_between()
+        .center_y()
+        .child(
+            col()
+                .gap(2.0)
+                .child(text("UI Density").font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
+                .child(
+                    text("Compact fits all 10 match rows comfortably without scrolling.")
+                        .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                        .color(k.c.text_faint),
+                ),
+        )
+        .child(
+            row()
+                .gap(6.0)
+                .child(
+                    Button::new(UiDensity::Compact.label())
+                        .variant(if s.settings.ui_density == UiDensity::Compact {
+                            ButtonVariant::Submit
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .on_press(|s: &mut SpotApp| {
+                            s.settings.ui_density = UiDensity::Compact;
+                            s.persist_settings();
+                        })
+                        .build(k),
+                )
+                .child(
+                    Button::new(UiDensity::Comfortable.label())
+                        .variant(if s.settings.ui_density == UiDensity::Comfortable {
+                            ButtonVariant::Submit
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .on_press(|s: &mut SpotApp| {
+                            s.settings.ui_density = UiDensity::Comfortable;
+                            s.persist_settings();
+                        })
+                        .build(k),
+                ),
+        );
+
+    settings_card(
+        "Appearance & Privacy",
+        k,
+        m,
+        vec![
+            Switch::new(s.settings.streamer_mode)
+                .label("Respect Streamer Mode (Default: On)")
+                .description(
+                    "Masks Incognito players as their Agent name across Live Match, directories, search, and links. Turn Off to reveal real Riot IDs.",
+                )
+                .on_toggle(|s: &mut SpotApp| {
+                    s.settings.streamer_mode = !s.settings.streamer_mode;
+                    if s.settings.streamer_mode {
+                        s.search_edit = TextEdit::default();
+                        if let Some(ins) = &mut s.inspector {
+                            ins.open_in_open = false;
+                        }
+                    }
+                    s.persist_settings();
+                })
+                .build(k),
+            mat_row,
+            density_row,
+        ],
+    )
+}
+
+fn view_features(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+    let depth_row = row()
+        .justify_between()
+        .center_y()
+        .child(
+            col()
+                .gap(2.0)
+                .child(text("Match History Depth").font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
+                .child(
+                    text("Number of recent competitive games aggregated when inspecting a player.")
+                        .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                        .color(k.c.text_faint),
+                ),
+        )
+        .child(
+            row()
+                .gap(6.0)
+                .child(depth_btn(5, s.settings.match_history_depth == 5, k))
+                .child(depth_btn(10, s.settings.match_history_depth == 10, k))
+                .child(depth_btn(20, s.settings.match_history_depth == 20, k)),
+        );
+
+    settings_card(
+        "Features",
+        k,
+        m,
+        vec![
+            Switch::new(s.settings.dodge_list_enabled)
+                .label("Dodge List")
+                .description(
+                    "Flag players locally with notes across all accounts. Disabling hides the Dodge List UI while preserving saved records.",
+                )
+                .on_toggle(|s: &mut SpotApp| {
+                    s.settings.dodge_list_enabled = !s.settings.dodge_list_enabled;
+                    if !s.settings.dodge_list_enabled && s.route == Route::DodgeList {
+                        s.route = Route::LiveMatch;
+                    }
+                    s.persist_settings();
+                })
+                .build(k),
+            Switch::new(s.settings.rename_history_enabled)
+                .label("Rename History Tracking")
+                .description(
+                    "Track Riot ID changes by immutable PUUID across all local accounts. Disabling stops recording and hides timelines while preserving saved records.",
+                )
+                .on_toggle(|s: &mut SpotApp| {
+                    s.settings.rename_history_enabled = !s.settings.rename_history_enabled;
+                    if let Some(tx) = &s.cmd_tx {
+                        let _ = tx.send(RiotCommand::SetTrackRenames(
+                            s.settings.rename_history_enabled,
+                        ));
+                    }
+                    s.persist_settings();
+                })
+                .build(k),
+            Switch::new(s.settings.dodge_toast_enabled && s.settings.dodge_list_enabled)
+                .label("Dodge List Windows Notifications")
+                .description("Post a count-only Windows toast when a flagged player enters your match.")
+                .on_toggle(|s: &mut SpotApp| {
+                    if s.settings.dodge_list_enabled {
+                        s.settings.dodge_toast_enabled = !s.settings.dodge_toast_enabled;
+                        s.persist_settings();
+                    }
+                })
+                .build(k),
+            depth_row,
+        ],
+    )
+}
+
+fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+    let mut rows: Vec<El> = Vec::new();
+    rows.push(
+        row()
+            .justify_between()
+            .center_y()
+            .child(
+                text("Configure \"Open in…\" profile links shown in the Player Inspector.")
+                    .font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui })
+                    .color(k.c.text_muted),
+            )
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(
+                        Button::new("Restore Defaults")
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(|s: &mut SpotApp| {
+                                for def in ExternalTool::defaults() {
+                                    if !s.settings.external_tools.iter().any(|t| t.id == def.id) {
+                                        s.settings.external_tools.push(def);
+                                    }
+                                }
+                                s.persist_settings();
+                                s.toast_message = Some("Default links restored".to_string());
+                            })
+                            .build(k),
+                    )
+                    .child(
+                        Button::new("Add tool")
+                            .variant(ButtonVariant::Submit)
+                            .on_press(|s: &mut SpotApp| {
+                                s.tool_editor = Some(ToolEditorState {
+                                    editing_id: None,
+                                    name_edit: TextEdit::default(),
+                                    url_edit: TextEdit::new("https://"),
+                                    enabled: true,
+                                });
+                            })
+                            .build(k),
+                    ),
+            ),
+    );
+
+    for (idx, tool) in s.settings.external_tools.iter().enumerate() {
+        let host = tool.host_label().unwrap_or_else(|| "invalid".to_string());
+        let tool_clone = tool.clone();
+        rows.push(
+            row()
+                .key(format!("ext-tool-{}", tool.id))
+                .fill(k.c.layer_02)
+                .radius(6.0)
+                .padding(10.0)
+                .justify_between()
+                .center_y()
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(
+                            row()
+                                .gap(8.0)
+                                .center_y()
+                                .child(text(&tool.name).font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
+                                .child(
+                                    Badge::new(host)
+                                        .variant(BadgeVariant::Subtle)
+                                        .build(k),
+                                ),
+                        )
+                        .child(text(&tool.url_template).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint)),
+                )
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(
+                            Switch::new(tool.enabled)
+                                .label(format!("Enable {}", tool.name))
+                                .hide_label()
+                                .on_toggle(move |s: &mut SpotApp| {
+                                    if let Some(t) = s.settings.external_tools.get_mut(idx) {
+                                        t.enabled = !t.enabled;
+                                        s.persist_settings();
+                                    }
+                                })
+                                .build(k),
+                        )
+                        .child(
+                            Button::new("Edit")
+                                .variant(ButtonVariant::Ghost)
+                                .on_press(move |s: &mut SpotApp| {
+                                    s.tool_editor = Some(ToolEditorState {
+                                        editing_id: Some(tool_clone.id.clone()),
+                                        name_edit: TextEdit::new(tool_clone.name.clone()),
+                                        url_edit: TextEdit::new(tool_clone.url_template.clone()),
+                                        enabled: tool_clone.enabled,
+                                    });
+                                })
+                                .build(k),
+                        )
+                        .child(
+                            Button::new("Delete")
+                                .variant(ButtonVariant::Ghost)
+                                .on_press(move |s: &mut SpotApp| {
+                                    if idx < s.settings.external_tools.len() {
+                                        s.settings.external_tools.remove(idx);
+                                        s.persist_settings();
+                                    }
+                                })
+                                .build(k),
+                        ),
+                ),
+        );
+    }
+
+    rows.push(
+        col()
+            .pt(6.0)
+            .gap(4.0)
+            .child(
+                text("Template variables: {puuid}  {name}  {tag}  {name_url}  {tag_url}  {name_plus}")
+                    .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                    .color(k.c.text_faint),
+            )
+            .child(
+                text("Only absolute https:// URLs with a fixed host are permitted.")
+                    .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                    .color(k.c.text_faint),
+            ),
+    );
+
+    if let Some(editor) = &s.tool_editor {
+        let validation = validate_url_template(&editor.url_edit.text);
+        let name_valid = !editor.name_edit.text.trim().is_empty();
+        let can_save = name_valid && validation.is_ok();
+
+        let preview_el = match &validation {
+            Ok(url) => text(format!("Preview: {url}")).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.success.fg),
+            Err(err) => text(format!("Validation: {err}")).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.danger.fg),
+        };
+
+        rows.push(
+            col()
+                .key("tool-editor-panel")
+                .fill(k.c.layer_03)
+                .border(1.0, k.c.border_base)
+                .radius(8.0)
+                .padding(14.0)
+                .gap(10.0)
+                .child(
+                    text(if editor.editing_id.is_some() {
+                        "Edit External Tool"
+                    } else {
+                        "Add External Tool"
+                    })
+                    .font(rune::TextStyle { size: 14.0, line_height: (14.0 * 1.38), ..k.ty.ui })
+                    .color(k.c.text_base),
+                )
+                .child(
+                    TextInput::new(&editor.name_edit)
+                        .placeholder("Display name (e.g., Tracker.gg)")
+                        .on_edit(|s: &mut SpotApp| {
+                            &mut s.tool_editor.as_mut().expect("editor active").name_edit
+                        })
+                        .build(k),
+                )
+                .child(
+                    TextInput::new(&editor.url_edit)
+                        .placeholder("https://example.com/player/{puuid}")
+                        .on_edit(|s: &mut SpotApp| {
+                            &mut s.tool_editor.as_mut().expect("editor active").url_edit
+                        })
+                        .build(k),
+                )
+                .child(preview_el)
+                .child(
+                    row()
+                        .gap(8.0)
+                        .child(
+                            Button::new("Save Tool")
+                                .variant(ButtonVariant::Submit)
+                                .on_press(move |s: &mut SpotApp| {
+                                    if !can_save {
+                                        return;
+                                    }
+                                    let Some(ed) = s.tool_editor.take() else {
+                                        return;
+                                    };
+                                    let name = ed.name_edit.text.trim().to_string();
+                                    let tmpl = ed.url_edit.text.trim().to_string();
+                                    if let Some(id) = ed.editing_id {
+                                        if let Some(t) =
+                                            s.settings.external_tools.iter_mut().find(|t| t.id == id)
+                                        {
+                                            t.name = name;
+                                            t.url_template = tmpl;
+                                            t.enabled = ed.enabled;
+                                        }
+                                    } else {
+                                        let id = format!(
+                                            "custom_{}",
+                                            chrono::Utc::now().timestamp_millis()
+                                        );
+                                        s.settings.external_tools.push(ExternalTool {
+                                            id,
+                                            name,
+                                            url_template: tmpl,
+                                            enabled: ed.enabled,
+                                            is_builtin: false,
+                                        });
+                                    }
+                                    s.persist_settings();
+                                })
+                                .build(k),
+                        )
+                        .child(
+                            Button::new("Cancel")
+                                .variant(ButtonVariant::Ghost)
+                                .on_press(|s: &mut SpotApp| s.tool_editor = None)
+                                .build(k),
+                        ),
+                ),
+        );
+    }
+
+    settings_card("External Links", k, m, rows)
+}
+
+fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+    let manifest = if s.catalog.manifest_id.is_empty() {
+        "Not cached yet".to_string()
+    } else {
+        s.catalog.manifest_id.clone()
+    };
+    let db_path = s.db_path_display.clone();
+    let db_path_open = PathBuf::from(&db_path);
+
+    settings_card(
+        "About & Updates",
+        k,
+        m,
+        vec![
+            row()
+                .justify_between()
+                .center_y()
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(text("Spot v0.1.0").font(rune::TextStyle { size: 14.0, line_height: (14.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
+                        .child(text(&s.update_status).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_muted)),
+                )
+                .child(
+                    Button::new("Check for Updates")
+                        .variant(ButtonVariant::Submit)
+                        .on_press(|s: &mut SpotApp| {
+                            s.update_status = "Checking for updates…".to_string();
+                            if let Some(tx) = &s.cmd_tx {
+                                let _ = tx.send(RiotCommand::CheckUpdates);
+                            } else {
+                                s.update_status =
+                                    "Up to date (0.1.0 · unpackaged build)".to_string();
+                            }
+                        })
+                        .build(k),
+                ),
+            row()
+                .justify_between()
+                .center_y()
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(
+                            text("Static Data Cache (valorant-api.com)")
+                                .font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui })
+                                .color(k.c.text_base),
+                        )
+                        .child(
+                            text(format!("manifestId: {manifest}"))
+                                .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                                .color(k.c.text_faint),
+                        ),
+                )
+                .child(
+                    Button::new("Refresh Static Data")
+                        .variant(ButtonVariant::Neutral)
+                        .on_press(|s: &mut SpotApp| {
+                            if let Some(tx) = &s.cmd_tx {
+                                let _ = tx.send(RiotCommand::RefreshStaticData);
+                                s.toast_message = Some("Checking valorant-api.com version…".to_string());
+                            }
+                        })
+                        .build(k),
+                ),
+            row()
+                .justify_between()
+                .center_y()
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(
+                            text("Shared Cross-Account Database (SQLite WAL)")
+                                .font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui })
+                                .color(k.c.text_base),
+                        )
+                        .child(text(db_path).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint)),
+                )
+                .child(
+                    Button::new("Open Folder")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(move |s: &mut SpotApp| {
+                            if let Err(e) = platform::open_folder_in_explorer(&db_path_open) {
+                                s.toast_message = Some(e);
+                            }
+                        })
+                        .build(k),
+                ),
+        ],
+    )
+}
+
+fn depth_btn(depth: usize, active: bool, k: &Kit) -> El {
+    Button::new(depth.to_string())
+        .variant(if active {
+            ButtonVariant::Submit
+        } else {
+            ButtonVariant::Ghost
+        })
+        .on_press(move |s: &mut SpotApp| {
+            s.settings.match_history_depth = depth;
+            s.persist_settings();
+        })
+        .build(k)
+}
+
+fn settings_card(title: &str, k: &Kit, m: DensityMetrics, children: Vec<El>) -> El {
+    col()
+        .w(740.0)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_muted)
+        .radius(8.0)
+        .padding(m.page_inset)
+        .gap(14.0)
+        .child(
+            text(title)
+                .font(rune::TextStyle {
+                    size: 15.0,
+                    line_height: (15.0 * 1.38),
+                    ..k.ty.ui
+                })
+                .color(k.c.text_base),
+        )
+        .children(children)
+}

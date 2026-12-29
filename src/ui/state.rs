@@ -1,0 +1,830 @@
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+
+use chrono::Utc;
+use rune::TextEdit;
+use tokio::sync::mpsc;
+
+use crate::models::{
+    AliasObservation, AppSettings, DodgeEntry, DodgeReason, ExternalTool, GamePhase, MatchOutcome,
+    MatchSummary, PlayerRecord, RankInfo, SelectionState, TeamSide,
+};
+use crate::platform;
+use crate::riot::static_data::StaticCatalog;
+use crate::riot::{LiveMatchSnapshot, RiotCommand, RiotEvent, RosterPlayer};
+use crate::storage::Storage;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Route {
+    #[default]
+    LiveMatch,
+    DodgeList,
+    PlayersHistory,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsCategory {
+    #[default]
+    General,
+    AppearancePrivacy,
+    Features,
+    ExternalLinks,
+    AboutUpdates,
+}
+
+impl SettingsCategory {
+    pub const ALL: [Self; 5] = [
+        Self::General,
+        Self::AppearancePrivacy,
+        Self::Features,
+        Self::ExternalLinks,
+        Self::AboutUpdates,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::AppearancePrivacy => "Appearance & Privacy",
+            Self::Features => "Features",
+            Self::ExternalLinks => "External Links",
+            Self::AboutUpdates => "About & Updates",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct InspectorState {
+    pub puuid: String,
+    pub generation: u64,
+    pub loading: bool,
+    pub loaded_count: usize,
+    pub total_count: usize,
+    pub matches: Vec<MatchSummary>,
+    pub expanded_match_id: Option<String>,
+    pub rate_limited_secs: Option<u64>,
+    pub reason_draft: DodgeReason,
+    pub note_draft: TextEdit,
+    pub open_in_open: bool,
+}
+
+impl InspectorState {
+    pub fn new(puuid: String, generation: u64, dodge: Option<&DodgeEntry>) -> Self {
+        let (reason_draft, note_text) = match dodge {
+            Some(d) => (d.reason, d.note.clone()),
+            None => (DodgeReason::None, String::new()),
+        };
+        Self {
+            puuid,
+            generation,
+            loading: true,
+            loaded_count: 0,
+            total_count: 0,
+            matches: Vec::new(),
+            expanded_match_id: None,
+            rate_limited_secs: None,
+            reason_draft,
+            note_draft: TextEdit::new(note_text),
+            open_in_open: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolEditorState {
+    pub editing_id: Option<String>,
+    pub name_edit: TextEdit,
+    pub url_edit: TextEdit,
+    pub enabled: bool,
+}
+
+pub struct SpotApp {
+    pub storage: Option<Arc<Mutex<Storage>>>,
+    pub cmd_tx: Option<mpsc::UnboundedSender<RiotCommand>>,
+    pub events: Option<Arc<Mutex<Vec<RiotEvent>>>>,
+
+    pub settings: AppSettings,
+    pub route: Route,
+    pub settings_category: SettingsCategory,
+
+    pub phase: GamePhase,
+    pub self_puuid: Option<String>,
+    pub self_riot_id: Option<String>,
+    pub self_level: Option<u32>,
+    pub self_current_rank: Option<RankInfo>,
+    pub self_peak_rank: Option<RankInfo>,
+    pub self_recent_matches: Vec<MatchSummary>,
+
+    pub live_match: Option<LiveMatchSnapshot>,
+    pub catalog: StaticCatalog,
+    pub inspector: Option<InspectorState>,
+    pub next_inspector_gen: u64,
+
+    pub dodged_players: Vec<PlayerRecord>,
+    pub all_players: Vec<PlayerRecord>,
+    pub search_edit: TextEdit,
+    pub players_renamed_only: bool,
+
+    pub tool_editor: Option<ToolEditorState>,
+    pub toast_message: Option<String>,
+    pub undo_dodge: Option<DodgeEntry>,
+    pub rate_limit_banner: Option<u64>,
+    pub update_status: String,
+    pub db_path_display: String,
+    pub notified_match_keys: HashSet<String>,
+    pub is_fixture_scene: bool,
+}
+
+impl Default for SpotApp {
+    fn default() -> Self {
+        let storage = Storage::open_default().ok().map(|s| Arc::new(Mutex::new(s)));
+        let (settings, dodged_players, all_players, catalog, db_path_display) =
+            if let Some(st) = &storage {
+                if let Ok(db) = st.lock() {
+                    (
+                        db.load_settings().unwrap_or_default(),
+                        db.list_dodged_players().unwrap_or_default(),
+                        db.list_all_players(500).unwrap_or_default(),
+                        StaticCatalog::load_from_storage(&db).unwrap_or_default(),
+                        db.db_path()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| Storage::default_db_path().display().to_string()),
+                    )
+                } else {
+                    (
+                        AppSettings::default(),
+                        Vec::new(),
+                        Vec::new(),
+                        StaticCatalog::default(),
+                        Storage::default_db_path().display().to_string(),
+                    )
+                }
+            } else {
+                (
+                    AppSettings::default(),
+                    Vec::new(),
+                    Vec::new(),
+                    StaticCatalog::default(),
+                    Storage::default_db_path().display().to_string(),
+                )
+            };
+
+        Self {
+            storage,
+            cmd_tx: None,
+            events: None,
+            settings,
+            route: Route::LiveMatch,
+            settings_category: SettingsCategory::General,
+            phase: GamePhase::WaitingForRiot,
+            self_puuid: None,
+            self_riot_id: None,
+            self_level: None,
+            self_current_rank: None,
+            self_peak_rank: None,
+            self_recent_matches: Vec::new(),
+            live_match: None,
+            catalog,
+            inspector: None,
+            next_inspector_gen: 1,
+            dodged_players,
+            all_players,
+            search_edit: TextEdit::default(),
+            players_renamed_only: false,
+            tool_editor: None,
+            toast_message: None,
+            undo_dodge: None,
+            rate_limit_banner: None,
+            update_status: "Up to date (0.1.0)".to_string(),
+            db_path_display,
+            notified_match_keys: HashSet::new(),
+            is_fixture_scene: false,
+        }
+    }
+}
+
+impl SpotApp {
+    pub fn persist_settings(&mut self) {
+        if let Some(st) = &self.storage
+            && let Ok(db) = st.lock()
+        {
+            if let Err(e) = db.save_settings(&self.settings) {
+                self.toast_message = Some(format!("Failed to save settings: {e}"));
+            }
+        }
+    }
+
+    pub fn reload_directories(&mut self) {
+        if self.is_fixture_scene {
+            return;
+        }
+        if let Some(st) = &self.storage
+            && let Ok(db) = st.lock()
+        {
+            self.dodged_players = db.list_dodged_players().unwrap_or_default();
+            self.all_players = db.list_all_players(500).unwrap_or_default();
+        }
+    }
+
+    pub fn open_inspector(&mut self, puuid: String) {
+        self.next_inspector_gen = self.next_inspector_gen.wrapping_add(1);
+        let generation = self.next_inspector_gen;
+        let existing_dodge = self.find_player_record(&puuid).and_then(|r| r.dodge);
+        self.inspector = Some(InspectorState::new(
+            puuid.clone(),
+            generation,
+            existing_dodge.as_ref(),
+        ));
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::InspectPlayer {
+                puuid,
+                depth: self.settings.match_history_depth,
+                generation,
+            });
+        }
+    }
+
+    pub fn find_roster_player(&self, puuid: &str) -> Option<&RosterPlayer> {
+        self.live_match
+            .as_ref()?
+            .players
+            .iter()
+            .find(|p| p.puuid.eq_ignore_ascii_case(puuid))
+    }
+
+    pub fn find_player_record(&self, puuid: &str) -> Option<PlayerRecord> {
+        if let Some(rp) = self.find_roster_player(puuid)
+            && let Some(rec) = &rp.record
+        {
+            return Some(rec.clone());
+        }
+        if let Some(rec) = self
+            .dodged_players
+            .iter()
+            .find(|r| r.puuid.eq_ignore_ascii_case(puuid))
+        {
+            return Some(rec.clone());
+        }
+        if let Some(rec) = self
+            .all_players
+            .iter()
+            .find(|r| r.puuid.eq_ignore_ascii_case(puuid))
+        {
+            return Some(rec.clone());
+        }
+        if let Some(st) = &self.storage
+            && let Ok(db) = st.lock()
+        {
+            return db.get_player_record(puuid).ok().flatten();
+        }
+        None
+    }
+
+    pub fn save_dodge_for_inspector(&mut self) {
+        let Some(ins) = &self.inspector else { return };
+        let puuid = ins.puuid.clone();
+        let reason = ins.reason_draft;
+        let note = ins.note_draft.text.trim().to_string();
+        let now = Utc::now().timestamp();
+
+        let entry = if let Some(st) = &self.storage
+            && let Ok(mut db) = st.lock()
+        {
+            match db.set_dodge(&puuid, reason, &note, now) {
+                Ok(e) => e,
+                Err(err) => {
+                    self.toast_message = Some(format!("Failed to save flag: {err}"));
+                    return;
+                }
+            }
+        } else {
+            DodgeEntry {
+                puuid: puuid.clone(),
+                reason,
+                note,
+                created_at: now,
+                updated_at: now,
+            }
+        };
+
+        self.apply_dodge_in_memory(&puuid, Some(entry));
+        self.reload_directories();
+        self.toast_message = Some("Saved to Dodge List".to_string());
+    }
+
+    pub fn remove_dodge_for_puuid(&mut self, puuid: &str) {
+        let removed = if let Some(st) = &self.storage
+            && let Ok(mut db) = st.lock()
+        {
+            db.remove_dodge(puuid).ok().flatten()
+        } else {
+            self.find_player_record(puuid).and_then(|r| r.dodge)
+        };
+        if let Some(old) = removed {
+            self.undo_dodge = Some(old);
+            self.apply_dodge_in_memory(puuid, None);
+            self.reload_directories();
+            self.toast_message = Some("Removed from Dodge List".to_string());
+        }
+    }
+
+    pub fn undo_last_dodge_removal(&mut self) {
+        let Some(old) = self.undo_dodge.take() else {
+            return;
+        };
+        if let Some(st) = &self.storage
+            && let Ok(mut db) = st.lock()
+        {
+            let _ = db.set_dodge(&old.puuid, old.reason, &old.note, old.updated_at);
+        }
+        let puuid = old.puuid.clone();
+        self.apply_dodge_in_memory(&puuid, Some(old));
+        self.reload_directories();
+        self.toast_message = Some("Restored Dodge List entry".to_string());
+    }
+
+    fn apply_dodge_in_memory(&mut self, puuid: &str, entry: Option<DodgeEntry>) {
+        if let Some(lm) = &mut self.live_match {
+            for p in &mut lm.players {
+                if p.puuid.eq_ignore_ascii_case(puuid)
+                    && let Some(rec) = &mut p.record
+                {
+                    rec.dodge = entry.clone();
+                }
+            }
+        }
+        for rec in &mut self.all_players {
+            if rec.puuid.eq_ignore_ascii_case(puuid) {
+                rec.dodge = entry.clone();
+            }
+        }
+        if entry.is_none() {
+            self.dodged_players
+                .retain(|r| !r.puuid.eq_ignore_ascii_case(puuid));
+        }
+    }
+
+    pub fn resolve_agent_name(&self, character_id: &str) -> Option<String> {
+        if character_id.is_empty() {
+            return None;
+        }
+        if let Some(name) = self.catalog.agent_name(character_id) {
+            return Some(name.to_string());
+        }
+        // Fixture-friendly readable names if static catalog is offline.
+        match character_id {
+            "sova" | "omen" | "sage" | "raze" | "fade" | "jett" | "cypher" | "neon" | "harbor"
+            | "kayo" => Some(match character_id {
+                "kayo" => "KAY/O".to_string(),
+                other => {
+                    let mut chars = other.chars();
+                    match chars.next() {
+                        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                        None => String::new(),
+                    }
+                }
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn resolve_map_name(&self, map_id: &str) -> Option<String> {
+        if map_id.is_empty() {
+            return None;
+        }
+        if let Some(name) = self.catalog.map_name(map_id) {
+            return Some(name.to_string());
+        }
+        // Fallback for fixture names like "Ascent" or "/Game/Maps/Ascent/Ascent".
+        let last = map_id.rsplit('/').next().unwrap_or(map_id);
+        if last.is_empty() {
+            None
+        } else {
+            Some(last.to_string())
+        }
+    }
+
+    /// Process queued background `RiotEvent`s on the UI thread.
+    pub fn drain_riot_events(&mut self) -> bool {
+        let Some(queue) = &self.events else {
+            return false;
+        };
+        let drained: Vec<RiotEvent> = {
+            let Ok(mut guard) = queue.lock() else {
+                return false;
+            };
+            if guard.is_empty() {
+                return false;
+            }
+            std::mem::take(&mut *guard)
+        };
+
+        for ev in drained {
+            match ev {
+                RiotEvent::PhaseChanged {
+                    phase,
+                    self_puuid,
+                    self_riot_id,
+                } => {
+                    if phase == GamePhase::WaitingForRiot {
+                        self.live_match = None;
+                        self.notified_match_keys.clear();
+                    }
+                    self.phase = phase;
+                    if let Some(p) = self_puuid {
+                        self.self_puuid = Some(p);
+                    }
+                    if let Some(id) = self_riot_id {
+                        self.self_riot_id = Some(id);
+                    }
+                }
+                RiotEvent::SelfRankUpdated { current, peak } => {
+                    self.self_current_rank = current;
+                    self.self_peak_rank = peak;
+                }
+                RiotEvent::MatchUpdated(snap) => {
+                    // Optional count-only Windows toast for flagged players in this match.
+                    if self.settings.dodge_list_enabled && self.settings.dodge_toast_enabled {
+                        let mut newly_flagged = 0usize;
+                        for p in &snap.players {
+                            if p.record.as_ref().and_then(|r| r.dodge.as_ref()).is_some() {
+                                let dedupe_key = format!("{}:{}", snap.match_id, p.puuid);
+                                if self.notified_match_keys.insert(dedupe_key) {
+                                    newly_flagged += 1;
+                                }
+                            }
+                        }
+                        if newly_flagged > 0 {
+                            platform::send_dodge_match_toast(newly_flagged);
+                        }
+                    }
+                    self.live_match = Some(snap);
+                }
+                RiotEvent::PlayerRankLoaded {
+                    puuid,
+                    current,
+                    peak,
+                    record,
+                } => {
+                    if let Some(lm) = &mut self.live_match {
+                        for p in &mut lm.players {
+                            if p.puuid.eq_ignore_ascii_case(&puuid) {
+                                p.current_rank = current.clone();
+                                p.peak_rank = peak.clone();
+                                p.mmr_loading = false;
+                                if let Some(rec) = &record {
+                                    p.record = Some(rec.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                RiotEvent::PlayerHistoryProgress {
+                    puuid,
+                    generation,
+                    loaded,
+                    total,
+                    matches,
+                    rate_limited_secs,
+                } => {
+                    if let Some(ins) = &mut self.inspector
+                        && ins.puuid.eq_ignore_ascii_case(&puuid)
+                        && ins.generation == generation
+                    {
+                        ins.loaded_count = loaded;
+                        ins.total_count = total;
+                        ins.matches = matches;
+                        ins.rate_limited_secs = rate_limited_secs;
+                        ins.loading = loaded < total && rate_limited_secs.is_none();
+                    }
+                }
+                RiotEvent::StaticCatalogUpdated { catalog, refreshed } => {
+                    self.catalog = catalog;
+                    if refreshed {
+                        self.toast_message = Some("Static data updated".to_string());
+                    }
+                }
+                RiotEvent::RateLimitNotice(secs) => {
+                    self.rate_limit_banner = secs;
+                }
+                RiotEvent::LocalDirectoriesChanged => {
+                    self.reload_directories();
+                }
+                RiotEvent::StatusMessage(msg) => {
+                    self.toast_message = Some(msg);
+                }
+            }
+        }
+        true
+    }
+}
+
+/// Deterministic synthetic scenes for headless `--scene <name> --snap <file.png>` verification.
+pub static SCENES: &[(&str, fn(&mut SpotApp))] = &[
+    ("waiting", scene_waiting),
+    ("menu", scene_menu),
+    ("pregame", scene_pregame),
+    ("ingame", scene_ingame),
+    ("dodge_list", scene_dodge_list),
+    ("settings", scene_settings_links),
+    ("settings_about", scene_settings_about),
+];
+
+fn synthetic_matches() -> Vec<MatchSummary> {
+    vec![
+        MatchSummary {
+            match_id: "m-1".into(),
+            map_id: "Ascent".into(),
+            queue_id: "competitive".into(),
+            agent_id: "sova".into(),
+            started_at: 1_766_900_000,
+            outcome: MatchOutcome::Win,
+            surrendered: false,
+            ally_rounds: Some(13),
+            enemy_rounds: Some(9),
+            kills: 18,
+            deaths: 12,
+            assists: 7,
+            score: 5280,
+            rounds_played: 22,
+            damage: 3490.into(),
+            headshots: Some(14),
+            bodyshots: Some(34),
+            legshots: Some(4),
+            rr_delta: Some(21),
+        },
+        MatchSummary {
+            match_id: "m-2".into(),
+            map_id: "Haven".into(),
+            queue_id: "competitive".into(),
+            agent_id: "sage".into(),
+            started_at: 1_766_850_000,
+            outcome: MatchOutcome::Loss,
+            surrendered: false,
+            ally_rounds: Some(10),
+            enemy_rounds: Some(13),
+            kills: 13,
+            deaths: 16,
+            assists: 5,
+            score: 4393,
+            rounds_played: 23,
+            damage: 3180.into(),
+            headshots: Some(9),
+            bodyshots: Some(29),
+            legshots: Some(3),
+            rr_delta: Some(-17),
+        },
+        MatchSummary {
+            match_id: "m-3".into(),
+            map_id: "Bind".into(),
+            queue_id: "competitive".into(),
+            agent_id: "sova".into(),
+            started_at: 1_766_800_000,
+            outcome: MatchOutcome::Win,
+            surrendered: false,
+            ally_rounds: Some(13),
+            enemy_rounds: Some(7),
+            kills: 19,
+            deaths: 11,
+            assists: 8,
+            score: 5120,
+            rounds_played: 20,
+            damage: 3250.into(),
+            headshots: Some(13),
+            bodyshots: Some(28),
+            legshots: Some(2),
+            rr_delta: Some(24),
+        },
+        MatchSummary {
+            match_id: "m-4".into(),
+            map_id: "Split".into(),
+            queue_id: "competitive".into(),
+            agent_id: "fade".into(),
+            started_at: 1_766_750_000,
+            outcome: MatchOutcome::Draw,
+            surrendered: false,
+            ally_rounds: Some(14),
+            enemy_rounds: Some(14),
+            kills: 21,
+            deaths: 19,
+            assists: 9,
+            score: 6160,
+            rounds_played: 28,
+            damage: 4120.into(),
+            headshots: Some(15),
+            bodyshots: Some(39),
+            legshots: Some(5),
+            rr_delta: Some(0),
+        },
+        MatchSummary {
+            match_id: "m-5".into(),
+            map_id: "Lotus".into(),
+            queue_id: "competitive".into(),
+            agent_id: "sova".into(),
+            started_at: 1_766_700_000,
+            outcome: MatchOutcome::Win,
+            surrendered: false,
+            ally_rounds: Some(13),
+            enemy_rounds: Some(11),
+            kills: 20,
+            deaths: 14,
+            assists: 6,
+            score: 5640,
+            rounds_played: 24,
+            damage: 3680.into(),
+            headshots: Some(16),
+            bodyshots: Some(32),
+            legshots: Some(4),
+            rr_delta: Some(19),
+        },
+    ]
+}
+
+fn make_fixture_player(
+    puuid: &str,
+    name: &str,
+    tag: &str,
+    team: TeamSide,
+    is_self: bool,
+    agent: &str,
+    sel: SelectionState,
+    tier: u32,
+    rr: Option<i32>,
+    peak: u32,
+    level: u32,
+    incognito: bool,
+    hide_level: bool,
+    prev_alias: Option<(&str, &str)>,
+    dodge: Option<(DodgeReason, &str)>,
+) -> RosterPlayer {
+    let previous_aliases = prev_alias
+        .map(|(n, t)| {
+            vec![AliasObservation {
+                game_name: n.into(),
+                tag_line: t.into(),
+                first_seen_at: 1_766_000_000,
+                last_seen_at: 1_766_400_000,
+            }]
+        })
+        .unwrap_or_default();
+    let dodge_entry = dodge.map(|(reason, note)| DodgeEntry {
+        puuid: puuid.into(),
+        reason,
+        note: note.into(),
+        created_at: 1_766_500_000,
+        updated_at: 1_766_800_000,
+    });
+    RosterPlayer {
+        puuid: puuid.into(),
+        team,
+        is_self,
+        character_id: agent.into(),
+        selection_state: sel,
+        account_level: Some(level),
+        incognito: Some(incognito),
+        hide_account_level: Some(hide_level),
+        current_rank: Some(RankInfo {
+            tier,
+            rr,
+            leaderboard_rank: None,
+            season_id: Some("act-now".into()),
+            season_name: Some("Episode 9 · Act 3".into()),
+        }),
+        peak_rank: Some(RankInfo {
+            tier: peak,
+            rr: None,
+            leaderboard_rank: None,
+            season_id: Some("act-peak".into()),
+            season_name: Some("Episode 8 · Act 2".into()),
+        }),
+        mmr_loading: false,
+        record: Some(PlayerRecord {
+            puuid: puuid.into(),
+            game_name: name.into(),
+            tag_line: tag.into(),
+            last_incognito: incognito,
+            last_seen_at: 1_766_950_000,
+            previous_aliases,
+            dodge: dodge_entry,
+        }),
+    }
+}
+
+fn init_fixture_base(s: &mut SpotApp) {
+    s.is_fixture_scene = true;
+    s.storage = None;
+    s.settings = AppSettings::default();
+    s.catalog.manifest_id = "1559405B13B67E2B".into();
+    s.catalog.riot_client_version = "release-13.11-shipping-8-6022148".into();
+    s.db_path_display = r"C:\Users\Player\AppData\Local\Spot\data.db".into();
+}
+
+fn scene_waiting(s: &mut SpotApp) {
+    init_fixture_base(s);
+    s.phase = GamePhase::WaitingForRiot;
+    s.route = Route::LiveMatch;
+}
+
+fn scene_menu(s: &mut SpotApp) {
+    init_fixture_base(s);
+    s.phase = GamePhase::Menu;
+    s.self_puuid = Some("self-1".into());
+    s.self_riot_id = Some("Nova#EUW".into());
+    s.self_level = Some(173);
+    s.self_current_rank = Some(RankInfo {
+        tier: 19,
+        rr: Some(54),
+        leaderboard_rank: None,
+        season_id: None,
+        season_name: Some("Episode 9 · Act 3".into()),
+    });
+    s.self_peak_rank = Some(RankInfo {
+        tier: 21,
+        rr: None,
+        leaderboard_rank: None,
+        season_id: None,
+        season_name: Some("Episode 8 · Act 2".into()),
+    });
+    s.self_recent_matches = synthetic_matches();
+}
+
+fn scene_pregame(s: &mut SpotApp) {
+    scene_menu(s);
+    s.phase = GamePhase::PreGame;
+    s.live_match = Some(LiveMatchSnapshot {
+        match_id: "pg-1".into(),
+        map_id: "Ascent".into(),
+        queue_id: "Competitive".into(),
+        server_label: "Frankfurt".into(),
+        self_team: TeamSide::Blue,
+        enemy_lock_count: Some((3, 5)),
+        players: vec![
+            make_fixture_player("self-1", "Nova", "EUW", TeamSide::Blue, true, "sova", SelectionState::Locked, 19, Some(54), 21, 173, false, false, None, None),
+            make_fixture_player("p-2", "HiddenPro", "EUW", TeamSide::Blue, false, "omen", SelectionState::Selected, 17, Some(81), 19, 128, true, true, None, None),
+            make_fixture_player("p-3", "Finn", "ONE", TeamSide::Blue, false, "sage", SelectionState::Locked, 18, Some(29), 20, 102, false, false, Some(("River", "EUW")), Some((DodgeReason::Afk, "AFK twice in pistol"))),
+            make_fixture_player("p-4", "Rain", "EU", TeamSide::Blue, false, "", SelectionState::Choosing, 0, None, 14, 39, false, false, None, None),
+            make_fixture_player("p-5", "Moss", "FOX", TeamSide::Blue, false, "fade", SelectionState::Selected, 16, Some(42), 18, 81, false, false, None, None),
+        ],
+    });
+}
+
+fn scene_ingame(s: &mut SpotApp) {
+    scene_menu(s);
+    s.phase = GamePhase::InGame;
+    let players = vec![
+        make_fixture_player("self-1", "Nova", "EUW", TeamSide::Red, true, "sova", SelectionState::Locked, 19, Some(54), 21, 173, false, false, Some(("River", "EUW")), None),
+        make_fixture_player("p-2", "HiddenPro", "EUW", TeamSide::Red, false, "omen", SelectionState::Locked, 17, Some(81), 19, 128, true, true, None, None),
+        make_fixture_player("p-3", "Finn", "ONE", TeamSide::Red, false, "sage", SelectionState::Locked, 18, Some(29), 20, 102, false, false, None, Some((DodgeReason::Afk, "AFK twice"))),
+        make_fixture_player("p-4", "Rain", "EU", TeamSide::Red, false, "raze", SelectionState::Locked, 0, None, 14, 39, false, false, None, None),
+        make_fixture_player("p-5", "Moss", "FOX", TeamSide::Red, false, "fade", SelectionState::Locked, 15, Some(10), 16, 81, false, false, Some(("Kite", "EU")), None),
+        make_fixture_player("e-1", "Ash", "AIR", TeamSide::Blue, false, "jett", SelectionState::Locked, 19, Some(62), 20, 94, false, false, None, None),
+        make_fixture_player("e-2", "Mint", "EU", TeamSide::Blue, false, "cypher", SelectionState::Locked, 16, Some(7), 18, 126, false, false, None, None),
+        make_fixture_player("e-3", "Sky", "RUN", TeamSide::Blue, false, "neon", SelectionState::Locked, 20, Some(32), 21, 211, false, false, Some(("Bolt", "EUW")), None),
+        make_fixture_player("e-4", "Cove", "EU", TeamSide::Blue, false, "harbor", SelectionState::Locked, 17, Some(77), 17, 87, false, false, None, Some((DodgeReason::Disruptive, "Throws spike"))),
+        make_fixture_player("e-5", "Byte", "BOT", TeamSide::Blue, false, "kayo", SelectionState::Locked, 18, Some(25), 19, 142, false, false, None, None),
+    ];
+    s.live_match = Some(LiveMatchSnapshot {
+        match_id: "cg-1".into(),
+        map_id: "Ascent".into(),
+        queue_id: "Competitive".into(),
+        server_label: "Frankfurt".into(),
+        self_team: TeamSide::Red,
+        enemy_lock_count: None,
+        players,
+    });
+    let mut ins = InspectorState::new("self-1".into(), 1, None);
+    ins.loading = false;
+    ins.loaded_count = 5;
+    ins.total_count = 5;
+    ins.matches = synthetic_matches();
+    ins.expanded_match_id = Some("m-2".into());
+    s.inspector = Some(ins);
+}
+
+fn scene_dodge_list(s: &mut SpotApp) {
+    scene_ingame(s);
+    s.inspector = None;
+    s.route = Route::DodgeList;
+    s.dodged_players = s
+        .live_match
+        .as_ref()
+        .unwrap()
+        .players
+        .iter()
+        .filter_map(|p| p.record.clone())
+        .filter(|r| r.dodge.is_some())
+        .collect();
+}
+
+fn scene_settings_links(s: &mut SpotApp) {
+    scene_menu(s);
+    s.route = Route::Settings;
+    s.settings_category = SettingsCategory::ExternalLinks;
+    s.settings.external_tools = ExternalTool::defaults();
+}
+
+fn scene_settings_about(s: &mut SpotApp) {
+    scene_menu(s);
+    s.route = Route::Settings;
+    s.settings_category = SettingsCategory::AboutUpdates;
+}

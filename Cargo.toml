@@ -24,7 +24,6 @@ zstd = "0.13"
 
 # Local file watching
 notify = "8"
-notify-debouncer-mini = "0.6"
 
 # Serialization, errors, logging, utilities
 serde = { version = "1", features = ["derive"] }
