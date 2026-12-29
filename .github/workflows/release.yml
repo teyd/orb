@@ -6,7 +6,7 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-windows-${{ github.ref }}
@@ -15,35 +15,43 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # Keep Windows CI fast while preserving full release optimizations.
-  CARGO_PROFILE_RELEASE_LTO: thin
+  VPK_VERSION: "1.2.161"
 
 jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test without optimizing dependencies
+        run: cargo test --profile ci-test --lib --locked
+
   build-windows:
     name: Build & Package Spot (Windows x64)
     runs-on: windows-latest
+    timeout-minutes: 100
     defaults:
       run:
         shell: pwsh
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Resolve and validate release version
         id: meta
         run: |
-          $tag = "${{ github.ref_name }}"
-          $ver = $tag.TrimStart('v')
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw "Expected vMAJOR.MINOR.PATCH" }
+          $ver = $tag.Substring(1)
           $cargoToml = Get-Content Cargo.toml -Raw
-          if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
-            $cargoVer = $Matches[1]
-            if ($cargoVer -ne $ver) {
-              Write-Error "Tag version ($ver) does not match Cargo.toml version ($cargoVer)"
-              exit 1
-            }
+          if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"' -or $Matches[1] -ne $ver) {
+            throw "Release tag does not match Cargo.toml"
           }
-          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$ver" >> $env:GITHUB_OUTPUT
 
       - name: Extract changelog notes for this version
         run: |
@@ -69,44 +77,23 @@ jobs:
           }
           $notes -join "`n" | Set-Content -Path release-notes.md -Encoding utf8
 
-      - name: Install Rust toolchain (MSVC + llvm-tools)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
-
-      - name: Cache Cargo dependencies & target artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: win-x64-spot-release
-          cache-on-failure: true
-
-      - name: Run unit tests
-        run: cargo test --lib --locked
+      - uses: dtolnay/rust-toolchain@stable
 
       - name: Build optimized Windows release binary
-        run: cargo build --release --locked --bin spot
+        run: cargo build --release --locked --bin spot --timings
 
-      - name: Setup .NET 8 for Velopack CLI
-        uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "8.0.x"
+          dotnet-version: "10.0.x"
 
-      - name: Cache Velopack CLI (vpk)
-        id: vpk-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.dotnet/tools
-          key: vpk-win-${{ runner.os }}-v1
-
-      - name: Install Velopack CLI (vpk)
-        if: steps.vpk-cache.outputs.cache-hit != 'true'
-        run: dotnet tool install -g vpk
+      - name: Install pinned Velopack CLI
+        run: dotnet tool install --tool-path .tools vpk --version $env:VPK_VERSION
 
       - name: Stage release payload & pack Velopack installer
         run: |
           New-Item -ItemType Directory -Force -Path staging, dist | Out-Null
           Copy-Item "target\release\spot.exe" "staging\spot.exe"
-          & "$env:USERPROFILE\.dotnet\tools\vpk.exe" pack `
+          & ".\.tools\vpk.exe" pack `
             --packId Spot `
             --packTitle "Spot" `
             --packVersion "${{ steps.meta.outputs.version }}" `
@@ -118,17 +105,29 @@ jobs:
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: spot-windows-installer-${{ steps.meta.outputs.version }}
-          path: dist/*
-          retention-days: 14
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: Spot ${{ steps.meta.outputs.version }}
-          body_path: release-notes.md
-          draft: false
-          prerelease: false
-          files: |
+          name: windows-release
+          path: |
             dist/*
+            release-notes.md
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  publish:
+    needs: [test, build-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+      - name: Publish tested installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          compgen -G 'dist/*Setup.exe' >/dev/null
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "Spot ${GITHUB_REF_NAME#v}" --notes-file release-notes.md
