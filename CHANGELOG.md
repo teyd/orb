@@ -1,3 +1,16 @@
+## Orb 0.5.2
+
+### fixes
+
+- Clear stale live-match state when returning to the menu and ignore late match or rank events from previous lobbies.
+- Clear active rate-limit banners on account switch or logout, and expire cooldowns cleanly when overlapping HTTP 429 retries finish.
+- Prevent older player observations from overwriting newer Riot IDs or Streamer Mode privacy flags in SQLite.
+
+### testing
+
+- Add deterministic Tear property tests (`tear-pbt`) and a stateful session model (`tear-host`, `scripts/test-sessions.ps1`) for account switching, lobby lifecycle, SQLite integrity, and rate-limit cooldowns.
+- Run Tear property and session regression tests automatically in the Windows release workflow.
+
 ## Orb 0.5.1
 
 ### SQLite
