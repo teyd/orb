@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, TransactionBehavior};
 use thiserror::Error;
 
 use crate::models::{
@@ -17,9 +17,20 @@ pub enum StorageError {
     Json(#[from] serde_json::Error),
     #[error("compression error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("unsupported database schema version {found} (supported up to {supported})")]
+    UnsupportedSchema { found: i32, supported: i32 },
+    #[error("sqlite pragma {pragma} did not apply (expected {expected}, got {actual})")]
+    PragmaNotApplied {
+        pragma: &'static str,
+        expected: i32,
+        actual: i32,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, StorageError>;
+
+/// Highest schema version this build can open and migrate to.
+const SCHEMA_VERSION: i32 = 2;
 
 /// Shared cross-account SQLite database keyed by immutable Riot PUUID.
 pub struct Storage {
@@ -76,16 +87,29 @@ impl Storage {
     }
 
     fn configure_pragmas(&self) -> Result<()> {
+        // Connection-local settings only. WAL is persistent in the database header and is
+        // enabled in `migrate` after confirming this build understands the schema version.
         self.conn.execute_batch(
             "
-            PRAGMA journal_mode = WAL;
+            PRAGMA busy_timeout = 5000;
             PRAGMA synchronous = NORMAL;
             PRAGMA foreign_keys = ON;
-            PRAGMA busy_timeout = 5000;
             PRAGMA temp_store = MEMORY;
             PRAGMA cache_size = -1000;
             ",
         )?;
+        // SQLite ignores unknown pragmas and silently skips `foreign_keys = ON` inside a
+        // transaction, so verify enforcement is actually active on this connection.
+        let foreign_keys: i32 = self
+            .conn
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
+        if foreign_keys != 1 {
+            return Err(StorageError::PragmaNotApplied {
+                pragma: "foreign_keys",
+                expected: 1,
+                actual: foreign_keys,
+            });
+        }
         Ok(())
     }
 
@@ -95,16 +119,7 @@ impl Storage {
     }
 
     fn migrate(&mut self) -> Result<()> {
-        const SCHEMA_VERSION: i32 = 1;
-        let current_version: i32 = self
-            .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap_or(0);
-        if current_version >= SCHEMA_VERSION {
-            return Ok(());
-        }
-        self.conn.execute_batch(
-            "
+        const SCHEMA_V1: &str = "
             CREATE TABLE IF NOT EXISTS players (
                 puuid           TEXT PRIMARY KEY,
                 game_name       TEXT NOT NULL,
@@ -192,10 +207,62 @@ impl Storage {
             );
             CREATE INDEX IF NOT EXISTS idx_recorded_matches_started
                 ON recorded_matches(started_at DESC, match_id, self_puuid);
-            PRAGMA user_version = 1;
-            ",
-        )?;
+        ";
+        // `players(last_seen_at DESC, puuid ASC)` serves `list_all_players` ordering without a
+        // sort. `lower(puuid)` matches the exact expression in `get_player_record`; SQLite's
+        // built-in `lower()` folds ASCII, the same domain as `to_ascii_lowercase()` for PUUIDs.
+        const SCHEMA_V2: &str = "
+            CREATE INDEX IF NOT EXISTS idx_players_last_seen
+                ON players(last_seen_at DESC, puuid ASC);
+            CREATE INDEX IF NOT EXISTS idx_players_lower_puuid
+                ON players(lower(puuid));
+        ";
+
+        let observed: i32 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        Self::ensure_supported_schema_version(observed)?;
+        if observed == SCHEMA_VERSION {
+            self.conn.execute_batch("PRAGMA journal_mode = WAL;")?;
+            return Ok(());
+        }
+
+        // All pending DDL and the user_version bump commit atomically. BEGIN IMMEDIATE takes the
+        // write lock up front so two processes opening an old database cannot both migrate.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        Self::ensure_supported_schema_version(current)?;
+        if current == SCHEMA_VERSION {
+            drop(tx);
+            self.conn.execute_batch("PRAGMA journal_mode = WAL;")?;
+            return Ok(());
+        }
+        if current < 1 {
+            tx.execute_batch(SCHEMA_V1)?;
+        }
+        if current < 2 {
+            tx.execute_batch(SCHEMA_V2)?;
+        }
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
+        // WAL is persistent in the database header and cannot be changed inside a transaction.
+        // Enabling it only after commit means a failed upgrade leaves journal mode untouched;
+        // rejecting a newer schema above also happens before any write.
+        self.conn.execute_batch("PRAGMA journal_mode = WAL;")?;
         Ok(())
+    }
+
+    fn ensure_supported_schema_version(version: i32) -> Result<()> {
+        if (0..=SCHEMA_VERSION).contains(&version) {
+            Ok(())
+        } else {
+            Err(StorageError::UnsupportedSchema {
+                found: version,
+                supported: SCHEMA_VERSION,
+            })
+        }
     }
 
     /// Upsert a player observation by immutable PUUID (lowercased) and optionally record rename history.
