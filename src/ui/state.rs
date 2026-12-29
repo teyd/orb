@@ -312,24 +312,26 @@ impl SpotApp {
             }
         }
 
-        // Load cached shop skin/bundle PNGs if present.
-        let shop_dir = root.join("shop");
-        if let Ok(entries) = std::fs::read_dir(&shop_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|s| s.to_str()) == Some("png")
-                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                {
-                    let key = stem.to_ascii_lowercase();
-                    if let std::collections::hash_map::Entry::Vacant(e) =
-                        self.shop_images.entry(key)
-                    {
-                        let img = cache.file_scaled(&path, 220.0, 2.0);
-                        if wait_sync {
-                            let _ = img.wait();
-                        }
-                        e.insert(img);
+        // Keep only the current storefront in memory. Previous rotations stay on disk.
+        if let Some(shop) = &self.shop {
+            let ids: HashSet<_> = shop.daily_offers.iter().map(|o| &o.offer_id)
+                .chain(shop.night_market.iter().map(|o| &o.offer_id))
+                .chain(shop.featured_bundle.iter().map(|b| &b.bundle_uuid))
+                .map(|id| id.to_ascii_lowercase())
+                .collect();
+            self.shop_images.retain(|key, _| ids.contains(key));
+            let shop_dir = root.join("shop");
+            for key in ids {
+                if !key.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
+                    continue;
+                }
+                let path = shop_dir.join(format!("{key}.png"));
+                if !self.shop_images.contains_key(&key) && path.is_file() {
+                    let img = cache.file_scaled(&path, 220.0, 2.0);
+                    if wait_sync {
+                        let _ = img.wait();
                     }
+                    self.shop_images.insert(key, img);
                 }
             }
         }
@@ -858,6 +860,11 @@ impl SpotApp {
                     self.trigger_twitch_check_for_live_match();
                 }
                 RiotEvent::MatchUpdated(snap) => {
+                    if self.live_match.as_ref().is_none_or(|old| old.match_id != snap.match_id) {
+                        self.twitch_checked_keys.clear();
+                        self.twitch_streams.clear();
+                        self.notified_match_keys.clear();
+                    }
                     if self.settings.dodge_list_enabled && self.settings.dodge_toast_enabled {
                         let mut newly_flagged = 0usize;
                         for p in &snap.players {

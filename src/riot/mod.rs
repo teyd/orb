@@ -342,6 +342,17 @@ impl MmrTtlCache {
     fn insert(&self, puuid: &str, current: Option<RankInfo>, peak: Option<RankInfo>) {
         let key = puuid.to_ascii_lowercase();
         if let Ok(mut guard) = self.entries.lock() {
+            // Retain stale ranks for the current lobby, without growing across a long session.
+            const MAX_ENTRIES: usize = 128;
+            if guard.len() >= MAX_ENTRIES && !guard.contains_key(&key) {
+                guard.retain(|_, entry| entry.fetched_at.elapsed() < MMR_CACHE_TTL);
+                if guard.len() >= MAX_ENTRIES
+                    && let Some(oldest) = guard.iter().min_by_key(|(_, entry)| entry.fetched_at)
+                        .map(|(id, _)| id.clone())
+                {
+                    guard.remove(&oldest);
+                }
+            }
             guard.insert(
                 key,
                 CachedMmrEntry {
@@ -2152,6 +2163,16 @@ mod tests {
         assert_eq!(limiter.record_429(120), 30);
         let rem = limiter.remaining_secs().unwrap();
         assert!(rem >= 29 && rem <= 30);
+    }
+
+    #[test]
+    fn rank_cache_stays_bounded_across_lobbies() {
+        let cache = MmrTtlCache::default();
+        for index in 0..500 {
+            cache.insert(&index.to_string(), None, None);
+        }
+        assert!(cache.entries.lock().unwrap().len() <= 128);
+        assert!(cache.get_fresh("499", MMR_CACHE_TTL).is_some());
     }
 
     #[test]
