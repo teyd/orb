@@ -154,6 +154,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ai_prompt_covers_every_app_settings_key() {
+        let prompt = build_ai_agent_prompt(r"C:\Users\Test\AppData\Roaming\Orb\config.toml");
+        let serialized = toml::to_string(&AppSettings::default()).unwrap();
+        let table: toml::Table = toml::from_str(&serialized).unwrap();
+        for key in table.keys() {
+            assert!(
+                prompt.contains(key),
+                "AppSettings key `{key}` is missing from build_ai_agent_prompt()"
+            );
+        }
+    }
+
+    #[test]
     fn font_preference_supports_existing_configs_and_all_choices() {
         use crate::models::UiFont;
         let mut settings: AppSettings = toml::from_str("streamer_mode = false").unwrap();

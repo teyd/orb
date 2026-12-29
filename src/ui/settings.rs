@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 
-use rune::{Color, El, ScrollSpec, TextEdit, WindowBackdrop, col, el, row, text};
+use rune::{Color, Cursor, El, ScrollSpec, TextEdit, WindowBackdrop, col, el, icon, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Switch,
-    TextInput,
+    Badge, BadgeVariant, Button, ButtonVariant, IconButton, IconButtonVariant, Kit,
+    SortableDragPresentation, SortableItem, SortableKeyboardMode, SortableList, SortableMove,
+    Switch, TextInput,
 };
 use rune_theme_opencode::icons as oc_icons;
 
@@ -149,11 +150,15 @@ fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 k,
             ),
             setting_toggle_row(
-                "Automatic Updates (Velopack)",
-                "Check for and stage delta updates from GitHub Releases automatically.",
+                "Automatic updates",
+                "Check for updates on startup and every 6 hours from GitHub Releases.",
                 s.settings.auto_updates,
                 |s: &mut AppState| {
-                    s.settings.auto_updates = !s.settings.auto_updates;
+                    let enabled = !s.settings.auto_updates;
+                    s.settings.auto_updates = enabled;
+                    if let Some(tx) = &s.cmd_tx {
+                        let _ = tx.send(RiotCommand::SetAutoUpdates(enabled));
+                    }
                     s.persist_settings();
                 },
                 k,
@@ -446,7 +451,7 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             .justify_between()
             .center_y()
             .child(
-                text("Configure \"Open in…\" profile links shown in the Player Inspector.")
+                text("Websites for opening player profiles. The first enabled link is your 1-click default.")
                     .font(ui_style(k, 13.0))
                     .color(k.c.text_muted),
             )
@@ -454,7 +459,7 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 row()
                     .gap(8.0)
                     .child(
-                        Button::new("Restore Defaults")
+                        Button::new("Restore defaults")
                             .variant(ButtonVariant::Ghost)
                             .on_press(|s: &mut AppState| {
                                 for def in ExternalTool::defaults() {
@@ -468,7 +473,7 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                             .build(k),
                     )
                     .child(
-                        Button::new("Add tool")
+                        Button::new("Add link")
                             .variant(ButtonVariant::Contrast)
                             .on_press(|s: &mut AppState| {
                                 s.tool_editor = Some(ToolEditorState {
@@ -483,108 +488,148 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             ),
     );
 
-    for (idx, tool) in s.settings.external_tools.iter().enumerate() {
+    const LIST_KEY: &str = "external-tools-sort";
+    let mut items = Vec::new();
+    for tool in &s.settings.external_tools {
         let host = tool.host_label().unwrap_or_else(|| "invalid".to_string());
+        let tool_id_toggle = tool.id.clone();
+        let tool_id_delete = tool.id.clone();
         let tool_clone = tool.clone();
-        rows.push(
-            row()
-                .key(format!("ext-tool-{}", tool.id))
-                .py(6.0)
-                .justify_between()
-                .center_y()
-                .child(
-                    col()
-                        .gap(3.0)
-                        .child(
-                            row()
-                                .gap(8.0)
-                                .center_y()
-                                .child(
-                                    text(&tool.name)
-                                        .font(ui_medium_style(k, 13.0))
-                                        .color(k.c.text_base),
-                                )
-                                .child(
-                                    Badge::new(host)
-                                        .variant(BadgeVariant::Subtle)
-                                        .build(k),
-                                ),
-                        )
-                        .child(
-                            text(&tool.url_template)
-                                .font(mono_style(k, 11.5))
-                                .color(k.c.text_faint),
-                        ),
-                )
-                .child(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(
-                            Switch::new(tool.enabled)
-                                .web()
-                                .label(format!("Enable {}", tool.name))
-                                .hide_label()
-                                .on_toggle(move |s: &mut AppState| {
-                                    if let Some(t) = s.settings.external_tools.get_mut(idx) {
-                                        t.enabled = !t.enabled;
-                                        s.persist_settings();
-                                    }
-                                })
-                                .build(k),
-                        )
-                        .child(
-                            IconButton::new(&crate::ui::theme::ICON_WIN)
-                                .label(format!("Move {} up", tool.name))
-                                .variant(IconButtonVariant::GhostMuted)
-                                .on_press(move |s: &mut AppState| {
-                                    if idx > 0 && idx < s.settings.external_tools.len() {
-                                        s.settings.external_tools.swap(idx, idx - 1);
-                                        s.persist_settings();
-                                    }
-                                })
-                                .build(k),
-                        )
-                        .child(
-                            IconButton::new(&crate::ui::theme::ICON_LOSS)
-                                .label(format!("Move {} down", tool.name))
-                                .variant(IconButtonVariant::GhostMuted)
-                                .on_press(move |s: &mut AppState| {
-                                    if idx + 1 < s.settings.external_tools.len() {
-                                        s.settings.external_tools.swap(idx, idx + 1);
-                                        s.persist_settings();
-                                    }
-                                })
-                                .build(k),
-                        )
-                        .child(
-                            Button::new("Edit")
-                                .variant(ButtonVariant::Ghost)
-                                .on_press(move |s: &mut AppState| {
-                                    s.tool_editor = Some(ToolEditorState {
-                                        editing_id: Some(tool_clone.id.clone()),
-                                        name_edit: TextEdit::new(tool_clone.name.clone()),
-                                        url_edit: TextEdit::new(tool_clone.url_template.clone()),
-                                        enabled: tool_clone.enabled,
-                                    });
-                                })
-                                .build(k),
-                        )
-                        .child(
-                            IconButton::new(&oc_icons::TRASH)
-                                .label(format!("Delete {}", tool.name))
-                                .variant(IconButtonVariant::GhostDanger)
-                                .on_press(move |s: &mut AppState| {
-                                    if idx < s.settings.external_tools.len() {
-                                        s.settings.external_tools.remove(idx);
-                                        s.persist_settings();
-                                    }
-                                })
-                                .build(k),
-                        ),
-                ),
-        );
+
+        let info = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(3.0)
+            .child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        text(&tool.name)
+                            .font(ui_medium_style(k, 13.0))
+                            .color(k.c.text_base),
+                    )
+                    .child(Badge::new(host).variant(BadgeVariant::Subtle).build(k)),
+            )
+            .child(
+                text(&tool.url_template)
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
+                    .font(mono_style(k, 11.5))
+                    .color(k.c.text_faint),
+            );
+
+        let controls = row()
+            .gap(6.0)
+            .center_y()
+            .child(
+                Switch::new(tool.enabled)
+                    .web()
+                    .label(format!("Enable {}", tool.name))
+                    .hide_label()
+                    .on_toggle(move |s: &mut AppState| {
+                        if let Some(t) = s
+                            .settings
+                            .external_tools
+                            .iter_mut()
+                            .find(|t| t.id == tool_id_toggle)
+                        {
+                            t.enabled = !t.enabled;
+                            s.persist_settings();
+                        }
+                    })
+                    .build(k),
+            )
+            .child(
+                Button::new("Edit")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |s: &mut AppState| {
+                        s.tool_editor = Some(ToolEditorState {
+                            editing_id: Some(tool_clone.id.clone()),
+                            name_edit: TextEdit::new(tool_clone.name.clone()),
+                            url_edit: TextEdit::new(tool_clone.url_template.clone()),
+                            enabled: tool_clone.enabled,
+                        });
+                    })
+                    .build(k),
+            )
+            .child(
+                IconButton::new(&oc_icons::TRASH)
+                    .label(format!("Delete {}", tool.name))
+                    .variant(IconButtonVariant::GhostDanger)
+                    .on_press(move |s: &mut AppState| {
+                        s.settings
+                            .external_tools
+                            .retain(|t| t.id != tool_id_delete);
+                        s.persist_settings();
+                    })
+                    .build(k),
+            );
+
+        let grabbing = s.tool_sortable.dragging_id() == Some(tool.id.as_str());
+        let grip_label = format!("Reorder {}", tool.name);
+        let grip_color = if grabbing {
+            k.c.text_base
+        } else {
+            k.c.text_muted
+        };
+        let cursor = if grabbing {
+            Cursor::Grabbing
+        } else {
+            Cursor::Grab
+        };
+        let radius = k.radius.md;
+        let hover = k.c.hover;
+
+        items.push(SortableItem::with_handle(
+            tool.id.clone(),
+            tool.name.clone(),
+            move |handle| {
+                let grip = row()
+                    .w(28.0)
+                    .self_stretch()
+                    .radius(radius)
+                    .center()
+                    .hover(hover)
+                    .cursor(cursor)
+                    .label(grip_label)
+                    .help("Drag to reorder (or Alt+Up / Alt+Down)")
+                    .child(icon(&crate::ui::theme::ICON_GRIP, 16.0).color(grip_color));
+
+                row()
+                    .w_full()
+                    .py(6.0)
+                    .gap(10.0)
+                    .center_y()
+                    .child(handle.bind(grip))
+                    .child(info)
+                    .child(controls)
+            },
+        ));
     }
+
+    let list = SortableList::new(LIST_KEY)
+        .label("External links")
+        .gap(4.0)
+        .scrollable(false)
+        .keyboard_mode(SortableKeyboardMode::Standard)
+        .drag_presentation(SortableDragPresentation::Lift)
+        .state(&s.tool_sortable, |s: &mut AppState| &mut s.tool_sortable)
+        .on_move_tx(|s: &mut AppState, mv: SortableMove, tx: &mut rune::Tx| {
+            let tools = &mut s.settings.external_tools;
+            if mv.from_index < tools.len() && mv.from_index != mv.to_index {
+                let tool = tools.remove(mv.from_index);
+                let to = mv.to_index.min(tools.len());
+                tools.insert(to, tool);
+                s.persist_settings();
+                tx.instant();
+            }
+        })
+        .items(items)
+        .build(k);
+
+    rows.push(list);
 
     rows.push(
         col()

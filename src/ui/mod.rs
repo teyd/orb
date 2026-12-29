@@ -303,20 +303,23 @@ fn view_panel_header(s: &AppState, k: &Kit) -> El {
         };
 
         let left = row()
-            .gap(8.0)
+            .gap(10.0)
             .center_y()
             .min_w(0.0)
             .shrink()
             .child(
-                IconButton::new(&oc_icons::CHEVRON_LEFT)
-                    .variant(IconButtonVariant::GhostMuted)
-                    .label("Back to Match History")
+                Button::new("Match History")
+                    .icon(&oc_icons::ARROW_LEFT)
+                    .variant(ButtonVariant::Ghost)
+                    .help("Back to Match History (Esc)")
                     .on_press(|s: &mut AppState| {
                         s.selected_recorded_match = None;
                         s.close_inspector();
                     })
-                    .build(k),
+                    .build(k)
+                    .key("back-to-match-history"),
             )
+            .child(el().w(1.0).h(14.0).fill(k.c.border_base))
             .child(
                 text(map_name)
                     .font(ui_medium_style(k, 15.0))

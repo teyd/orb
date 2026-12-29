@@ -179,6 +179,7 @@ pub struct AppState {
     pub players_renamed_only: bool,
 
     pub tool_editor: Option<ToolEditorState>,
+    pub tool_sortable: rune_kit::SortableState,
     pub batch_open_menu: Option<String>,
     pub toast_message: Option<String>,
     pub toast_shown_at: Option<f64>,
@@ -301,6 +302,7 @@ impl AppState {
             search_edit: TextEdit::default(),
             players_renamed_only: false,
             tool_editor: None,
+            tool_sortable: rune_kit::SortableState::new().cancel_outside_bounds_x(24.0),
             batch_open_menu: None,
             toast_message: None,
             toast_shown_at: None,
@@ -331,6 +333,7 @@ impl AppState {
                 waker,
                 self.settings.rename_history_enabled,
                 self.settings.account_manager_enabled,
+                self.settings.auto_updates,
             );
             self.cmd_tx = Some(tx);
             self.events = Some(events);

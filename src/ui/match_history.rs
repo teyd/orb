@@ -246,8 +246,26 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         )
 }
 
+fn recorded_outcome_mark(outcome: MatchOutcome, finalized: bool, k: &Kit) -> El {
+    use crate::ui::theme::{ICON_DRAW, ICON_LOSS, ICON_WIN};
+    use rune_kit::glyphs;
+
+    let tint = outcome_accent_color(outcome, finalized, k);
+    let (glyph, label) = if !finalized {
+        (&glyphs::CLOCK, "Pending")
+    } else {
+        match outcome {
+            MatchOutcome::Win => (&ICON_WIN, "Win"),
+            MatchOutcome::Loss => (&ICON_LOSS, "Loss"),
+            MatchOutcome::Draw => (&ICON_DRAW, "Draw"),
+            MatchOutcome::Unknown => (&glyphs::CLOCK, "Result unavailable"),
+        }
+    };
+    icon(glyph, 14.0).color(tint).role("img").label(label)
+}
+
 /// Stats-first full-width Match History row:
-/// `[3px Outcome Bar] [Agent 32] [K/D/A 100] [Score 64] [Map + Queue/Time 196] ... [Account 132]`
+/// `[Agent 32] [K/D/A 100] [Outcome + Score 72] [Map + Queue/Time 196] ... [Account 132]`
 fn recorded_match_row(s: &AppState, rec: &RecordedMatch, k: &Kit) -> El {
     let map_name = s
         .resolve_map_name(&rec.map_id)
@@ -260,7 +278,7 @@ fn recorded_match_row(s: &AppState, rec: &RecordedMatch, k: &Kit) -> El {
         format!("{q_label} · {rel_time}")
     };
 
-    let bar_color = outcome_accent_color(rec.outcome, rec.finalized, k);
+    let outcome_color = outcome_accent_color(rec.outcome, rec.finalized, k);
 
     let score_str = if rec.is_ffa {
         String::new()
@@ -286,7 +304,6 @@ fn recorded_match_row(s: &AppState, rec: &RecordedMatch, k: &Kit) -> El {
     let leading = row()
         .gap(8.0)
         .center_y()
-        .child(el().w(3.0).h(36.0).fill(bar_color))
         .child(
             el().w(32.0)
                 .center_y()
@@ -304,11 +321,16 @@ fn recorded_match_row(s: &AppState, rec: &RecordedMatch, k: &Kit) -> El {
             ),
         )
         .child(
-            el().w(64.0).child(
-                text(score_str)
-                    .font(tabular_style(k, 13.0))
-                    .color(k.c.text_base),
-            ),
+            row()
+                .w(72.0)
+                .gap(6.0)
+                .center_y()
+                .child(recorded_outcome_mark(rec.outcome, rec.finalized, k))
+                .child(
+                    text(score_str)
+                        .font(tabular_style(k, 13.0))
+                        .color(outcome_color),
+                ),
         )
         .child(
             col()
@@ -338,7 +360,7 @@ fn recorded_match_row(s: &AppState, rec: &RecordedMatch, k: &Kit) -> El {
     row()
         .key(format!("rec-match-{key}"))
         .h(52.0)
-        .pr(12.0)
+        .px(12.0)
         .gap(8.0)
         .justify_between()
         .center_y()

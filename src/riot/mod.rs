@@ -84,6 +84,7 @@ pub enum RiotCommand {
     ApplyUpdate,
     SetTrackRenames(bool),
     SetAccountManager(bool),
+    SetAutoUpdates(bool),
     CheckTwitchStreams(Vec<(String, String, String)>),
     ResolveNames(Vec<String>),
 }
@@ -153,6 +154,7 @@ pub fn spawn_riot_service(
     waker: rune::Waker,
     track_renames_initial: bool,
     account_manager_enabled: bool,
+    auto_updates_enabled: bool,
 ) -> (
     mpsc::UnboundedSender<RiotCommand>,
     Arc<Mutex<Vec<RiotEvent>>>,
@@ -240,6 +242,7 @@ pub fn spawn_riot_service(
                 waker,
                 track_renames_initial,
                 account_manager_enabled,
+                auto_updates_enabled,
             ));
         })
         .expect("failed to spawn Riot background thread");
@@ -481,6 +484,7 @@ async fn run_service_loop(
     waker: rune::Waker,
     mut track_renames: bool,
     mut account_manager_enabled: bool,
+    mut auto_updates_enabled: bool,
 ) {
     // Lazily build the TLS/HTTP client on first remote request so idle startups with no Riot Client
     // avoid blocking launch on Windows root certificate store enumeration.
@@ -531,8 +535,7 @@ async fn run_service_loop(
     let catalog_sync_timer = tokio::time::sleep(Duration::from_millis(1200));
     tokio::pin!(catalog_sync_timer);
 
-    // One-shot silent update check 8s after boot so startup stays fast.
-    let mut update_check_done = false;
+    // Silent background update check 8s after boot, then every 6 hours while auto_updates is enabled.
     let update_check_timer = tokio::time::sleep(Duration::from_secs(8));
     tokio::pin!(update_check_timer);
     let pending_update_info: Arc<Mutex<Option<velopack::UpdateInfo>>> =
@@ -873,6 +876,14 @@ async fn run_service_loop(
                             && let Ok(accts) = db.list_saved_accounts()
                         {
                             push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
+                        }
+                    }
+                    RiotCommand::SetAutoUpdates(enabled) => {
+                        auto_updates_enabled = enabled;
+                        if enabled {
+                            update_check_timer
+                                .as_mut()
+                                .reset(tokio::time::Instant::now() + Duration::from_secs(6 * 3600));
                         }
                     }
                     RiotCommand::SaveCurrentAccount | RiotCommand::SwitchAccount { .. }
@@ -1322,8 +1333,10 @@ async fn run_service_loop(
                     }
                 }
             }
-            () = &mut update_check_timer, if !update_check_done => {
-                update_check_done = true;
+            () = &mut update_check_timer, if auto_updates_enabled => {
+                update_check_timer
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + Duration::from_secs(6 * 3600));
                 if let Some(remote) = get_remote(&mut remote_slot) {
                     let http = remote.http().clone();
                     let events_c = Arc::clone(&events);

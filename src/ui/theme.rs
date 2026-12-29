@@ -119,6 +119,12 @@ pub static ICON_FLAG: Icon = Icon {
     body: r#"<path d="M3.25 14V2.5M3.25 2.5h8.75l-1.6 3.1 1.6 3.1H3.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
 
+pub static ICON_GRIP: Icon = Icon {
+    name: "orb-grip",
+    view: 16.0,
+    body: r#"<circle cx="5.5" cy="4" r="1.25" fill="currentColor"/><circle cx="10.5" cy="4" r="1.25" fill="currentColor"/><circle cx="5.5" cy="8" r="1.25" fill="currentColor"/><circle cx="10.5" cy="8" r="1.25" fill="currentColor"/><circle cx="5.5" cy="12" r="1.25" fill="currentColor"/><circle cx="10.5" cy="12" r="1.25" fill="currentColor"/>"#,
+};
+
 pub static ICON_UNLOCK: Icon = Icon {
     name: "orb-unlock",
     view: 16.0,

@@ -26,6 +26,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-test
+          cache-on-failure: true
       - name: Test without optimizing dependencies
         run: cargo test --profile ci-test --lib --test sqlite_migrations --test tear_properties --locked
       - name: Run deterministic Tear session model
@@ -81,7 +85,9 @@ jobs:
           $notes -join "`n" | Set-Content -Path release-notes.md -Encoding utf8
 
       - uses: dtolnay/rust-toolchain@stable
-
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-win-x64
       - name: Build optimized Windows release binary
         run: cargo build --release --locked --bin orb --timings
 
