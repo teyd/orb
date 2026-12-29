@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Test without optimizing dependencies
-        run: cargo test --profile ci-test --lib --locked
+        run: cargo test --profile ci-test --lib --test sqlite_migrations --locked
 
   build-windows:
     name: Build & Package Orb (Windows x64)

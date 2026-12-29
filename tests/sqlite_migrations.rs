@@ -1021,7 +1021,7 @@ fn explain_query_plan_uses_v2_indexes() {
          LEFT JOIN riot_id_history h ON h.puuid = p.puuid
            AND NOT (h.game_name = p.game_name AND h.tag_line = p.tag_line)
          LEFT JOIN dodge_list d ON d.puuid = p.puuid
-         WHERE LOWER(p.puuid) = 'aabbccdd-0001-4000-8000-000000000001'",
+         WHERE p.puuid = COALESCE((SELECT puuid FROM players WHERE puuid != lower(puuid) AND lower(puuid) = 'aabbccdd-0001-4000-8000-000000000001' ORDER BY puuid LIMIT 1), 'aabbccdd-0001-4000-8000-000000000001')",
     );
     assert!(
         lookup_plan.contains("idx_players_lower_puuid"),
@@ -1051,7 +1051,7 @@ fn explain_query_plan_uses_v2_indexes() {
     let batch_plan = explain_plan(
         &conn,
         "SELECT puuid, game_name, tag_line FROM players
-         WHERE LOWER(puuid) IN (SELECT value FROM json_each('[\"aabbccdd-0001-4000-8000-000000000001\"]'))",
+         WHERE puuid != lower(puuid) AND lower(puuid) IN (SELECT value FROM json_each('[\"aabbccdd-0001-4000-8000-000000000001\"]'))",
     );
     assert!(
         batch_plan.contains("idx_players_lower_puuid"),

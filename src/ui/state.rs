@@ -744,7 +744,6 @@ impl AppState {
         {
             self.dodged_players = db.list_dodged_players().unwrap_or_default();
             self.all_players = db.list_all_players(500).unwrap_or_default();
-            self.recorded_matches = db.list_recorded_matches(200).unwrap_or_default();
         }
     }
 
@@ -1246,6 +1245,9 @@ impl AppState {
                 }
                 RiotEvent::LocalDirectoriesChanged => {
                     self.reload_directories();
+                    if let Some(st) = &self.storage && let Ok(db) = st.lock() {
+                        let _ = db.fill_missing_roster_names(&mut self.recorded_matches);
+                    }
                 }
                 RiotEvent::ConfigReloaded(new_settings) => {
                     if self.settings != new_settings {

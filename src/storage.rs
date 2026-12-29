@@ -215,7 +215,7 @@ impl Storage {
             CREATE INDEX IF NOT EXISTS idx_players_last_seen
                 ON players(last_seen_at DESC, puuid ASC);
             CREATE INDEX IF NOT EXISTS idx_players_lower_puuid
-                ON players(lower(puuid));
+                ON players(lower(puuid)) WHERE puuid != lower(puuid);
         ";
 
         let observed: i32 = self
@@ -265,7 +265,17 @@ impl Storage {
         }
     }
 
-    /// Upsert a player observation by immutable PUUID (lowercased) and optionally record rename history.
+    // New keys are lowercase. Reuse an existing legacy spelling to preserve foreign keys.
+    fn player_key(conn: &Connection, puuid: &str) -> Result<String> {
+        let key = puuid.to_ascii_lowercase();
+        let legacy = conn.prepare_cached(
+            "SELECT puuid FROM players WHERE puuid != lower(puuid) AND lower(puuid) = ?1
+             ORDER BY puuid LIMIT 1",
+        )?.query_row([&key], |r| r.get(0)).optional()?;
+        Ok(legacy.unwrap_or(key))
+    }
+
+    /// Upsert a player observation and optionally record rename history.
     pub fn observe_player(
         &mut self,
         puuid: &str,
@@ -280,7 +290,7 @@ impl Storage {
                 puuid,
                 game_name,
                 tag_line,
-                incognito,
+                incognito: Some(incognito),
                 seen_at,
             }],
             track_renames,
@@ -308,12 +318,12 @@ impl Storage {
                 None
             };
             for obs in observations {
-                let puuid = obs.puuid.to_ascii_lowercase();
+                let puuid = Self::player_key(&tx, obs.puuid)?;
                 player_stmt.execute(params![
                     &puuid,
                     obs.game_name,
                     obs.tag_line,
-                    i32::from(obs.incognito),
+                    obs.incognito.map(i32::from),
                     obs.seen_at,
                 ])?;
                 if let Some(alias_stmt) = alias_stmt.as_mut()
@@ -334,7 +344,8 @@ impl Storage {
 
     /// Flag or update a player on the local Dodge List (Yes/No + optional note).
     pub fn set_dodge(&mut self, puuid: &str, note: &str, now: i64) -> Result<DodgeEntry> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let puuid = Self::player_key(&tx, puuid)?;
         {
             // Ensure parent player row exists even if flagged before full name resolution.
             let mut ensure_player = tx.prepare_cached(
@@ -370,6 +381,7 @@ impl Storage {
 
     /// Remove a player from the local Dodge List, returning the removed entry for Undo support.
     pub fn remove_dodge(&mut self, puuid: &str) -> Result<Option<DodgeEntry>> {
+        let puuid = Self::player_key(&self.conn, puuid)?;
         let mut stmt = self.conn.prepare_cached(
             "
             DELETE FROM dodge_list
@@ -390,6 +402,7 @@ impl Storage {
     }
 
     pub fn get_dodge(&self, puuid: &str) -> Result<Option<DodgeEntry>> {
+        let puuid = Self::player_key(&self.conn, puuid)?;
         let mut stmt = self.conn.prepare_cached(
             "SELECT puuid, note, created_at, updated_at FROM dodge_list WHERE puuid = ?1",
         )?;
@@ -418,7 +431,10 @@ impl Storage {
               ON h.puuid = p.puuid
              AND NOT (h.game_name = p.game_name AND h.tag_line = p.tag_line)
             LEFT JOIN dodge_list d ON d.puuid = p.puuid
-            WHERE LOWER(p.puuid) = ?1
+            WHERE p.puuid = COALESCE((
+                SELECT puuid FROM players WHERE puuid != lower(puuid) AND lower(puuid) = ?1
+                ORDER BY puuid LIMIT 1
+            ), ?1)
             ",
         )?;
         let mut rows = stmt.query(params![puuid_norm])?;
@@ -879,7 +895,8 @@ impl Storage {
                 self_assists  = COALESCE(excluded.self_assists, recorded_matches.self_assists),
                 finalized     = MAX(recorded_matches.finalized, excluded.finalized),
                 roster_json   = CASE WHEN excluded.roster_json != '[]' THEN excluded.roster_json ELSE recorded_matches.roster_json END
-            WHERE (excluded.self_riot_id != '' AND excluded.self_riot_id != recorded_matches.self_riot_id)
+            WHERE (recorded_matches.finalized = 0 OR excluded.finalized = 1)
+              AND ((excluded.self_riot_id != '' AND excluded.self_riot_id != recorded_matches.self_riot_id)
                OR (excluded.map_id != '' AND excluded.map_id != recorded_matches.map_id)
                OR (excluded.queue_id != '' AND excluded.queue_id != recorded_matches.queue_id)
                OR (excluded.server_label != '' AND excluded.server_label != recorded_matches.server_label)
@@ -893,7 +910,7 @@ impl Storage {
                OR (excluded.self_deaths IS NOT NULL AND excluded.self_deaths IS NOT recorded_matches.self_deaths)
                OR (excluded.self_assists IS NOT NULL AND excluded.self_assists IS NOT recorded_matches.self_assists)
                OR excluded.finalized > recorded_matches.finalized
-               OR (excluded.roster_json != '[]' AND excluded.roster_json != recorded_matches.roster_json)
+               OR (excluded.roster_json != '[]' AND excluded.roster_json != recorded_matches.roster_json))
             ",
         )?;
         stmt.execute(params![
@@ -976,7 +993,7 @@ impl Storage {
 
     // The UI's recent player directory is capped. Resolve older entries in one local query
     // without replacing the name captured at match time or changing privacy flags.
-    fn fill_missing_roster_names(&self, matches: &mut [RecordedMatch]) -> Result<()> {
+    pub(crate) fn fill_missing_roster_names(&self, matches: &mut [RecordedMatch]) -> Result<()> {
         let mut missing = HashMap::<String, Vec<&mut RecordedMatchPlayer>>::new();
         for player in matches.iter_mut().flat_map(|m| &mut m.players) {
             if !player.puuid.is_empty()
@@ -997,7 +1014,9 @@ impl Storage {
         let keys = serde_json::to_string(&missing.keys().collect::<Vec<_>>())?;
         let mut stmt = self.conn.prepare_cached(
             "SELECT puuid, game_name, tag_line FROM players
-             WHERE LOWER(puuid) IN (SELECT value FROM json_each(?1))",
+             WHERE puuid IN (SELECT value FROM json_each(?1))
+             UNION ALL SELECT puuid, game_name, tag_line FROM players
+             WHERE puuid != lower(puuid) AND lower(puuid) IN (SELECT value FROM json_each(?1))",
         )?;
         let mut rows = stmt.query([keys])?;
         while let Some(row) = rows.next()? {
@@ -1028,22 +1047,23 @@ pub struct PlayerObservation<'a> {
     pub puuid: &'a str,
     pub game_name: &'a str,
     pub tag_line: &'a str,
-    pub incognito: bool,
+    /// None means this observation only carries a name.
+    pub incognito: Option<bool>,
     pub seen_at: i64,
 }
 
 // Conditional `WHERE` clauses keep repeated observations from rewriting unchanged rows/pages.
 const UPSERT_PLAYER_SQL: &str = "
     INSERT INTO players (puuid, game_name, tag_line, last_incognito, last_seen_at)
-    VALUES (?1, ?2, ?3, ?4, ?5)
+    VALUES (?1, ?2, ?3, COALESCE(?4, 0), ?5)
     ON CONFLICT(puuid) DO UPDATE SET
         game_name = CASE WHEN excluded.game_name != '' THEN excluded.game_name ELSE players.game_name END,
         tag_line  = CASE WHEN excluded.tag_line  != '' THEN excluded.tag_line  ELSE players.tag_line  END,
-        last_incognito = excluded.last_incognito,
+        last_incognito = COALESCE(?4, players.last_incognito),
         last_seen_at   = MAX(players.last_seen_at, excluded.last_seen_at)
     WHERE (excluded.game_name != '' AND players.game_name != excluded.game_name)
        OR (excluded.tag_line  != '' AND players.tag_line  != excluded.tag_line)
-       OR players.last_incognito != excluded.last_incognito
+       OR players.last_incognito != ?4
        OR excluded.last_seen_at > players.last_seen_at
 ";
 
@@ -1350,28 +1370,28 @@ mod tests {
                 puuid: "P-BATCH",
                 game_name: "OldName",
                 tag_line: "EUW",
-                incognito: false,
+                incognito: Some(false),
                 seen_at: 1_000,
             },
             PlayerObservation {
                 puuid: "p-second",
                 game_name: "Solo",
                 tag_line: "NA1",
-                incognito: true,
+                incognito: Some(true),
                 seen_at: 900,
             },
             PlayerObservation {
                 puuid: "p-batch",
                 game_name: "NewName",
                 tag_line: "EUW",
-                incognito: false,
+                incognito: Some(false),
                 seen_at: 2_000,
             },
             PlayerObservation {
                 puuid: "p-batch",
                 game_name: "",
                 tag_line: "",
-                incognito: false,
+                incognito: Some(false),
                 seen_at: 1_500,
             },
         ];
@@ -1382,7 +1402,7 @@ mod tests {
                     obs.puuid,
                     obs.game_name,
                     obs.tag_line,
-                    obs.incognito,
+                    obs.incognito.unwrap(),
                     obs.seen_at,
                     true,
                 )
@@ -1418,6 +1438,20 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM riot_id_history", [], |row| row.get(0))
             .unwrap();
         assert_eq!(history_rows, 0);
+    }
+
+    #[test]
+    fn mixed_case_writes_reuse_new_and_legacy_players() {
+        let mut db = Storage::open_in_memory().unwrap();
+        db.conn.execute_batch("INSERT INTO players VALUES ('Old-ID','Old','EU',1,1)").unwrap();
+        for id in ["Old-ID", "New-ID"] {
+            db.set_dodge(id, "note", 2).unwrap();
+            db.observe_player(&id.to_lowercase(), "Current", "EU", true, 3, true).unwrap();
+            assert_eq!(db.get_dodge(&id.to_uppercase()).unwrap().unwrap().note, "note");
+            assert_eq!(db.get_player_record(id).unwrap().unwrap().game_name, "Current");
+            assert!(db.remove_dodge(&id.to_lowercase()).unwrap().is_some());
+        }
+        assert_eq!(db.list_all_players(10).unwrap().len(), 2);
     }
 
     #[test]
@@ -1564,7 +1598,7 @@ mod tests {
         degraded.self_deaths = None;
         degraded.self_assists = None;
         degraded.finalized = false;
-        degraded.players.clear();
+        degraded.players[0].riot_id = None;
         degraded.started_at = 1;
         db.upsert_recorded_match(&degraded).unwrap();
         assert_eq!(db.conn.total_changes(), before_identical);

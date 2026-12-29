@@ -1758,14 +1758,13 @@ fn save_names(
             continue;
         }
         // A historical name lookup contains no information about the player's privacy.
-        let incognito = match flag {
-            Some(value) => value,
-            None => match db.get_player_record(&e.subject) {
-                Ok(record) => record.is_some_and(|r| r.last_incognito),
-                Err(_) => continue,
-            },
-        };
-        batch.push(PlayerObservation { puuid: &e.subject, game_name, tag_line, incognito, seen_at: now });
+        batch.push(PlayerObservation {
+            puuid: &e.subject,
+            game_name,
+            tag_line,
+            incognito: flag,
+            seen_at: now,
+        });
     }
     if db.observe_players(&batch, track_renames).is_err() {
         warn!("Could not save player name batch");

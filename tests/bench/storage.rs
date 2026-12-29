@@ -823,7 +823,7 @@ fn collect_query_plans(path: &Path, ds: &Dataset, version: &str) -> Vec<(String,
                    ON h.puuid = p.puuid \
                   AND NOT (h.game_name = p.game_name AND h.tag_line = p.tag_line) \
                  LEFT JOIN dodge_list d ON d.puuid = p.puuid \
-                 WHERE LOWER(p.puuid) = '{sample}'"
+                 WHERE p.puuid = COALESCE((SELECT puuid FROM players WHERE puuid != lower(puuid) AND lower(puuid) = '{sample}' ORDER BY puuid LIMIT 1), '{sample}')"
             ),
         ));
     }
@@ -903,7 +903,7 @@ fn collect_query_plans(path: &Path, ds: &Dataset, version: &str) -> Vec<(String,
             "fill_missing_roster_names",
             &format!(
                 "SELECT puuid, game_name, tag_line FROM players \
-                 WHERE LOWER(puuid) IN (SELECT value FROM json_each('{keys_json_sql}'))"
+                 WHERE puuid != lower(puuid) AND lower(puuid) IN (SELECT value FROM json_each('{keys_json_sql}'))"
             ),
         ));
     }
@@ -1396,6 +1396,35 @@ fn print_write_comparison(ds: &str, base: &SuiteResult, cur: &SuiteResult) {
 // Migration: exact v0.5.0 database -> current Storage::open
 // ---------------------------------------------------------------------------
 
+fn bench_lobby_writes() {
+    use orb::storage::{PlayerObservation, Storage};
+    let ds = Dataset::large();
+    let old = TempDb::new("lobby-v050");
+    let new = TempDb::new("lobby-current");
+    let mut baseline = seed_database::<v050::Storage>(old.path(), &ds);
+    let mut current = seed_database::<Storage>(new.path(), &ds);
+    let ids: Vec<_> = (0..10).map(|i| synthetic_puuid(i * 1901)).collect();
+    let mut timestamp = 1_800_000_000;
+    let sequential = bench(10, 101, || {
+        timestamp += 1;
+        for id in &ids {
+            baseline.observe_player(id, "Updated", "EU", false, timestamp, true).unwrap();
+        }
+    });
+    let mut rows: Vec<_> = ids.iter().map(|id| PlayerObservation {
+        puuid: id, game_name: "Updated", tag_line: "EU", incognito: Some(false),
+        seen_at: 1_800_000_000,
+    }).collect();
+    let batched = bench(10, 101, || {
+        for row in &mut rows { row.seen_at += 1; }
+        current.observe_players(&rows, true).unwrap();
+    });
+    for id in &ids {
+        assert_eq!(baseline.get_player_record(id).unwrap(), current.get_player_record(id).unwrap());
+    }
+    println!("Lobby writes (10): v0.5.0 {:.1} us, current {:.1} us", sequential.median_us, batched.median_us);
+}
+
 fn bench_migration() {
     println!("\n==============================================================================");
     println!("MIGRATION TEST: v0.5.0 schema/database -> current Storage::open");
@@ -1589,5 +1618,6 @@ fn bench_storage_suite() {
         );
     }
 
+    bench_lobby_writes();
     bench_migration();
 }
