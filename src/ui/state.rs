@@ -187,6 +187,7 @@ impl Default for AppState {
     fn default() -> Self {
         let cfg_file = ConfigFile::default_file();
         let config_path_display = cfg_file.path().display().to_string();
+        let settings = cfg_file.load_or_create().unwrap_or_default();
         let storage = Storage::open_default().ok().map(|s| Arc::new(Mutex::new(s)));
         let (dodged_players, all_players, recorded_matches, saved_accounts, catalog, db_path_display) =
             if let Some(st) = &storage {
@@ -195,7 +196,7 @@ impl Default for AppState {
                         db.list_dodged_players().unwrap_or_default(),
                         db.list_all_players(500).unwrap_or_default(),
                         db.list_recorded_matches(200).unwrap_or_default(),
-                        db.list_saved_accounts().unwrap_or_default(),
+                        if settings.account_manager_enabled { db.list_saved_accounts().unwrap_or_default() } else { Vec::new() },
                         StaticCatalog::load_from_storage(&db).unwrap_or_default(),
                         db.db_path()
                             .map(|p| p.display().to_string())
@@ -221,7 +222,6 @@ impl Default for AppState {
                     Storage::default_db_path().display().to_string(),
                 )
             };
-        let settings = cfg_file.load_or_create().unwrap_or_default();
 
         Self {
             storage,
@@ -628,6 +628,19 @@ impl AppState {
         }
     }
 
+    pub fn apply_account_manager(&mut self) {
+        let enabled = self.settings.account_manager_enabled;
+        if !enabled {
+            self.saved_accounts.clear();
+            if self.route == Route::Accounts {
+                self.route = Route::LiveMatch;
+            }
+        }
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::SetAccountManager(enabled));
+        }
+    }
+
     pub fn close_inspector(&mut self) {
         self.inspector = None;
         if let Some(tx) = &self.cmd_tx {
@@ -1022,7 +1035,7 @@ impl AppState {
                     self.friends = friends;
                 }
                 RiotEvent::AccountsUpdated(accts) => {
-                    self.saved_accounts = accts;
+                    if self.settings.account_manager_enabled { self.saved_accounts = accts; }
                 }
                 RiotEvent::StaticCatalogUpdated { catalog, refreshed } => {
                     self.catalog = catalog;
@@ -1039,7 +1052,9 @@ impl AppState {
                 }
                 RiotEvent::ConfigReloaded(new_settings) => {
                     if self.settings != new_settings {
+                        let account_change = self.settings.account_manager_enabled != new_settings.account_manager_enabled;
                         self.settings = new_settings;
+                        if account_change { self.apply_account_manager(); }
                         self.apply_logging();
                         if !self.settings.dodge_list_enabled && self.route == Route::DodgeList {
                             self.route = Route::LiveMatch;
@@ -1118,6 +1133,11 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
         s.settings.ui_density = crate::models::UiDensity::Comfortable;
     }),
     ("settings_features", scene_settings_features),
+    ("accounts_off", |s| {
+        scene_settings_features(s);
+        s.settings.account_manager_enabled = false;
+        s.apply_account_manager();
+    }),
     ("settings_about", scene_settings_about),
 ];
 

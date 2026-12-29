@@ -90,6 +90,7 @@ pub fn build_ai_agent_prompt(config_path: &str) -> String {
          The central config file lives at `{config_path}` (TOML format). Orb watches this file and hot-reloads changes automatically.\n\
          \n\
          Top-level keys:\n\
+         - `account_manager_enabled`: bool (default true, disable account management without deleting saved accounts)\n\
          - `launch_valorant_on_switch`: bool (default true, false opens only Riot Client)\n\
          - `autostart`: bool (launch Orb on Windows sign-in)\n\
          - `start_minimized`: bool (start minimized to system tray)\n\
@@ -163,6 +164,8 @@ mod tests {
         assert_eq!(loaded.external_tools.len(), 2);
 
         let mut modified = loaded;
+        assert!(modified.account_manager_enabled);
+        modified.account_manager_enabled = false;
         modified.dodge_list_enabled = false;
         modified.match_history_depth = 20;
         cfg.save(&modified).unwrap();

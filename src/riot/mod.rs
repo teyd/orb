@@ -79,6 +79,7 @@ pub enum RiotCommand {
     RefreshStaticData,
     CheckUpdates,
     SetTrackRenames(bool),
+    SetAccountManager(bool),
     CheckTwitchStreams(Vec<(String, String, String)>),
     ResolveNames(Vec<String>),
 }
@@ -132,6 +133,7 @@ pub fn spawn_riot_service(
     storage: Arc<Mutex<Storage>>,
     waker: rune::Waker,
     track_renames_initial: bool,
+    account_manager_enabled: bool,
 ) -> (
     mpsc::UnboundedSender<RiotCommand>,
     Arc<Mutex<Vec<RiotEvent>>>,
@@ -155,6 +157,7 @@ pub fn spawn_riot_service(
                 event_queue_bg,
                 waker,
                 track_renames_initial,
+                account_manager_enabled,
             ));
         })
         .expect("failed to spawn Riot background thread");
@@ -376,6 +379,7 @@ async fn run_service_loop(
     events: Arc<Mutex<Vec<RiotEvent>>>,
     waker: rune::Waker,
     mut track_renames: bool,
+    mut account_manager_enabled: bool,
 ) {
     let remote = match RemoteRiotClient::new() {
         Ok(c) => Arc::new(c),
@@ -543,7 +547,7 @@ async fn run_service_loop(
                             ranks.current.clone(),
                             ranks.peak.clone(),
                         );
-                        if let Ok(db) = storage.lock() {
+                        if account_manager_enabled && let Ok(db) = storage.lock() {
                             let (gname, gtag) = self_riot_id
                                 .as_deref()
                                 .and_then(|s| s.split_once('#'))
@@ -680,6 +684,16 @@ async fn run_service_loop(
             }
             Some(cmd) = cmd_rx.recv() => {
                 match cmd {
+                    RiotCommand::SetAccountManager(enabled) => {
+                        account_manager_enabled = enabled;
+                        if enabled && let Ok(db) = storage.lock()
+                            && let Ok(accts) = db.list_saved_accounts()
+                        {
+                            push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
+                        }
+                    }
+                    RiotCommand::SaveCurrentAccount | RiotCommand::SwitchAccount { .. }
+                        | RiotCommand::DeleteSavedAccount(_) if !account_manager_enabled => continue,
                     RiotCommand::SetTrackRenames(v) => {
                         track_renames = v;
                     }
@@ -976,6 +990,7 @@ async fn run_service_loop(
                 let cfg = ConfigFile::default_file();
                 if let Ok(new_settings) = cfg.load() {
                     track_renames = new_settings.rename_history_enabled;
+                    account_manager_enabled = new_settings.account_manager_enabled;
                     push_event(&events, &waker, RiotEvent::ConfigReloaded(new_settings));
                 }
             }

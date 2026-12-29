@@ -123,16 +123,6 @@ fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 k,
             ),
             setting_toggle_row(
-                "Launch VALORANT after switching accounts",
-                "Turn off to open only the Riot Client.",
-                s.settings.launch_valorant_on_switch,
-                |s: &mut AppState| {
-                    s.settings.launch_valorant_on_switch = !s.settings.launch_valorant_on_switch;
-                    s.persist_settings();
-                },
-                k,
-            ),
-            setting_toggle_row(
                 "Windows Autostart",
                 "Launch Orb automatically when signing into Windows.",
                 s.settings.autostart,
@@ -337,11 +327,39 @@ fn view_features(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .child(depth_btn(20, s.settings.match_history_depth == 20, k)),
         );
 
+    let mut accounts = col().gap(10.0).child(setting_toggle_row(
+        "Account Manager",
+        "Save and switch Riot accounts. Turning this off keeps saved accounts on this PC.",
+        s.settings.account_manager_enabled,
+        |s: &mut AppState| {
+            let enabled = !s.settings.account_manager_enabled;
+            s.settings.account_manager_enabled = enabled;
+            s.apply_account_manager();
+            s.persist_settings();
+        },
+        k,
+    ));
+    if s.settings.account_manager_enabled {
+        accounts = accounts.child(el().h(0.5).fill(k.c.border_muted)).child(
+            setting_toggle_row(
+                "Launch VALORANT after switching accounts",
+                "Turn off to open only the Riot Client.",
+                s.settings.launch_valorant_on_switch,
+                |s: &mut AppState| {
+                    s.settings.launch_valorant_on_switch = !s.settings.launch_valorant_on_switch;
+                    s.persist_settings();
+                },
+                k,
+            )
+        );
+    }
+
     settings_card(
         "Features",
         k,
         m,
         vec![
+            accounts,
             setting_toggle_row(
                 "Dodge List",
                 "Flag players locally with notes across all accounts. Disabling hides the UI while preserving saved records.",

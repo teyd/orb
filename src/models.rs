@@ -634,6 +634,7 @@ pub fn expand_template(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    pub account_manager_enabled: bool,
     pub launch_valorant_on_switch: bool,
     pub autostart: bool,
     pub start_minimized: bool,
@@ -660,6 +661,7 @@ impl AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            account_manager_enabled: true,
             launch_valorant_on_switch: true,
             autostart: false,
             start_minimized: false,

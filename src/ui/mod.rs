@@ -55,6 +55,7 @@ pub fn setup(s: &mut AppState, waker: Waker) {
             Arc::clone(storage),
             waker,
             s.settings.rename_history_enabled,
+            s.settings.account_manager_enabled,
         );
         s.cmd_tx = Some(tx);
         s.events = Some(events);
@@ -104,7 +105,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
                 navigate_to(s, Route::Friends);
                 return true;
             }
-            "6" => {
+            "6" if s.settings.account_manager_enabled => {
                 navigate_to(s, Route::Accounts);
                 return true;
             }
@@ -157,7 +158,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         Route::PlayersHistory => view_players_history(s, &k, m),
         Route::Shop => view_shop(s, &k, m),
         Route::Friends => view_friends(s, &k, m),
-        Route::Accounts => view_accounts(s, &k, m),
+        Route::Accounts if s.settings.account_manager_enabled => view_accounts(s, &k, m),
+        Route::Accounts => view_live_match(s, &k, m),
         Route::Settings => view_settings(s, &k, m),
     };
 
@@ -432,8 +434,9 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             Route::Friends,
             k,
             m,
-        ))
-        .child(nav_item(
+        ));
+    if s.settings.account_manager_enabled {
+        top = top.child(nav_item(
             "Accounts",
             &ICON_ACCOUNTS,
             s.route == Route::Accounts,
@@ -441,6 +444,7 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             k,
             m,
         ));
+    }
 
     col()
         .key("orb-sidebar")
@@ -459,6 +463,7 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 }
 
 fn navigate_to(s: &mut AppState, target: Route) {
+    if target == Route::Accounts && !s.settings.account_manager_enabled { return; }
     if s.route != target {
         s.close_inspector();
     }
