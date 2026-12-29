@@ -1,3 +1,16 @@
+## Orb 0.5.0
+
+### new
+
+- Switch between Inter, Segoe UI and Calibri in Settings > Appearance & Privacy. The change applies immediately. Existing configurations keep Inter.
+
+### performance
+
+- Solid Dark uses Rune's CPU renderer to avoid initializing a graphics driver at launch. Mica keeps DirectX 12.
+- Load the local database after the first frame and decode images as needed. Fetch player aliases in one batch.
+- Reduce idle CPU use with native Windows folder notifications and adaptive Riot checks.
+- Add a repeatable Windows benchmark in `scripts/bench.ps1`. Build with `--features tooling` for headless snapshots.
+
 ## Orb 0.4.3
 
 ### privacy
