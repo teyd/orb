@@ -1,3 +1,16 @@
+## Orb 0.6.0
+
+### new
+
+- Remove the right-hand Riot-API player tracker drawer from Live Match and expand the roster to a full-width scout table with zero-extra-request **Act WR (Games)**, local **Seen** counts, right-aligned tabular numerals, 2 px amber Dodge rails, and inline Copy / Dodge / Open row actions.
+- Add dynamic **Open Team / Open All** split-buttons in Live Match team headers and map banner using native staggered Win32 `ShellExecuteExW` (respecting the user's dynamic `external_tools` order and Streamer Mode privacy).
+- Replace the Riot-API inspector on Players & Dodge List with a 100% local SQLite **Encounter History** panel (As Ally / As Enemy W–L cards, Dodge note, Rename History timeline with date ranges, and clickable local matches).
+
+### improvements
+
+- Unify split-buttons (`Tracker.gg | ▾`, `Open Team | ▾`) into a single pill with matching height and a 0.5 px inner divider.
+- Remove the sidebar connection status footer to keep navigation clean.
+
 ## Orb 0.5.4
 
 ### ui & ux
