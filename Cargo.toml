@@ -1,6 +1,6 @@
 [package]
 name = "orb"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 description = "Native Windows Valorant companion application built with Rune"
 
@@ -16,7 +16,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09e
     "tt-hinting", "autohint", "png", "icons",
     "partial-damage", "retained-paint",
 ] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab", default-features = false }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab", default-features = false, features = ["sortable"] }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab", features = ["slim-web-icons"] }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab" }
 

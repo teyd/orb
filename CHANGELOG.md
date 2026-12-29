@@ -1,3 +1,16 @@
+## Orb 0.6.1
+
+### ui & ux
+
+- Replace the left Match History vertical bar with a clean 14 px directional outcome mark (`Win` / `Loss` / `Draw` / `Pending`) paired with a tinted tabular score (`13–9`).
+- Replace the `<` back chevron in Match History detail with a native desktop `← Match History | <Map>` header button.
+- Add native Rune `SortableList` drag-and-drop reordering with a left `⋮⋮` grip handle (and `Alt+↑` / `Alt+↓` keyboard support) in Settings › External Links, removing the `^` / `v` buttons and cleaning up user-facing copy.
+
+### improvements
+
+- Gate background update checks on the `Automatic updates` toggle (on startup + every 6 hours) and add a unit test ensuring every `AppSettings` key stays documented in the AI agent prompt.
+- Add `Swatinem/rust-cache@v2` to the GitHub Actions release workflow and exclude `scripts/*.ps1` from GitHub language stats via `.gitattributes`.
+
 ## Orb 0.6.0
 
 ### new
