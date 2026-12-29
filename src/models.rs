@@ -668,7 +668,9 @@ impl ProjectedIdentity {
         streamer_mode: bool,
     ) -> Self {
         // Unresolved privacy is treated as masked while Streamer Mode is ON.
-        let is_masked = streamer_mode && incognito.unwrap_or(true);
+        let has_real_id = riot_id.is_some_and(|s| !s.is_empty());
+        let server_redacted = !has_real_id && incognito == Some(true);
+        let is_masked = (streamer_mode && incognito.unwrap_or(true)) || server_redacted;
         let display_name = if is_masked {
             agent_name
                 .filter(|s| !s.is_empty())
@@ -677,15 +679,14 @@ impl ProjectedIdentity {
         } else {
             riot_id
                 .filter(|s| !s.is_empty())
-                .unwrap_or("Unknown")
+                .or_else(|| agent_name.filter(|s| !s.is_empty()))
+                .unwrap_or("Player")
                 .to_string()
         };
 
         // HideAccountLevel always wins, even when Streamer Mode is OFF.
         let level_hidden = hide_account_level.unwrap_or(true);
         let visible_level = if level_hidden { None } else { account_level };
-
-        let has_real_id = riot_id.is_some_and(|s| !s.is_empty());
 
         Self {
             display_name,

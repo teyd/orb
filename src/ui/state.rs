@@ -455,6 +455,27 @@ impl SpotApp {
         }
     }
 
+    pub fn resolve_missing_recorded_match_names(&self) {
+        let Some(tx) = &self.cmd_tx else { return };
+        let mut missing: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for rec in self.recorded_matches.iter().take(10) {
+            for p in &rec.players {
+                let has_name = p.riot_id.as_deref().is_some_and(|s| !s.is_empty())
+                    || self.all_players.iter().any(|ap| {
+                        ap.puuid.eq_ignore_ascii_case(&p.puuid) && !ap.game_name.is_empty()
+                    });
+                if !has_name && seen.insert(p.puuid.to_ascii_lowercase()) {
+                    missing.push(p.puuid.clone());
+                }
+            }
+        }
+        if !missing.is_empty() {
+            missing.truncate(20);
+            let _ = tx.send(RiotCommand::ResolveNames(missing));
+        }
+    }
+
     pub fn record_live_match_snapshot(&mut self) {
         if self.is_fixture_scene || self.phase != GamePhase::InGame {
             return;
@@ -757,16 +778,25 @@ impl SpotApp {
                     self_puuid,
                     self_riot_id,
                 } => {
+                    let left_match =
+                        self.phase == GamePhase::InGame && phase != GamePhase::InGame;
                     if phase == GamePhase::WaitingForRiot {
                         self.live_match = None;
                         self.notified_match_keys.clear();
                     }
-                    self.phase = phase;
+                    self.phase = phase.clone();
                     if let Some(p) = self_puuid {
                         self.self_puuid = Some(p);
                     }
                     if let Some(id) = self_riot_id {
                         self.self_riot_id = Some(id);
+                    }
+                    // After a match ends (or when connecting to Menu), resolve any Riot-redacted
+                    // Incognito PUUIDs in recorded matches now that Riot lifts live match redaction.
+                    if (left_match || phase == GamePhase::Menu || phase == GamePhase::PostGame)
+                        && !self.is_fixture_scene
+                    {
+                        self.resolve_missing_recorded_match_names();
                     }
                 }
                 RiotEvent::SelfRankUpdated {

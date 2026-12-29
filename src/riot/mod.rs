@@ -78,6 +78,7 @@ pub enum RiotCommand {
     CheckUpdates,
     SetTrackRenames(bool),
     CheckTwitchStreams(Vec<(String, String, String)>),
+    ResolveNames(Vec<String>),
 }
 
 /// Events sent from the background Riot service to the Rune UI thread.
@@ -649,6 +650,62 @@ async fn run_service_loop(
                                     &waker_c,
                                     RiotEvent::TwitchStreamsLoaded(found),
                                 );
+                            }
+                        });
+                    }
+                    RiotCommand::ResolveNames(puuids) => {
+                        let Some(auth) = active_auth.clone() else {
+                            continue;
+                        };
+                        let remote_c = Arc::clone(&remote);
+                        let storage_c = Arc::clone(&storage);
+                        let rate_c = rate_limiter.clone();
+                        let events_c = Arc::clone(&events);
+                        let waker_c = waker.clone();
+                        let tr = track_renames;
+                        tokio::spawn(async move {
+                            rate_c.wait_until_clear().await;
+                            if let Ok(entries) = remote_c.batch_name_service(&auth, &puuids).await {
+                                let now = Utc::now().timestamp();
+                                let mut resolved = Vec::with_capacity(entries.len());
+                                if let Ok(mut db) = storage_c.lock() {
+                                    for e in entries {
+                                        let (gname, gtag) = if !e.game_name.is_empty() {
+                                            (e.game_name.as_str(), e.tag_line.as_str())
+                                        } else if let Some((n, t)) = e.display_name.split_once('#')
+                                        {
+                                            (n, t)
+                                        } else {
+                                            (e.display_name.as_str(), "")
+                                        };
+                                        if gname.is_empty() {
+                                            continue;
+                                        }
+                                        let _ = db.observe_player(
+                                            &e.subject,
+                                            gname,
+                                            gtag,
+                                            false,
+                                            now,
+                                            tr,
+                                        );
+                                        if let Ok(Some(rec)) = db.get_player_record(&e.subject) {
+                                            resolved.push(rec);
+                                        }
+                                    }
+                                }
+                                if !resolved.is_empty() {
+                                    push_event(
+                                        &events_c,
+                                        &waker_c,
+                                        RiotEvent::NamesResolved(resolved),
+                                    );
+                                    push_event(
+                                        &events_c,
+                                        &waker_c,
+                                        RiotEvent::LocalDirectoriesChanged,
+                                    );
+                                }
                             }
                         });
                     }
