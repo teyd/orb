@@ -1,3 +1,17 @@
+## Orb 0.5.3
+
+### fixes
+
+- Replace `taskkill.exe` with native Win32 process termination (`CreateToolhelp32Snapshot` + `TerminateProcess`, including `Riot Client.exe`) and launch Riot Client with `CREATE_NO_WINDOW` so zero console windows ever flash on account switch.
+- Auto-refresh saved DPAPI account sessions on connect and before switching so Riot Client's rotating refresh tokens stay valid.
+- Detect Riot Client Sign Out and rejected/expired sessions automatically, clearing stale session blobs so accounts flip to `Needs sign-in` instead of staying `Ready`.
+- Wire real Velopack auto-updates (`UpdateManager` against GitHub Releases) with download progress, `Restart to Update`, silent startup checks, and a portable/dev release-feed check.
+
+### improvements
+
+- Add an `Add Account` flow that clears only local Riot Client session state without calling Sign Out (preserving existing saved sessions).
+- Remove the non-functional `Launch VALORANT after switching accounts` option and shorten the account action button to `Switch`.
+
 ## Orb 0.5.2
 
 ### fixes
