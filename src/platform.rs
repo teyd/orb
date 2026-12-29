@@ -262,13 +262,33 @@ pub fn riot_private_settings_path() -> std::path::PathBuf {
         .join("RiotGamesPrivateSettings.yaml")
 }
 
+/// Returns true if `RiotGamesPrivateSettings.yaml` contains either Riot Client's modern PSL
+/// OAuth persisted session (`refresh_token` / `id_token`) or legacy `ssid` session cookies.
+pub fn has_persisted_riot_session(yaml: &str) -> bool {
+    if yaml.contains("ssid") {
+        return true;
+    }
+    yaml.lines().any(|line| {
+        let trimmed = line.trim();
+        for key in ["refresh_token:", "id_token:"] {
+            if let Some(rest) = trimmed.strip_prefix(key) {
+                let val = rest.trim().trim_matches('"').trim_matches('\'');
+                if !val.is_empty() && val != "null" && val != "~" {
+                    return true;
+                }
+            }
+        }
+        false
+    })
+}
+
 /// Read Riot Client's `RiotGamesPrivateSettings.yaml` and verify it contains a persisted session.
 pub fn snapshot_riot_private_settings() -> Result<Vec<u8>, String> {
     let path = riot_private_settings_path();
     let bytes = std::fs::read(&path)
         .map_err(|e| format!("Failed to read RiotGamesPrivateSettings.yaml: {e}"))?;
     let text = String::from_utf8_lossy(&bytes);
-    if !text.contains("ssid") {
+    if !has_persisted_riot_session(&text) {
         return Err(
             "No persisted session found. Sign in to Riot Client with \"Stay signed in\" checked first."
                 .to_string(),
@@ -371,5 +391,29 @@ pub fn acquire_single_instance_guard() -> bool {
     #[cfg(not(windows))]
     {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_modern_psl_and_legacy_ssid_persisted_sessions() {
+        let modern = r#"
+psl:
+    authorization:
+        riot-client:
+            refresh_token: "eyJhbGciOiJSUzI1NiJ9.token"
+riot-login:
+    persist:
+"#;
+        assert!(has_persisted_riot_session(modern));
+
+        let legacy = "riot-login:\n  persist:\n    session:\n      cookies:\n        - name: ssid\n";
+        assert!(has_persisted_riot_session(legacy));
+
+        let signed_out = "psl:\n  authorization:\n    riot-client:\n      refresh_token: \"\"\n";
+        assert!(!has_persisted_riot_session(signed_out));
     }
 }
