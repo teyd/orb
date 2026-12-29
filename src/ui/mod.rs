@@ -17,7 +17,6 @@ use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit};
 use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{GamePhase, MatchOutcome, WindowMaterial};
-use crate::riot::RiotCommand;
 use crate::ui::accounts::view_accounts;
 use crate::ui::directories::{view_dodge_list, view_players_history};
 use crate::ui::friends::view_friends;
@@ -28,7 +27,7 @@ use crate::ui::match_history::{
 };
 use crate::ui::settings::view_settings;
 use crate::ui::shop::view_shop;
-use crate::ui::state::{Route, AppState};
+use crate::ui::state::{AppState, Route, SettingsCategory};
 use crate::ui::theme::{
     DensityMetrics, ICON_ACCOUNTS, ICON_FLAG, ICON_FRIENDS, ICON_HISTORY, ICON_LIVE, ICON_SHOP,
     ICON_USERS, app_kit, tabular_style, ui_medium_style, ui_style,
@@ -45,7 +44,7 @@ pub fn setup(s: &mut AppState, waker: Waker) {
     }
 }
 
-pub fn poll(s: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
+pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     // Apply window transparency + backdrop ONLY when preference actually changes (idle windows draw nothing).
     let wants_transparent = s.settings.window_material == WindowMaterial::Mica;
@@ -64,6 +63,39 @@ pub fn poll(s: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
     }
     if s.drain_riot_events() {
         changed = true;
+    }
+    if s.copy_config.poll(now, tx) {
+        changed = true;
+    }
+    if s.copy_db.poll(now, tx) {
+        changed = true;
+    }
+    if s.copy_manifest.poll(now, tx) {
+        changed = true;
+    }
+    if let Some(ins) = &mut s.inspector
+        && ins.copy_id.poll(now, tx)
+    {
+        changed = true;
+    }
+    // Auto-dismiss transient non-undo toasts after 4 seconds without polling continuously.
+    if s.toast_message.is_some() && s.undo_dodge.is_none() {
+        match s.toast_shown_at {
+            None => {
+                s.toast_shown_at = Some(now);
+                tx.wake_at(now + 4.0);
+            }
+            Some(started) if now - started >= 4.0 => {
+                s.toast_message = None;
+                s.toast_shown_at = None;
+                changed = true;
+            }
+            Some(started) => {
+                tx.wake_at(started + 4.0);
+            }
+        }
+    } else if s.toast_message.is_none() {
+        s.toast_shown_at = None;
     }
     changed
 }
@@ -190,37 +222,52 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     panel = panel.child(panel_body);
 
+    let mut overlays = Vec::new();
     if let Some(msg) = &s.toast_message {
-        let bar = row()
-            .key("toast-bar")
-            .px(16.0)
-            .py(8.0)
-            .justify_between()
-            .center_y()
-            .fill(k.c.layer_01)
-            .child(text(msg).font(ui_style(&k, 12.0)).color(k.c.text_base));
-
-        let mut actions = row().gap(8.0).center_y();
+        let mut actions = row().gap(6.0).center_y();
         if s.undo_dodge.is_some() {
             actions = actions.child(
                 Button::new("Undo")
                     .variant(ButtonVariant::Neutral)
-                    .on_press(|s: &mut AppState| s.undo_last_dodge_removal())
+                    .on_press(|s: &mut AppState| {
+                        s.undo_last_dodge_removal();
+                        s.toast_shown_at = None;
+                    })
                     .build(&k),
             );
         }
         actions = actions.child(
-            Button::new("Dismiss")
-                .variant(ButtonVariant::Ghost)
+            IconButton::new(&oc_icons::CLOSE)
+                .label("Dismiss")
+                .variant(IconButtonVariant::GhostMuted)
                 .on_press(|s: &mut AppState| {
                     s.toast_message = None;
+                    s.toast_shown_at = None;
                     s.undo_dodge = None;
                 })
                 .build(&k),
         );
-        panel = panel
-            .child(el().key("toast-divider").h(0.5).fill(k.c.border_muted))
-            .child(bar.child(actions));
+
+        let toast_pill = row()
+            .key("toast-bar")
+            .px(14.0)
+            .py(8.0)
+            .gap(12.0)
+            .center_y()
+            .fill(k.c.layer_02)
+            .border(0.5, k.c.border_base)
+            .radius(k.radius.lg)
+            .child(text(msg).font(ui_style(&k, 12.5)).color(k.c.text_base))
+            .child(actions);
+
+        overlays.push(
+            col()
+                .grow(1.0)
+                .justify_end()
+                .items_end()
+                .padding(20.0)
+                .child(toast_pill),
+        );
     }
 
     let window = row()
@@ -230,7 +277,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(sidebar)
         .child(panel);
 
-    rune_kit::root(window, Vec::new())
+    rune_kit::root(window, overlays)
 }
 
 /// Minimal, calm Hex-style panel header — supports native icon-only chevron drill-in on Match History.
@@ -352,6 +399,41 @@ fn view_panel_header(s: &AppState, k: &Kit) -> El {
         );
     }
 
+    let mut right = row().gap(8.0).center_y();
+    if let crate::updater::UpdateState::ReadyToRestart { version } = &s.update_state {
+        right = right.child(
+            Button::new(format!("Update v{version} ready"))
+                .variant(ButtonVariant::Neutral)
+                .on_press(|s: &mut AppState| {
+                    s.route = Route::Settings;
+                    s.settings_category = SettingsCategory::AboutUpdates;
+                })
+                .build(k),
+        );
+    }
+    if s.settings.streamer_mode {
+        right = right.child(
+            row()
+                .px(8.0)
+                .py(4.0)
+                .gap(5.0)
+                .radius(k.radius.md)
+                .center_y()
+                .hover(k.c.hover)
+                .help("Streamer Mode hides incognito players · Click to configure")
+                .on_press(|s: &mut AppState| {
+                    s.route = Route::Settings;
+                    s.settings_category = SettingsCategory::AppearancePrivacy;
+                })
+                .child(icon(&oc_icons::OUTLINE_EYE_SLASH, 13.0).color(k.c.text_faint))
+                .child(
+                    text("Streamer Mode")
+                        .font(ui_style(k, 11.5))
+                        .color(k.c.text_muted),
+                ),
+        );
+    }
+
     row()
         .key("orb-header")
         .h(46.0)
@@ -359,9 +441,16 @@ fn view_panel_header(s: &AppState, k: &Kit) -> El {
         .justify_between()
         .center_y()
         .child(left)
+        .child(right)
 }
 
 fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
+    let riot_offline = matches!(s.phase, GamePhase::WaitingForRiot);
+    let val_offline = matches!(
+        s.phase,
+        GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. }
+    );
+
     let mut top = col()
         .gap(2.0)
         .child(
@@ -377,6 +466,7 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             &ICON_LIVE,
             s.route == Route::LiveMatch,
             Route::LiveMatch,
+            val_offline.then_some("Requires VALORANT"),
             k,
             m,
         ))
@@ -385,6 +475,7 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             &ICON_HISTORY,
             s.route == Route::MatchHistory,
             Route::MatchHistory,
+            None,
             k,
             m,
         ));
@@ -394,6 +485,7 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             &ICON_FLAG,
             s.route == Route::DodgeList,
             Route::DodgeList,
+            None,
             k,
             m,
         ));
@@ -404,6 +496,7 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             &ICON_USERS,
             s.route == Route::PlayersHistory,
             Route::PlayersHistory,
+            None,
             k,
             m,
         ))
@@ -412,6 +505,7 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             &ICON_SHOP,
             s.route == Route::Shop,
             Route::Shop,
+            val_offline.then_some("Requires VALORANT"),
             k,
             m,
         ))
@@ -420,6 +514,7 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             &ICON_FRIENDS,
             s.route == Route::Friends,
             Route::Friends,
+            riot_offline.then_some("Requires Riot Client"),
             k,
             m,
         ));
@@ -429,10 +524,47 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             &ICON_ACCOUNTS,
             s.route == Route::Accounts,
             Route::Accounts,
+            None,
             k,
             m,
         ));
     }
+
+    let (status_dot_color, status_label) = match &s.phase {
+        GamePhase::WaitingForRiot => (k.c.text_faint, "Riot Client offline"),
+        GamePhase::WaitingForValorant { .. } => (k.c.warning.fg, "Riot Client ready"),
+        _ => (k.c.success.fg, "VALORANT connected"),
+    };
+    let status_footer = row()
+        .px(10.0)
+        .py(6.0)
+        .gap(7.0)
+        .center_y()
+        .child(
+            if riot_offline {
+                el().w(7.0).h(7.0).radius(3.5).border(1.2, status_dot_color)
+            } else {
+                el().w(7.0).h(7.0).radius(3.5).fill(status_dot_color)
+            },
+        )
+        .child(
+            text(status_label)
+                .font(ui_style(k, 11.5))
+                .color(k.c.text_faint),
+        );
+
+    let bottom = col()
+        .gap(4.0)
+        .child(status_footer)
+        .child(nav_item(
+            "Settings",
+            &oc_icons::SETTINGS_GEAR,
+            s.route == Route::Settings,
+            Route::Settings,
+            None,
+            k,
+            m,
+        ));
 
     col()
         .key("orb-sidebar")
@@ -440,14 +572,7 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .padding(8.0)
         .justify_between()
         .child(top)
-        .child(nav_item(
-            "Settings",
-            &oc_icons::SETTINGS_GEAR,
-            s.route == Route::Settings,
-            Route::Settings,
-            k,
-            m,
-        ))
+        .child(bottom)
 }
 
 fn navigate_to(s: &mut AppState, target: Route) {
@@ -466,9 +591,7 @@ fn navigate_to(s: &mut AppState, target: Route) {
             s.hydrate_visible_icons();
         }
         Route::Friends => {
-            if let Some(tx) = &s.cmd_tx {
-                let _ = tx.send(RiotCommand::LoadFriends);
-            }
+            s.request_friends();
         }
         Route::Accounts => {
             s.valorant_running = crate::platform::is_valorant_running();
@@ -483,23 +606,21 @@ fn nav_item(
     glyph: &'static Icon,
     active: bool,
     target: Route,
+    offline_hint: Option<&'static str>,
     k: &Kit,
     m: DensityMetrics,
 ) -> El {
-    let fg = if active { k.c.text_base } else { k.c.text_muted };
-    let mut item = row()
-        .key(format!("nav-{label}"))
-        .h(m.nav_h)
-        .px(10.0)
+    let is_offline = offline_hint.is_some();
+    let fg = if active {
+        k.c.text_base
+    } else if is_offline {
+        k.c.text_faint
+    } else {
+        k.c.text_muted
+    };
+    let leading = row()
         .gap(8.0)
-        .radius(k.radius.lg)
         .center_y()
-        .fill(if active {
-            k.c.pressed
-        } else {
-            Color::TRANSPARENT
-        })
-        .on_press(move |s: &mut AppState| navigate_to(s, target))
         .child(icon(glyph, 15.0).color(fg))
         .child(
             text(label)
@@ -510,6 +631,26 @@ fn nav_item(
                 })
                 .color(fg),
         );
+    let mut item = row()
+        .key(format!("nav-{label}"))
+        .h(m.nav_h)
+        .px(10.0)
+        .radius(k.radius.lg)
+        .justify_between()
+        .center_y()
+        .fill(if active {
+            k.c.layer_03
+        } else {
+            Color::TRANSPARENT
+        })
+        .on_press(move |s: &mut AppState| navigate_to(s, target))
+        .child(leading);
+    if is_offline && !active {
+        item = item.child(el().w(6.0).h(6.0).radius(3.0).border(1.0, k.c.text_faint));
+    }
+    if let Some(hint) = offline_hint {
+        item = item.help(hint);
+    }
     if !active {
         item = item.hover(k.c.hover);
     }

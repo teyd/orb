@@ -26,7 +26,8 @@ pub enum UpdateState {
 impl UpdateState {
     pub fn summary_text(&self) -> String {
         match self {
-            Self::Idle | Self::UpToDate => {
+            Self::Idle => format!("Version {} · click Check for Updates", env!("CARGO_PKG_VERSION")),
+            Self::UpToDate => {
                 format!("Up to date ({})", env!("CARGO_PKG_VERSION"))
             }
             Self::Checking => "Checking for updates…".to_string(),

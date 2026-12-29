@@ -1,5 +1,6 @@
-use rune::{Color, El, Family, Icon, Image, SurfaceFit, TextStyle, el};
-use rune_kit::Kit;
+use rune::{Color, El, Family, Icon, Image, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
+use rune_kit::{IconButton, IconButtonVariant, Kit};
+use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{UiDensity, UiFont};
 
@@ -22,20 +23,24 @@ pub fn app_kit(font: UiFont) -> Kit {
     k.c.page = Color::srgb(0x080808);
     k.c.bg_deep = Color::srgb(0x080808);
     k.c.bg_base = Color::srgb(0x121212);
-    k.c.layer_01 = Color::srgb(0x161616);
-    k.c.layer_02 = Color::srgb(0x1C1C1F);
-    k.c.layer_03 = Color::srgb(0x242429);
-    k.c.layer_04 = Color::srgb(0x2E2E35);
-    k.c.surface_base = Color::srgb(0x161616);
-    k.c.surface_hover = Color::srgb(0x222226);
+    k.c.layer_01 = Color::srgb(0x19191E);
+    k.c.layer_02 = Color::srgb(0x222228);
+    k.c.layer_03 = Color::srgb(0x2B2B33);
+    k.c.layer_04 = Color::srgb(0x363641);
+    k.c.surface_base = Color::srgb(0x141418);
+    k.c.surface_hover = Color::srgb(0x25252C);
 
     k.c.text_base = Color::srgb(0xFAFAFA);
-    k.c.text_muted = Color::srgb(0xAEAEAE);
-    k.c.text_faint = Color::srgb(0x76767D);
+    k.c.text_muted = Color::srgb(0xB4B4BC);
+    k.c.text_faint = Color::srgb(0x8A8A93);
 
-    k.c.border_muted = Color::srgb(0x222226);
-    k.c.border_base = Color::srgb(0x2E2E34);
-    k.c.border_strong = Color::srgb(0x4A4A54);
+    k.c.border_muted = Color::srgb(0x2F2F38);
+    k.c.border_base = Color::srgb(0x3D3D49);
+    k.c.border_strong = Color::srgb(0x5A5A68);
+
+    k.c.bg_contrast = Color::srgb(0xF2F2F2);
+    k.c.text_contrast = Color::srgb(0x121212);
+    k.c.bg_button_neutral = Color::srgb(0x232329);
 
     k.c.bg_accent = Color::srgb(0x5B82F6);
     k.c.text_accent = Color::srgb(0xA2BCFF);
@@ -286,3 +291,107 @@ pub static BRAND_MARK: Icon = Icon {
     view: 100.0,
     body: include_str!("../../assets/mark.svg"),
 };
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CopyFeedback {
+    pending: bool,
+    expires_at: Option<f64>,
+}
+
+impl CopyFeedback {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_copied(&self) -> bool {
+        self.pending || self.expires_at.is_some()
+    }
+
+    pub fn trigger(&mut self) {
+        self.pending = true;
+        self.expires_at = None;
+    }
+
+    pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        if self.pending {
+            self.pending = false;
+            let deadline = now + 2.0;
+            self.expires_at = Some(deadline);
+            tx.wake_at(deadline);
+            return false;
+        }
+        if let Some(deadline) = self.expires_at {
+            if now >= deadline {
+                self.expires_at = None;
+                return true;
+            }
+            tx.wake_at(deadline);
+        }
+        false
+    }
+}
+
+pub fn inline_copy_button<S: 'static>(
+    k: &Kit,
+    copied: bool,
+    label: &str,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    let glyph = if copied { &oc_icons::CHECK } else { &oc_icons::COPY };
+    let tip = if copied { "Copied" } else { label };
+    IconButton::new(glyph)
+        .variant(IconButtonVariant::GhostMuted)
+        .label(label)
+        .help(tip)
+        .on_press(on_press)
+        .build(k)
+}
+
+/// Calm, centered empty/disconnected state block shared across Live Match, Friends, and Shop.
+pub fn disconnected_state_block(
+    k: &Kit,
+    glyph: &'static Icon,
+    title: &str,
+    description: &str,
+    actions: Vec<El>,
+) -> El {
+    let icon_tile = el()
+        .w(44.0)
+        .h(44.0)
+        .radius(k.radius.lg)
+        .fill(k.c.layer_01)
+        .border(0.5, k.c.border_muted)
+        .center()
+        .child(icon(glyph, 20.0).color(k.c.text_muted));
+
+    let mut card = col()
+        .w(440.0)
+        .items_center()
+        .gap(10.0)
+        .child(icon_tile)
+        .child(
+            text(title)
+                .font(ui_medium_style(k, 15.0))
+                .color(k.c.text_base),
+        )
+        .child(
+            text(description)
+                .wrap()
+                .font(ui_style(k, 13.0))
+                .color(k.c.text_muted),
+        );
+
+    if !actions.is_empty() {
+        let mut btn_row = row().pt(4.0).gap(8.0).center_y();
+        for btn in actions {
+            btn_row = btn_row.child(btn);
+        }
+        card = card.child(btn_row);
+    }
+
+    col()
+        .grow(1.0)
+        .min_h(260.0)
+        .center()
+        .child(card)
+}

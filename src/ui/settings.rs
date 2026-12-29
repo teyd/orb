@@ -1,7 +1,11 @@
 use std::path::PathBuf;
 
 use rune::{Color, El, ScrollSpec, TextEdit, WindowBackdrop, col, el, row, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, Switch, TextInput};
+use rune_kit::{
+    Badge, BadgeVariant, Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Switch,
+    TextInput,
+};
+use rune_theme_opencode::icons as oc_icons;
 
 use crate::config::build_ai_agent_prompt;
 use crate::models::{ExternalTool, UiDensity, UiFont, WindowMaterial, validate_url_template};
@@ -530,6 +534,30 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                                 .build(k),
                         )
                         .child(
+                            IconButton::new(&crate::ui::theme::ICON_WIN)
+                                .label(format!("Move {} up", tool.name))
+                                .variant(IconButtonVariant::GhostMuted)
+                                .on_press(move |s: &mut AppState| {
+                                    if idx > 0 && idx < s.settings.external_tools.len() {
+                                        s.settings.external_tools.swap(idx, idx - 1);
+                                        s.persist_settings();
+                                    }
+                                })
+                                .build(k),
+                        )
+                        .child(
+                            IconButton::new(&crate::ui::theme::ICON_LOSS)
+                                .label(format!("Move {} down", tool.name))
+                                .variant(IconButtonVariant::GhostMuted)
+                                .on_press(move |s: &mut AppState| {
+                                    if idx + 1 < s.settings.external_tools.len() {
+                                        s.settings.external_tools.swap(idx, idx + 1);
+                                        s.persist_settings();
+                                    }
+                                })
+                                .build(k),
+                        )
+                        .child(
                             Button::new("Edit")
                                 .variant(ButtonVariant::Ghost)
                                 .on_press(move |s: &mut AppState| {
@@ -543,8 +571,9 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                                 .build(k),
                         )
                         .child(
-                            Button::new("Delete")
-                                .variant(ButtonVariant::Ghost)
+                            IconButton::new(&oc_icons::TRASH)
+                                .label(format!("Delete {}", tool.name))
+                                .variant(IconButtonVariant::GhostDanger)
                                 .on_press(move |s: &mut AppState| {
                                     if idx < s.settings.external_tools.len() {
                                         s.settings.external_tools.remove(idx);
@@ -696,9 +725,9 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             row()
                 .justify_between()
                 .center_y()
-                .child(
-                    col()
-                        .gap(2.0)
+                .child({
+                    let mut info_col = col()
+                        .gap(4.0)
                         .child(
                             text(format!("Orb v{}", env!("CARGO_PKG_VERSION")))
                                 .font(ui_medium_style(k, 14.0))
@@ -707,9 +736,24 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         .child(
                             text(s.update_state.summary_text())
                                 .font(ui_style(k, 12.0))
-                                .color(k.c.text_muted),
-                        ),
-                )
+                                .color(if matches!(s.update_state, crate::updater::UpdateState::Error(_)) {
+                                    k.c.danger.fg
+                                } else {
+                                    k.c.text_muted
+                                }),
+                        );
+                    if let crate::updater::UpdateState::Downloading { percent, .. } = &s.update_state {
+                        let fill_w = (220.0 * (f32::from(*percent) / 100.0)).clamp(4.0, 220.0);
+                        info_col = info_col.child(
+                            el().w(220.0)
+                                .h(4.0)
+                                .radius(2.0)
+                                .fill(k.c.layer_02)
+                                .child(el().w(fill_w).h(4.0).radius(2.0).fill(k.c.bg_accent)),
+                        );
+                    }
+                    info_col
+                })
                 .child(match &s.update_state {
                     crate::updater::UpdateState::Checking => Button::new("Checking…")
                         .variant(ButtonVariant::Neutral)
@@ -771,16 +815,34 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     col()
                         .gap(2.0)
+                        .min_w(0.0)
+                        .shrink()
                         .child(
                             text("Static Data Cache (valorant-api.com)")
                                 .font(ui_medium_style(k, 13.0))
                                 .color(k.c.text_base),
                         )
-                        .child(
-                            text(format!("manifestId: {manifest}"))
-                                .font(mono_style(k, 11.5))
-                                .color(k.c.text_faint),
-                        ),
+                        .child({
+                            let manifest_copy = manifest.to_string();
+                            row()
+                                .gap(2.0)
+                                .center_y()
+                                .child(
+                                    text(format!("manifestId: {manifest}"))
+                                        .font(mono_style(k, 11.5))
+                                        .color(k.c.text_faint),
+                                )
+                                .child(crate::ui::theme::inline_copy_button(
+                                    k,
+                                    s.copy_manifest.is_copied(),
+                                    "Copy manifest ID",
+                                    move |s: &mut AppState| {
+                                        if let Ok(()) = platform::copy_to_clipboard(&manifest_copy) {
+                                            s.copy_manifest.trigger();
+                                        }
+                                    },
+                                ))
+                        }),
                 )
                 .child(
                     Button::new("Refresh Static Data")
@@ -800,16 +862,37 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     col()
                         .gap(2.0)
+                        .min_w(0.0)
+                        .shrink()
                         .child(
                             text("Shared Cross-Account Database (SQLite WAL)")
                                 .font(ui_medium_style(k, 13.0))
                                 .color(k.c.text_base),
                         )
-                        .child(
-                            text(db_path)
-                                .font(mono_style(k, 11.5))
-                                .color(k.c.text_faint),
-                        ),
+                        .child({
+                            let db_copy = db_path.to_string();
+                            row()
+                                .gap(2.0)
+                                .center_y()
+                                .child(
+                                    text(db_path)
+                                        .min_w(0.0)
+                                        .shrink()
+                                        .truncate()
+                                        .font(mono_style(k, 11.5))
+                                        .color(k.c.text_faint),
+                                )
+                                .child(crate::ui::theme::inline_copy_button(
+                                    k,
+                                    s.copy_db.is_copied(),
+                                    "Copy database path",
+                                    move |s: &mut AppState| {
+                                        if let Ok(()) = platform::copy_to_clipboard(&db_copy) {
+                                            s.copy_db.trigger();
+                                        }
+                                    },
+                                ))
+                        }),
                 )
                 .child(
                     Button::new("Open Folder")
@@ -835,44 +918,46 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     col()
                         .gap(2.0)
+                        .min_w(0.0)
+                        .shrink()
                         .child(
                             text("Central Configuration (config.toml)")
                                 .font(ui_medium_style(k, 13.0))
                                 .color(k.c.text_base),
                         )
                         .child(
-                            text(cfg_path)
-                                .font(mono_style(k, 11.5))
-                                .color(k.c.text_faint),
+                            row()
+                                .gap(2.0)
+                                .center_y()
+                                .child(
+                                    text(cfg_path)
+                                        .min_w(0.0)
+                                        .shrink()
+                                        .truncate()
+                                        .font(mono_style(k, 11.5))
+                                        .color(k.c.text_faint),
+                                )
+                                .child(crate::ui::theme::inline_copy_button(
+                                    k,
+                                    s.copy_config.is_copied(),
+                                    "Copy config path",
+                                    move |s: &mut AppState| {
+                                        if let Ok(()) = platform::copy_to_clipboard(&cfg_path_copy) {
+                                            s.copy_config.trigger();
+                                        }
+                                    },
+                                )),
                         ),
                 )
                 .child(
-                    row()
-                        .gap(6.0)
-                        .child(
-                            Button::new("Copy Path")
-                                .variant(ButtonVariant::Neutral)
-                                .on_press(move |s: &mut AppState| {
-                                    match platform::copy_to_clipboard(&cfg_path_copy) {
-                                        Ok(()) => {
-                                            s.toast_message = Some("Config path copied".to_string())
-                                        }
-                                        Err(e) => s.toast_message = Some(e),
-                                    }
-                                })
-                                .build(k),
-                        )
-                        .child(
-                            Button::new("Open Folder")
-                                .variant(ButtonVariant::Ghost)
-                                .on_press(move |s: &mut AppState| {
-                                    if let Err(e) = platform::open_folder_in_explorer(&cfg_path_open)
-                                    {
-                                        s.toast_message = Some(e);
-                                    }
-                                })
-                                .build(k),
-                        ),
+                    Button::new("Open Folder")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(move |s: &mut AppState| {
+                            if let Err(e) = platform::open_folder_in_explorer(&cfg_path_open) {
+                                s.toast_message = Some(e);
+                            }
+                        })
+                        .build(k),
                 ),
             prompt_row(
                 "Diagnose a problem",

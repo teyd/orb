@@ -1,9 +1,12 @@
 use rune::{Color, El, ScrollSpec, SurfaceFit, col, el, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit};
 
-use crate::models::{NightMarketOffer, ShopOfferItem};
+use crate::models::{GamePhase, NightMarketOffer, ShopOfferItem};
+use crate::riot::RiotCommand;
 use crate::ui::state::{AppState, ShopStatus};
-use crate::ui::theme::{DensityMetrics, tabular_style, ui_medium_style, ui_style};
+use crate::ui::theme::{
+    DensityMetrics, ICON_SHOP, disconnected_state_block, tabular_style, ui_medium_style, ui_style,
+};
 
 pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let mut page = col()
@@ -19,22 +22,43 @@ pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .on_press(|s: &mut AppState| s.request_shop(true))
         .build(k);
     let Some(shop) = &s.shop else {
-        let (title, hint) = match s.shop_status {
-            ShopStatus::Loading => ("Loading daily offers…", ""),
-            ShopStatus::Failed => ("Couldn’t load the shop", "Check your VALORANT connection and try again."),
-            ShopStatus::Limited => ("Shop temporarily unavailable", "Retry will appear when Riot allows more requests."),
-            _ => ("Waiting for VALORANT", "Sign in and start VALORANT. Your shop will load automatically."),
+        let (title, hint, actions) = match s.shop_status {
+            ShopStatus::Loading => (
+                "Loading daily offers…",
+                "Fetching your storefront from VALORANT.",
+                Vec::new(),
+            ),
+            ShopStatus::Failed => (
+                "Couldn’t load the shop",
+                "Check your VALORANT connection and try again.",
+                vec![retry()],
+            ),
+            ShopStatus::Limited => (
+                "Shop temporarily unavailable",
+                "Retry will appear once Riot allows more requests.",
+                Vec::new(),
+            ),
+            _ if matches!(s.phase, GamePhase::WaitingForRiot) => (
+                "Riot Client isn’t connected",
+                "Open Riot Client and launch VALORANT. Your daily store loads automatically.",
+                vec![
+                    Button::new("Open Riot Client")
+                        .variant(ButtonVariant::Contrast)
+                        .on_press(|s: &mut AppState| {
+                            if let Some(tx) = &s.cmd_tx {
+                                let _ = tx.send(RiotCommand::LaunchRiotClient);
+                            }
+                        })
+                        .build(k),
+                ],
+            ),
+            _ => (
+                "VALORANT isn’t running",
+                "Start VALORANT to view your daily store, bundles, and wallet.",
+                Vec::new(),
+            ),
         };
-        let mut status = col().grow(1.0).min_w(0.0).gap(6.0)
-            .child(text(title).font(ui_medium_style(k, 15.0)).color(k.c.text_base));
-        if !hint.is_empty() {
-            status = status.child(text(hint).wrap().font(ui_style(k, 13.0)).color(k.c.text_muted));
-        }
-        let mut line = row().gap(12.0).center_y().child(status);
-        if s.shop_status == ShopStatus::Failed {
-            line = line.child(retry());
-        }
-        return page.child(line);
+        return page.child(disconnected_state_block(k, &ICON_SHOP, title, hint, actions));
     };
 
     let note = |label: &str| text(label).font(ui_style(k, 12.0)).color(k.c.text_muted);

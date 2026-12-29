@@ -63,48 +63,12 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, m: DensityMet
 
     let stats = AggregateStats::from_matches(&ins.matches);
 
-    // Pinned Inspector Header
-    let mut header_actions = row().gap(6.0).center_y();
-    if proj.can_copy_id {
-        let id_to_copy = riot_id.clone().unwrap_or_default();
-        header_actions = header_actions.child(
-            IconButton::new(&oc_icons::COPY)
-                .label("Copy Riot ID")
-                .variant(IconButtonVariant::GhostMuted)
-                .on_press(move |s: &mut AppState| {
-                    match platform::copy_to_clipboard(&id_to_copy) {
-                        Ok(()) => s.toast_message = Some(format!("Riot ID copied: {id_to_copy}")),
-                        Err(e) => s.toast_message = Some(e),
-                    }
-                })
-                .build(k),
-        );
-    }
-    if proj.can_open_external {
-        header_actions = header_actions.child(
-            Button::new("Open in…")
-                .variant(ButtonVariant::Neutral)
-                .on_press(|s: &mut AppState| {
-                    if let Some(ins) = &mut s.inspector {
-                        ins.open_in_open = !ins.open_in_open;
-                    }
-                })
-                .build(k),
-        );
-    }
-    header_actions = header_actions.child(
-        IconButton::new(&oc_icons::CLOSE)
-            .label("Close inspector")
-            .variant(IconButtonVariant::GhostMuted)
-            .on_press(|s: &mut AppState| s.close_inspector())
-            .build(k),
-    );
-
+    // Pinned Inspector Header: [ RiotID [Copy] ] <--- gap ---> [ PrimaryTool | ▾ ] [ × ]
     let mut title_row = row()
         .grow(1.0)
         .min_w(0.0)
         .shrink()
-        .gap(6.0)
+        .gap(4.0)
         .center_y()
         .child(
             text(&proj.display_name)
@@ -116,7 +80,97 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, m: DensityMet
         );
     if proj.is_masked {
         title_row = title_row.child(icon(&oc_icons::OUTLINE_EYE_SLASH, 14.0).color(k.c.text_faint));
+    } else if proj.can_copy_id {
+        let id_to_copy = riot_id.clone().unwrap_or_default();
+        title_row = title_row.child(crate::ui::theme::inline_copy_button(
+            k,
+            ins.copy_id.is_copied(),
+            "Copy Riot ID",
+            move |s: &mut AppState| {
+                match platform::copy_to_clipboard(&id_to_copy) {
+                    Ok(()) => {
+                        if let Some(ins) = &mut s.inspector {
+                            ins.copy_id.trigger();
+                        }
+                    }
+                    Err(e) => s.toast_message = Some(e),
+                }
+            },
+        ));
     }
+
+    let enabled_tools: Vec<_> = s
+        .settings
+        .external_tools
+        .iter()
+        .filter(|t| t.enabled)
+        .cloned()
+        .collect();
+
+    let mut header_actions = row().gap(6.0).center_y();
+    if proj.can_open_external {
+        if let Some(primary) = enabled_tools.first() {
+            let id = riot_id.as_deref().unwrap_or_default();
+            let (name, tag) = id.split_once('#').unwrap_or((id, ""));
+            let game_name = name.to_owned();
+            let tag_line = tag.to_owned();
+            let puuid = ins.puuid.clone();
+            let tmpl = primary.url_template.clone();
+            let primary_btn = Button::new(&primary.name)
+                .variant(ButtonVariant::Neutral)
+                .on_press(move |s: &mut AppState| {
+                    match expand_template(&tmpl, &puuid, &game_name, &tag_line) {
+                        Ok(url) => {
+                            if let Err(e) = platform::open_external_url(&url) {
+                                s.toast_message = Some(e);
+                            }
+                        }
+                        Err(e) => s.toast_message = Some(e),
+                    }
+                })
+                .build(k);
+
+            if enabled_tools.len() > 1 {
+                header_actions = header_actions.child(
+                    row()
+                        .gap(2.0)
+                        .center_y()
+                        .child(primary_btn)
+                        .child(
+                            IconButton::new(&oc_icons::CHEVRON_DOWN)
+                                .label("More external links")
+                                .variant(IconButtonVariant::Neutral)
+                                .on_press(|s: &mut AppState| {
+                                    if let Some(ins) = &mut s.inspector {
+                                        ins.open_in_open = !ins.open_in_open;
+                                    }
+                                })
+                                .build(k),
+                        ),
+                );
+            } else {
+                header_actions = header_actions.child(primary_btn);
+            }
+        } else {
+            header_actions = header_actions.child(
+                Button::new("Set up links")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut AppState| {
+                        s.route = Route::Settings;
+                        s.settings_category = SettingsCategory::ExternalLinks;
+                        s.close_inspector();
+                    })
+                    .build(k),
+            );
+        }
+    }
+    header_actions = header_actions.child(
+        IconButton::new(&oc_icons::CLOSE)
+            .label("Close inspector")
+            .variant(IconButtonVariant::GhostMuted)
+            .on_press(|s: &mut AppState| s.close_inspector())
+            .build(k),
+    );
 
     let header = row()
         .h(48.0)
@@ -134,24 +188,53 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, m: DensityMet
         .padding(16.0)
         .gap(14.0);
 
-    // Optional "Open in..." menu
-    if ins.open_in_open && proj.can_open_external {
-        let enabled_tools: Vec<_> = s
-            .settings
-            .external_tools
-            .iter()
-            .filter(|t| t.enabled)
-            .cloned()
-            .collect();
+    // Dropdown for additional enabled tools when chevron is toggled
+    if ins.open_in_open && proj.can_open_external && enabled_tools.len() > 1 {
         let mut menu = col()
             .fill(k.c.layer_02)
             .border(0.5, k.c.border_base)
             .radius(k.radius.md)
             .padding(6.0)
             .gap(4.0);
-        if enabled_tools.is_empty() {
+        let id = riot_id.as_deref().unwrap_or_default();
+        let (name, tag) = id.split_once('#').unwrap_or((id, ""));
+        let game_name = name.to_owned();
+        let tag_line = tag.to_owned();
+        let puuid = ins.puuid.clone();
+        for tool in enabled_tools.iter().skip(1) {
+            let host = tool.host_label().unwrap_or_default();
+            let label = if host.is_empty() || tool.name.eq_ignore_ascii_case(&host) {
+                tool.name.clone()
+            } else {
+                format!("{}  ({host})", tool.name)
+            };
+            let tmpl = tool.url_template.clone();
+            let p_c = puuid.clone();
+            let n_c = game_name.clone();
+            let t_c = tag_line.clone();
             menu = menu.child(
-                Button::new("Configure External Links in Settings…")
+                Button::new(label)
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |s: &mut AppState| {
+                        match expand_template(&tmpl, &p_c, &n_c, &t_c) {
+                            Ok(url) => {
+                                if let Err(e) = platform::open_external_url(&url) {
+                                    s.toast_message = Some(e);
+                                }
+                            }
+                            Err(e) => s.toast_message = Some(e),
+                        }
+                        if let Some(ins) = &mut s.inspector {
+                            ins.open_in_open = false;
+                        }
+                    })
+                    .build(k),
+            );
+        }
+        menu = menu
+            .child(el().h(0.5).fill(k.c.border_muted))
+            .child(
+                Button::new("Manage external links…")
                     .variant(ButtonVariant::Ghost)
                     .on_press(|s: &mut AppState| {
                         s.route = Route::Settings;
@@ -160,39 +243,6 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, m: DensityMet
                     })
                     .build(k),
             );
-        } else {
-            let id = riot_id.as_deref().unwrap_or_default();
-            let (name, tag) = id.split_once('#').unwrap_or((id, ""));
-            let game_name = name.to_owned();
-            let tag_line = tag.to_owned();
-            let puuid = ins.puuid.clone();
-            for tool in enabled_tools {
-                let host = tool.host_label().unwrap_or_default();
-                let label = format!("{}  ({host})", tool.name);
-                let tmpl = tool.url_template.clone();
-                let p_c = puuid.clone();
-                let n_c = game_name.clone();
-                let t_c = tag_line.clone();
-                menu = menu.child(
-                    Button::new(label)
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(move |s: &mut AppState| {
-                            match expand_template(&tmpl, &p_c, &n_c, &t_c) {
-                                Ok(url) => {
-                                    if let Err(e) = platform::open_external_url(&url) {
-                                        s.toast_message = Some(e);
-                                    }
-                                }
-                                Err(e) => s.toast_message = Some(e),
-                            }
-                            if let Some(ins) = &mut s.inspector {
-                                ins.open_in_open = false;
-                            }
-                        })
-                        .build(k),
-                );
-            }
-        }
         body = body.child(menu);
     }
 

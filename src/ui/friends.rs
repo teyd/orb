@@ -1,12 +1,86 @@
 use rune::{Color, El, ScrollSpec, col, el, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, TextInput};
 
-use crate::models::{FriendEntry, FriendStatus};
+use crate::models::{FriendEntry, FriendStatus, GamePhase};
 use crate::riot::RiotCommand;
-use crate::ui::state::AppState;
-use crate::ui::theme::{DensityMetrics, selected_row_bg, ui_medium_style, ui_style};
+use crate::ui::state::{AppState, FriendsStatus};
+use crate::ui::theme::{
+    DensityMetrics, ICON_FRIENDS, disconnected_state_block, selected_row_bg, ui_medium_style,
+    ui_style,
+};
 
 pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
+    let riot_offline = matches!(s.phase, GamePhase::WaitingForRiot);
+    if riot_offline && s.friends.is_empty() {
+        return col()
+            .key("friends-view")
+            .grow(1.0)
+            .min_h(0.0)
+            .padding(m.page_inset)
+            .child(disconnected_state_block(
+                k,
+                &ICON_FRIENDS,
+                "Riot Client isn’t connected",
+                "Sign in to Riot Client to see your friends list. VALORANT doesn’t need to be open.",
+                vec![
+                    Button::new("Open Riot Client")
+                        .variant(ButtonVariant::Contrast)
+                        .on_press(|s: &mut AppState| {
+                            if let Some(tx) = &s.cmd_tx {
+                                let _ = tx.send(RiotCommand::LaunchRiotClient);
+                            }
+                        })
+                        .build(k),
+                ],
+            ));
+    }
+
+    if s.friends.is_empty() {
+        let (title, desc, actions) = match s.friends_status {
+            FriendsStatus::Loading => (
+                "Loading friends…",
+                "Reading your friends list from Riot Client.",
+                Vec::new(),
+            ),
+            FriendsStatus::Failed => (
+                "Couldn’t load friends",
+                "Riot Client didn’t respond to the local chat request.",
+                vec![
+                    Button::new("Retry")
+                        .variant(ButtonVariant::Neutral)
+                        .on_press(|s: &mut AppState| s.request_friends())
+                        .build(k),
+                ],
+            ),
+            FriendsStatus::Loaded => (
+                "No friends yet",
+                "Your Riot friends list is currently empty.",
+                vec![
+                    Button::new("Refresh")
+                        .variant(ButtonVariant::Neutral)
+                        .on_press(|s: &mut AppState| s.request_friends())
+                        .build(k),
+                ],
+            ),
+            FriendsStatus::Idle => (
+                "Connect to Riot Client",
+                "Your friends list will appear automatically once Riot Client is ready.",
+                vec![
+                    Button::new("Refresh")
+                        .variant(ButtonVariant::Neutral)
+                        .on_press(|s: &mut AppState| s.request_friends())
+                        .build(k),
+                ],
+            ),
+        };
+        return col()
+            .key("friends-view")
+            .grow(1.0)
+            .min_h(0.0)
+            .padding(m.page_inset)
+            .child(disconnected_state_block(k, &ICON_FRIENDS, title, desc, actions));
+    }
+
     let query = s.friends_search_edit.text.trim().to_ascii_lowercase();
     let filtered: Vec<&FriendEntry> = s
         .friends
@@ -61,28 +135,10 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     Button::new("Refresh")
                         .variant(ButtonVariant::Ghost)
-                        .on_press(|s: &mut AppState| {
-                            if let Some(tx) = &s.cmd_tx {
-                                let _ = tx.send(RiotCommand::LoadFriends);
-                            }
-                        })
+                        .on_press(|s: &mut AppState| s.request_friends())
                         .build(k),
                 ),
         );
-
-    if s.friends.is_empty() {
-        return content.child(
-            el().fill(k.c.layer_01)
-                .border(0.5, k.c.border_muted)
-                .radius(k.radius.lg)
-                .padding(m.page_inset)
-                .child(
-                    text("No friends loaded yet. Launch Riot Client to see your live friends list.")
-                        .font(ui_style(k, 13.0))
-                        .color(k.c.text_muted),
-                ),
-        );
-    }
 
     if filtered.is_empty() {
         return content.child(

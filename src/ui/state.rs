@@ -84,6 +84,7 @@ pub struct InspectorState {
     pub rate_limited_secs: Option<u64>,
     pub note_draft: TextEdit,
     pub open_in_open: bool,
+    pub copy_id: crate::ui::theme::CopyFeedback,
 }
 
 impl InspectorState {
@@ -110,6 +111,7 @@ impl InspectorState {
             rate_limited_secs: None,
             note_draft: TextEdit::new(note_text),
             open_in_open: false,
+            copy_id: crate::ui::theme::CopyFeedback::new(),
         }
     }
 }
@@ -139,6 +141,7 @@ pub struct AppState {
     pub shop: Option<ShopSnapshot>,
     pub shop_status: ShopStatus,
     pub friends: Vec<FriendEntry>,
+    pub friends_status: FriendsStatus,
     pub friends_search_edit: TextEdit,
     pub friends_offline_open: bool,
     pub saved_accounts: Vec<SavedAccount>,
@@ -177,13 +180,26 @@ pub struct AppState {
 
     pub tool_editor: Option<ToolEditorState>,
     pub toast_message: Option<String>,
+    pub toast_shown_at: Option<f64>,
     pub undo_dodge: Option<DodgeEntry>,
     pub rate_limit_banner: Option<u64>,
     pub update_state: crate::updater::UpdateState,
+    pub copy_config: crate::ui::theme::CopyFeedback,
+    pub copy_db: crate::ui::theme::CopyFeedback,
+    pub copy_manifest: crate::ui::theme::CopyFeedback,
     pub config_path_display: String,
     pub db_path_display: String,
     pub notified_match_keys: HashSet<String>,
     pub is_fixture_scene: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum FriendsStatus {
+    #[default]
+    Idle,
+    Loading,
+    Loaded,
+    Failed,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -251,6 +267,7 @@ impl AppState {
             shop: None,
             shop_status: ShopStatus::Idle,
             friends: Vec::new(),
+            friends_status: FriendsStatus::Idle,
             friends_search_edit: TextEdit::default(),
             friends_offline_open: false,
             saved_accounts: Vec::new(),
@@ -284,9 +301,13 @@ impl AppState {
             players_renamed_only: false,
             tool_editor: None,
             toast_message: None,
+            toast_shown_at: None,
             undo_dodge: None,
             rate_limit_banner: None,
             update_state: crate::updater::UpdateState::Idle,
+            copy_config: crate::ui::theme::CopyFeedback::new(),
+            copy_db: crate::ui::theme::CopyFeedback::new(),
+            copy_manifest: crate::ui::theme::CopyFeedback::new(),
             config_path_display,
             db_path_display,
             notified_match_keys: HashSet::new(),
@@ -769,6 +790,17 @@ impl AppState {
         }
     }
 
+    pub fn request_friends(&mut self) {
+        if matches!(self.phase, GamePhase::WaitingForRiot) {
+            self.friends_status = FriendsStatus::Idle;
+            return;
+        }
+        self.friends_status = FriendsStatus::Loading;
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::LoadFriends);
+        }
+    }
+
     pub fn request_shop(&mut self, manual: bool) {
         let Some(owner) = self.self_puuid.as_ref() else { return };
         if matches!(self.phase, GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. })
@@ -1043,10 +1075,19 @@ impl AppState {
                 } => {
                     let entered_menu = phase == GamePhase::Menu
                         && !matches!(self.phase, GamePhase::Menu | GamePhase::InQueue { .. });
+                    let account_changed = self_puuid.as_ref().is_some_and(|next| {
+                        self.self_puuid
+                            .as_ref()
+                            .is_some_and(|old| !old.eq_ignore_ascii_case(next))
+                    });
+                    if matches!(phase, GamePhase::WaitingForRiot) || account_changed {
+                        self.friends.clear();
+                        self.friends_status = FriendsStatus::Idle;
+                        self.friends_search_edit.text.clear();
+                        self.friends_offline_open = false;
+                    }
                     if matches!(phase, GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. })
-                        || self_puuid.as_ref().is_some_and(|next| {
-                            self.self_puuid.as_ref().is_some_and(|old| !old.eq_ignore_ascii_case(next))
-                        })
+                        || account_changed
                     {
                         self.self_puuid = None;
                         self.self_riot_id = None;
@@ -1058,10 +1099,10 @@ impl AppState {
                         self.shop = None;
                         self.shop_status = ShopStatus::Idle;
                         self.shop_images.clear();
-                        self.friends.clear();
                         self.twitch_streams.clear();
                         self.twitch_checked_keys.clear();
                         self.toast_message = None;
+                        self.toast_shown_at = None;
                         self.rate_limit_banner = None;
                         self.live_match = None;
                         self.notified_match_keys.clear();
@@ -1081,6 +1122,12 @@ impl AppState {
                     }
                     if self.route == Route::Shop {
                         self.request_shop(false);
+                    }
+                    if self.route == Route::Friends && !matches!(self.phase, GamePhase::WaitingForRiot)
+                        && self.friends_status != FriendsStatus::Loading
+                        && self.friends.is_empty()
+                    {
+                        self.request_friends();
                     }
                     self.hydrate_visible_icons();
                     // Wait for Menu to avoid duplicate lookups during PostGame.
@@ -1242,6 +1289,10 @@ impl AppState {
                 RiotEvent::ShopLimited => self.shop_status = ShopStatus::Limited,
                 RiotEvent::FriendsLoaded(friends) => {
                     self.friends = friends;
+                    self.friends_status = FriendsStatus::Loaded;
+                }
+                RiotEvent::FriendsFailed => {
+                    self.friends_status = FriendsStatus::Failed;
                 }
                 RiotEvent::AccountsUpdated(accts) => {
                     if self.settings.account_manager_enabled { self.saved_accounts = accts; }
@@ -1419,6 +1470,12 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
         s.shop_status = ShopStatus::Failed;
     }),
     ("friends", scene_friends),
+    ("friends_offline", |s| {
+        init_fixture_base(s);
+        s.route = Route::Friends;
+        s.phase = GamePhase::WaitingForRiot;
+        s.friends.clear();
+    }),
     ("accounts", scene_accounts),
     ("accounts_logout", scene_accounts_logout),
     ("dodge_list", scene_dodge_list),

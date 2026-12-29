@@ -3,26 +3,60 @@ use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit};
 use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{GamePhase, MatchOutcome, MatchSummary, ParticipantRole, ProjectedIdentity, TeamSide};
-use crate::riot::RosterPlayer;
-use crate::ui::state::AppState;
+use crate::riot::{RiotCommand, RosterPlayer};
+use crate::ui::state::{AppState, Route};
 use crate::ui::theme::{
-    DensityMetrics, ICON_FLAG, agent_portrait, agent_portrait_pregame, blue_team, rank_icon,
-    red_team, selected_row_bg, tabular_style, ui_medium_style, ui_style,
+    DensityMetrics, ICON_FLAG, ICON_LIVE, agent_portrait, agent_portrait_pregame, blue_team,
+    disconnected_state_block, rank_icon, red_team, selected_row_bg, tabular_style, ui_medium_style,
+    ui_style,
 };
 
 pub fn view_live_match(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let content = match &s.phase {
-        GamePhase::WaitingForRiot => view_waiting(
+        GamePhase::WaitingForRiot => disconnected_state_block(
             k,
-            "Waiting for Riot Client",
-            "Sign in to Riot Client. Orb connects automatically.",
+            &ICON_LIVE,
+            "Riot Client isn’t connected",
+            "Sign in to Riot Client and launch VALORANT. Orb detects your match automatically.",
+            vec![
+                Button::new("Open Riot Client")
+                    .variant(ButtonVariant::Contrast)
+                    .on_press(|s: &mut AppState| {
+                        if let Some(tx) = &s.cmd_tx {
+                            let _ = tx.send(RiotCommand::LaunchRiotClient);
+                        }
+                    })
+                    .build(k),
+                Button::new("Match History")
+                    .variant(ButtonVariant::Neutral)
+                    .on_press(|s: &mut AppState| s.route = Route::MatchHistory)
+                    .build(k),
+            ],
         ),
         GamePhase::WaitingForValorant { local_alias } => {
             let hint = local_alias.as_ref().map_or_else(
-                || "Launch VALORANT to track your next match.".to_string(),
+                || "Launch VALORANT to track your next match. Friends and local history are ready.".to_string(),
                 |alias| format!("Signed in as {alias}. Launch VALORANT to track your next match."),
             );
-            view_waiting(k, "Waiting for VALORANT", &hint)
+            disconnected_state_block(
+                k,
+                &ICON_LIVE,
+                "VALORANT isn’t running",
+                &hint,
+                vec![
+                    Button::new("Match History")
+                        .variant(ButtonVariant::Neutral)
+                        .on_press(|s: &mut AppState| s.route = Route::MatchHistory)
+                        .build(k),
+                    Button::new("Friends")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut AppState| {
+                            s.route = Route::Friends;
+                            s.request_friends();
+                        })
+                        .build(k),
+                ],
+            )
         }
         GamePhase::Menu | GamePhase::PostGame | GamePhase::InQueue { .. } => view_menu(s, k, m),
         GamePhase::PreGame => view_pregame(s, k, m),
@@ -37,14 +71,6 @@ pub fn view_live_match(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .padding(m.page_inset)
         .gap(m.group_gap)
         .child(content)
-}
-
-fn view_waiting(k: &Kit, title: &str, subtitle: &str) -> El {
-    col()
-        .key("waiting-status")
-        .gap(6.0)
-        .child(text(title).font(ui_medium_style(k, 15.0)).color(k.c.text_base))
-        .child(text(subtitle).wrap().font(ui_style(k, 13.0)).color(k.c.text_muted))
 }
 
 fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {

@@ -73,6 +73,7 @@ pub enum RiotCommand {
     CloseInspector,
     LoadShop(String),
     LoadFriends,
+    LaunchRiotClient,
     SaveCurrentAccount,
     SwitchAccount { target_puuid: String },
     AddAccount,
@@ -132,6 +133,7 @@ pub enum RiotEvent {
     ShopRetryReady,
     ShopRefreshReady,
     FriendsLoaded(Vec<FriendEntry>),
+    FriendsFailed,
     AccountsUpdated(Vec<SavedAccount>),
     TwitchStreamsLoaded(HashMap<String, TwitchStreamInfo>),
     StaticCatalogUpdated {
@@ -1048,7 +1050,21 @@ async fn run_service_loop(
                             {
                                 let friends = load_friends_with_presences(&local, &cat_c).await;
                                 push_event(&events_c, &waker_c, RiotEvent::FriendsLoaded(friends));
+                            } else {
+                                push_event(&events_c, &waker_c, RiotEvent::FriendsFailed);
                             }
+                        });
+                    }
+                    RiotCommand::LaunchRiotClient => {
+                        let events_c = Arc::clone(&events);
+                        let waker_c = waker.clone();
+                        tokio::task::spawn_blocking(move || match platform::launch_riot_client() {
+                            Ok(()) => push_event(
+                                &events_c,
+                                &waker_c,
+                                RiotEvent::StatusMessage("Opening Riot Client…".into()),
+                            ),
+                            Err(e) => push_event(&events_c, &waker_c, RiotEvent::StatusMessage(e)),
                         });
                     }
                     RiotCommand::SaveCurrentAccount => {
