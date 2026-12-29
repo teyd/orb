@@ -22,7 +22,9 @@ jobs:
   build-windows:
     name: Build & Package Spot (Windows x64)
     runs-on: windows-latest
-    shell: pwsh
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
