@@ -16,7 +16,7 @@ fn main() {
     let _logs = (!is_headless).then(spot::diagnostics::install);
 
     let mut spec = AppSpec::new("Spot", (1280.0, 800.0), SpotApp::default, view);
-    spec.min_size = Some((960.0, 640.0));
+    spec.min_size = Some((1200.0, 680.0));
     spec.scenes = SCENES;
     spec.setup = Some(setup);
     spec.poll = Some(poll);

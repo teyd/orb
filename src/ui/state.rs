@@ -1021,6 +1021,15 @@ pub static SCENES: &[(&str, fn(&mut SpotApp))] = &[
     ("dodge_list", scene_dodge_list),
     ("settings", scene_settings_links),
     ("settings_general", scene_settings_general),
+    ("settings_appearance", |s| {
+        scene_settings_general(s);
+        s.settings_category = SettingsCategory::AppearancePrivacy;
+        s.settings.ui_density = crate::models::UiDensity::Comfortable;
+    }),
+    ("ingame_comfortable", |s| {
+        scene_ingame(s);
+        s.settings.ui_density = crate::models::UiDensity::Comfortable;
+    }),
     ("settings_features", scene_settings_features),
     ("settings_about", scene_settings_about),
 ];
@@ -1217,7 +1226,7 @@ fn init_fixture_base(s: &mut SpotApp) {
 }
 
 fn scene_waiting(s: &mut SpotApp) {
-    init_fixture_base(s);
+    scene_accounts(s);
     s.phase = GamePhase::WaitingForRiot;
     s.route = Route::LiveMatch;
 }

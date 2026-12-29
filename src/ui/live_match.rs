@@ -4,8 +4,7 @@ use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{GamePhase, MatchOutcome, ParticipantRole, ProjectedIdentity, TeamSide};
 use crate::riot::RosterPlayer;
-use crate::ui::accounts::view_accounts_section;
-use crate::ui::state::{Route, SpotApp};
+use crate::ui::state::SpotApp;
 use crate::ui::theme::{
     DensityMetrics, ICON_FLAG, agent_portrait, agent_portrait_pregame, blue_team, rank_icon,
     red_team, selected_row_bg, tabular_style, ui_medium_style, ui_style,
@@ -13,9 +12,17 @@ use crate::ui::theme::{
 
 pub fn view_live_match(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     let content = match &s.phase {
-        GamePhase::WaitingForRiot => view_waiting(s, k, m, None),
+        GamePhase::WaitingForRiot => view_waiting(
+            k,
+            "Waiting for Riot Client",
+            "Sign in to Riot Client. Spot connects automatically.",
+        ),
         GamePhase::WaitingForValorant { local_alias } => {
-            view_waiting(s, k, m, local_alias.as_deref())
+            let hint = local_alias.as_ref().map_or_else(
+                || "Launch VALORANT to track your next match.".to_string(),
+                |alias| format!("Signed in as {alias}. Launch VALORANT to track your next match."),
+            );
+            view_waiting(k, "Waiting for VALORANT", &hint)
         }
         GamePhase::Menu | GamePhase::PostGame | GamePhase::InQueue { .. } => view_menu(s, k, m),
         GamePhase::PreGame => view_pregame(s, k, m),
@@ -32,53 +39,12 @@ pub fn view_live_match(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         .child(content)
 }
 
-fn view_waiting(s: &SpotApp, k: &Kit, m: DensityMetrics, local_alias: Option<&str>) -> El {
-    let title = if local_alias.is_some() {
-        "Waiting for VALORANT"
-    } else {
-        "Waiting for Riot Client"
-    };
-    let subtitle = match local_alias {
-        Some(alias) => format!(
-            "Signed in as {alias}. Launch VALORANT to automatically track Agent Select and live matches."
-        ),
-        None => "Spot connects automatically when Riot Client and VALORANT start.".to_string(),
-    };
-
-    let mut actions = row().gap(8.0).child(
-        Button::new("Players")
-            .variant(ButtonVariant::Neutral)
-            .on_press(|s: &mut SpotApp| s.route = Route::PlayersHistory)
-            .build(k),
-    );
-    if s.settings.dodge_list_enabled {
-        actions = actions.child(
-            Button::new("Dodge List")
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut SpotApp| s.route = Route::DodgeList)
-                .build(k),
-        );
-    }
-
-    let waiting_card = col()
-        .key("waiting-card")
-        .fill(k.c.layer_01)
-        .border(0.5, k.c.border_muted)
-        .radius(k.radius.lg)
-        .padding(m.page_inset)
-        .gap(10.0)
+fn view_waiting(k: &Kit, title: &str, subtitle: &str) -> El {
+    col()
+        .key("waiting-status")
+        .gap(6.0)
         .child(text(title).font(ui_medium_style(k, 15.0)).color(k.c.text_base))
-        .child(text(subtitle).font(ui_style(k, 13.0)).color(k.c.text_muted))
-        .child(actions);
-
-    if !s.saved_accounts.is_empty() {
-        col()
-            .gap(16.0)
-            .child(waiting_card)
-            .child(view_accounts_section(s, k, m))
-    } else {
-        waiting_card
-    }
+        .child(text(subtitle).wrap().font(ui_style(k, 13.0)).color(k.c.text_muted))
 }
 
 fn view_menu(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
@@ -601,7 +567,7 @@ fn roster_header_row(k: &Kit, m: DensityMetrics) -> El {
                 .child(text("Agent").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
         .child(
-            el().w(220.0)
+            el().w(220.0).min_w(128.0).shrink()
                 .child(text("Player").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
         .child(
@@ -660,7 +626,7 @@ fn roster_player_row(
     let agent_cell = el().w(36.0).center_y().child(portrait);
 
     // Fixed 220px Player cell with native `.truncate()` ellipsis on long names.
-    let mut name_row = row().w(220.0).gap(5.0).center_y().clip_soft(0.0);
+    let mut name_row = row().w(220.0).min_w(128.0).shrink().gap(5.0).center_y().clip_soft(0.0);
     if proj.is_masked {
         name_row = name_row
             .child(

@@ -1,5 +1,5 @@
 use chrono::{DateTime, Local, Utc};
-use rune::{Color, El, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row, text};
+use rune::{Color, El, ScrollSpec, TextEdit, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 use rune_theme_opencode::icons as oc_icons;
 
@@ -440,28 +440,13 @@ fn view_match_detail(s: &SpotApp, rec: &RecordedMatch, k: &Kit, m: DensityMetric
         }
     }
 
-    let mut content = col()
+    col()
         .key("match-detail-scroll")
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .padding(m.page_inset)
-        .gap(m.group_gap);
-
-    // Subtle full-width decorative map banner strip when map art is cached (title lives in panel header).
-    if let Some(img) = s.map_image(&rec.map_id) {
-        content = content.child(
-            el().key("detail-map-strip")
-                .h(64.0)
-                .radius(k.radius.lg)
-                .clip_rounded(k.radius.lg)
-                .border(0.5, k.c.border_base)
-                .pixels_fit(img.pixels(), SurfaceFit::Fill)
-                .child(el().grow(1.0).h(64.0).fill(Color::srgb(0x09090B).alpha(0.68))),
-        );
-    }
-
-    content.child(roster_card)
+        .child(roster_card)
 }
 
 fn plain_header(title: &str, k: &Kit, m: DensityMetrics) -> El {
@@ -634,7 +619,7 @@ fn detail_player_row(s: &SpotApp, p: &RecordedMatchPlayer, k: &Kit, m: DensityMe
     row_el
 }
 
-fn queue_label(s: &SpotApp, rec: &RecordedMatch) -> String {
+pub(super) fn queue_label(s: &SpotApp, rec: &RecordedMatch) -> String {
     let resolved = s.catalog.queue_display_name(&rec.queue_id, "", false);
     if !resolved.is_empty() {
         resolved
@@ -643,7 +628,7 @@ fn queue_label(s: &SpotApp, rec: &RecordedMatch) -> String {
     } else if !rec.queue_id.is_empty() {
         rec.queue_id.clone()
     } else {
-        "Unrated".to_string()
+        String::new()
     }
 }
 

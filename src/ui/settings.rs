@@ -59,6 +59,7 @@ pub fn view_settings(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         .child(
             col()
                 .grow(1.0)
+                .min_w(0.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(detail),
@@ -80,6 +81,7 @@ fn setting_toggle_row(
         .child(
             col()
                 .grow(1.0)
+                .min_w(0.0)
                 .gap(3.0)
                 .child(
                     text(title)
@@ -175,6 +177,7 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         .child(
             col()
                 .grow(1.0)
+                .min_w(0.0)
                 .gap(3.0)
                 .child(
                     text("Window Material")
@@ -231,6 +234,7 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         .child(
             col()
                 .grow(1.0)
+                .min_w(0.0)
                 .gap(3.0)
                 .child(
                     text("UI Density")
@@ -311,6 +315,7 @@ fn view_features(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         .child(
             col()
                 .grow(1.0)
+                .min_w(0.0)
                 .gap(3.0)
                 .child(
                     text("Match History Depth")
@@ -833,7 +838,6 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 )
                 .child(
                     col()
-                        .w(708.0)
                         .fill(k.c.layer_02)
                         .border(0.5, k.c.border_muted)
                         .radius(k.radius.md)
@@ -843,7 +847,6 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                                 "I use Spot (a native Windows Valorant companion app) and want to update its configuration. The central config file lives at config.toml (hot-reloaded automatically). Top-level keys: autostart, streamer_mode, window_material, ui_density, dodge_list_enabled, rename_history_enabled, match_history_depth, [[external_tools]]… What I want:",
                             )
                             .wrap()
-                            .w(688.0)
                             .font(mono_style(k, 11.0))
                             .color(k.c.text_muted),
                         ),
@@ -870,7 +873,7 @@ fn depth_btn(depth: usize, active: bool, k: &Kit) -> El {
 
 fn settings_card(title: &str, k: &Kit, m: DensityMetrics, children: Vec<El>) -> El {
     let mut inner = col()
-        .w(740.0)
+        .max_w(740.0)
         .fill(k.c.layer_01)
         .border(0.5, k.c.border_muted)
         .radius(k.radius.lg)

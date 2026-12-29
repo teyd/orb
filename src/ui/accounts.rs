@@ -17,8 +17,7 @@ pub fn view_accounts(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         .child(view_accounts_section(s, k, m))
 }
 
-/// Reusable saved-account list shown on both `Accounts` route and `Waiting for Riot Client`.
-pub fn view_accounts_section(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+fn view_accounts_section(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     let is_connected = s.self_puuid.is_some() && !matches!(s.phase, GamePhase::WaitingForRiot);
     let mut header = row()
         .justify_between()

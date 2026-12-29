@@ -85,15 +85,15 @@ pub fn on_key(s: &mut SpotApp, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     {
         match ch.as_str() {
             "1" => {
-                s.route = Route::LiveMatch;
+                navigate_to(s, Route::LiveMatch);
                 return true;
             }
             "2" if s.settings.dodge_list_enabled => {
-                s.route = Route::DodgeList;
+                navigate_to(s, Route::DodgeList);
                 return true;
             }
             "3" => {
-                s.route = Route::PlayersHistory;
+                navigate_to(s, Route::PlayersHistory);
                 return true;
             }
             "4" => {
@@ -109,7 +109,7 @@ pub fn on_key(s: &mut SpotApp, ev: &KeyEvent, _tx: &mut Tx) -> bool {
                 return true;
             }
             "," => {
-                s.route = Route::Settings;
+                navigate_to(s, Route::Settings);
                 return true;
             }
             _ => {}
@@ -251,7 +251,7 @@ fn view_panel_header(s: &SpotApp, k: &Kit) -> El {
         let map_name = s
             .resolve_map_name(&rec.map_id)
             .unwrap_or_else(|| "Unknown Map".to_string());
-        let q_label = s.catalog.queue_display_name(&rec.queue_id, "", false);
+        let q_label = match_history::queue_label(s, rec);
         let time_str = format_detail_time(rec.started_at);
         let meta = if q_label.is_empty() {
             format!("·  {time_str}")
@@ -268,7 +268,10 @@ fn view_panel_header(s: &SpotApp, k: &Kit) -> El {
                 IconButton::new(&oc_icons::CHEVRON_LEFT)
                     .variant(IconButtonVariant::GhostMuted)
                     .label("Back to Match History")
-                    .on_press(|s: &mut SpotApp| s.selected_recorded_match = None)
+                    .on_press(|s: &mut SpotApp| {
+                        s.selected_recorded_match = None;
+                        s.inspector = None;
+                    })
                     .build(k),
             )
             .child(
@@ -454,6 +457,9 @@ fn view_sidebar(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
 }
 
 fn navigate_to(s: &mut SpotApp, target: Route) {
+    if s.route != target {
+        s.inspector = None;
+    }
     s.route = target;
     if s.is_fixture_scene {
         return;
