@@ -746,7 +746,9 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         ),
                 )
                 .child(
-                    el().fill(k.c.layer_02)
+                    col()
+                        .w(708.0)
+                        .fill(k.c.layer_02)
                         .border(0.5, k.c.border_muted)
                         .radius(k.radius.md)
                         .padding(10.0)
@@ -755,6 +757,7 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                                 "I use Spot (a native Windows Valorant companion app) and want to update its configuration. The central config file lives at config.toml (hot-reloaded automatically). Top-level keys: autostart, streamer_mode, window_material, ui_density, dodge_list_enabled, rename_history_enabled, match_history_depth, [[external_tools]]… What I want:",
                             )
                             .wrap()
+                            .w(688.0)
                             .font(mono_style(k, 11.0))
                             .color(k.c.text_muted),
                         ),
