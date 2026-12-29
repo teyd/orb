@@ -1,0 +1,848 @@
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+/// Active game lifecycle phase.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum GamePhase {
+    #[default]
+    WaitingForRiot,
+    WaitingForValorant {
+        local_alias: Option<String>,
+    },
+    Menu,
+    PreGame,
+    InGame,
+    PostGame,
+}
+
+impl GamePhase {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::WaitingForRiot => "Waiting for Riot Client",
+            Self::WaitingForValorant { .. } => "Waiting for VALORANT",
+            Self::Menu => "Connected (Menu)",
+            Self::PreGame => "Agent Select",
+            Self::InGame => "In-Game",
+            Self::PostGame => "Post-Game",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TeamSide {
+    Blue,
+    Red,
+    #[default]
+    Unknown,
+}
+
+impl TeamSide {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Blue => "Blue",
+            Self::Red => "Red",
+            Self::Unknown => "Team",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SelectionState {
+    #[default]
+    Choosing,
+    Selected,
+    Locked,
+}
+
+impl SelectionState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Choosing => "Choosing",
+            Self::Selected => "Selected",
+            Self::Locked => "Locked",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RankInfo {
+    /// Normalized competitive tier (Episode 5+ scale: 0..=27).
+    pub tier: u32,
+    pub rr: Option<i32>,
+    pub leaderboard_rank: Option<u32>,
+    pub season_id: Option<String>,
+    pub season_name: Option<String>,
+}
+
+impl RankInfo {
+    /// Human-readable full rank name for Episode 5+ normalized tiers.
+    pub fn tier_name(&self) -> &'static str {
+        tier_full_name(self.tier)
+    }
+
+    /// Compact abbreviation (e.g., "D2", "A1", "I3", "Rad").
+    pub fn short_name(&self) -> &'static str {
+        tier_short_name(self.tier)
+    }
+
+    pub fn is_unranked(&self) -> bool {
+        self.tier <= 2
+    }
+}
+
+pub fn tier_full_name(tier: u32) -> &'static str {
+    match tier {
+        0..=2 => "Unranked",
+        3 => "Iron 1",
+        4 => "Iron 2",
+        5 => "Iron 3",
+        6 => "Bronze 1",
+        7 => "Bronze 2",
+        8 => "Bronze 3",
+        9 => "Silver 1",
+        10 => "Silver 2",
+        11 => "Silver 3",
+        12 => "Gold 1",
+        13 => "Gold 2",
+        14 => "Gold 3",
+        15 => "Platinum 1",
+        16 => "Platinum 2",
+        17 => "Platinum 3",
+        18 => "Diamond 1",
+        19 => "Diamond 2",
+        20 => "Diamond 3",
+        21 => "Ascendant 1",
+        22 => "Ascendant 2",
+        23 => "Ascendant 3",
+        24 => "Immortal 1",
+        25 => "Immortal 2",
+        26 => "Immortal 3",
+        27 => "Radiant",
+        _ => "Unknown",
+    }
+}
+
+pub fn tier_short_name(tier: u32) -> &'static str {
+    match tier {
+        0..=2 => "Unranked",
+        3 => "I1",
+        4 => "I2",
+        5 => "I3",
+        6 => "B1",
+        7 => "B2",
+        8 => "B3",
+        9 => "S1",
+        10 => "S2",
+        11 => "S3",
+        12 => "G1",
+        13 => "G2",
+        14 => "G3",
+        15 => "P1",
+        16 => "P2",
+        17 => "P3",
+        18 => "D1",
+        19 => "D2",
+        20 => "D3",
+        21 => "A1",
+        22 => "A2",
+        23 => "A3",
+        24 => "Im1",
+        25 => "Im2",
+        26 => "Im3",
+        27 => "Rad",
+        _ => "—",
+    }
+}
+
+/// Normalize historical Episode 1–4 competitive tiers (> 20) to Episode 5+ scale (+3).
+pub fn normalize_tier(raw_tier: u32, is_pre_episode_5: bool) -> u32 {
+    if is_pre_episode_5 && raw_tier > 20 && raw_tier <= 24 {
+        raw_tier + 3
+    } else {
+        raw_tier
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DodgeReason {
+    #[default]
+    None,
+    Afk,
+    Disruptive,
+    Other,
+}
+
+impl DodgeReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Afk => "AFK",
+            Self::Disruptive => "Disruptive",
+            Self::Other => "Other",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "AFK" => Self::Afk,
+            "Disruptive" => Self::Disruptive,
+            "Other" => Self::Other,
+            _ => Self::None,
+        }
+    }
+
+    pub const ALL: [Self; 4] = [Self::None, Self::Afk, Self::Disruptive, Self::Other];
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DodgeEntry {
+    pub puuid: String,
+    pub reason: DodgeReason,
+    pub note: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AliasObservation {
+    pub game_name: String,
+    pub tag_line: String,
+    pub first_seen_at: i64,
+    pub last_seen_at: i64,
+}
+
+impl AliasObservation {
+    pub fn riot_id(&self) -> String {
+        if self.tag_line.is_empty() {
+            self.game_name.clone()
+        } else {
+            format!("{}#{}", self.game_name, self.tag_line)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerRecord {
+    pub puuid: String,
+    pub game_name: String,
+    pub tag_line: String,
+    pub last_incognito: bool,
+    pub last_seen_at: i64,
+    pub previous_aliases: Vec<AliasObservation>,
+    pub dodge: Option<DodgeEntry>,
+}
+
+impl PlayerRecord {
+    pub fn riot_id(&self) -> String {
+        if self.game_name.is_empty() {
+            String::new()
+        } else if self.tag_line.is_empty() {
+            self.game_name.clone()
+        } else {
+            format!("{}#{}", self.game_name, self.tag_line)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MatchOutcome {
+    Win,
+    Loss,
+    Draw,
+    Unknown,
+}
+
+impl MatchOutcome {
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Win => "W",
+            Self::Loss => "L",
+            Self::Draw => "D",
+            Self::Unknown => "—",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchSummary {
+    pub match_id: String,
+    pub map_id: String,
+    pub queue_id: String,
+    pub agent_id: String,
+    pub started_at: i64,
+    pub outcome: MatchOutcome,
+    pub surrendered: bool,
+    pub ally_rounds: Option<u32>,
+    pub enemy_rounds: Option<u32>,
+    pub kills: u32,
+    pub deaths: u32,
+    pub assists: u32,
+    pub score: u32,
+    pub rounds_played: u32,
+    pub damage: Option<u32>,
+    pub headshots: Option<u32>,
+    pub bodyshots: Option<u32>,
+    pub legshots: Option<u32>,
+    pub rr_delta: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AggregateStats {
+    pub sample_count: usize,
+    pub wins: usize,
+    pub losses: usize,
+    pub draws: usize,
+    pub kd: Option<f64>,
+    pub acs: Option<f64>,
+    pub adr: Option<f64>,
+    pub hs_pct: Option<f64>,
+    pub win_rate: Option<f64>,
+}
+
+impl AggregateStats {
+    /// Compute aggregate stats over a competitive match window following the verified spec.
+    pub fn from_matches(matches: &[MatchSummary]) -> Self {
+        let mut agg = Self {
+            sample_count: matches.len(),
+            ..Self::default()
+        };
+        if matches.is_empty() {
+            return agg;
+        }
+
+        let mut total_kills: u64 = 0;
+        let mut total_deaths: u64 = 0;
+        let mut total_score: u64 = 0;
+        let mut total_rounds_for_acs: u64 = 0;
+        let mut total_damage: u64 = 0;
+        let mut total_rounds_for_adr: u64 = 0;
+        let mut total_headshots: u64 = 0;
+        let mut total_shots: u64 = 0;
+
+        for m in matches {
+            match m.outcome {
+                MatchOutcome::Win => agg.wins += 1,
+                MatchOutcome::Loss => agg.losses += 1,
+                MatchOutcome::Draw => agg.draws += 1,
+                MatchOutcome::Unknown => {}
+            }
+            total_kills += u64::from(m.kills);
+            total_deaths += u64::from(m.deaths);
+            if m.rounds_played > 0 {
+                total_score += u64::from(m.score);
+                total_rounds_for_acs += u64::from(m.rounds_played);
+                if let Some(dmg) = m.damage {
+                    total_damage += u64::from(dmg);
+                    total_rounds_for_adr += u64::from(m.rounds_played);
+                }
+            }
+            if let (Some(hs), Some(bs), Some(ls)) = (m.headshots, m.bodyshots, m.legshots) {
+                total_headshots += u64::from(hs);
+                total_shots += u64::from(hs) + u64::from(bs) + u64::from(ls);
+            }
+        }
+
+        agg.kd = Some(total_kills as f64 / total_deaths.max(1) as f64);
+        if total_rounds_for_acs > 0 {
+            agg.acs = Some(total_score as f64 / total_rounds_for_acs as f64);
+        }
+        if total_rounds_for_adr > 0 {
+            agg.adr = Some(total_damage as f64 / total_rounds_for_adr as f64);
+        }
+        if total_shots > 0 {
+            agg.hs_pct = Some((total_headshots as f64 / total_shots as f64) * 100.0);
+        }
+        let decided = agg.wins + agg.losses + agg.draws;
+        if decided > 0 {
+            agg.win_rate = Some((agg.wins as f64 / decided as f64) * 100.0);
+        }
+
+        agg
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WindowMaterial {
+    #[default]
+    SolidDark,
+    Mica,
+}
+
+impl WindowMaterial {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SolidDark => "Solid Dark",
+            Self::Mica => "Mica (Windows 11)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UiDensity {
+    #[default]
+    Compact,
+    Comfortable,
+}
+
+impl UiDensity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "Compact",
+            Self::Comfortable => "Comfortable",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalTool {
+    pub id: String,
+    pub name: String,
+    pub url_template: String,
+    pub enabled: bool,
+    pub is_builtin: bool,
+}
+
+impl ExternalTool {
+    pub fn defaults() -> Vec<Self> {
+        vec![
+            Self {
+                id: "tracker_gg".to_string(),
+                name: "Tracker.gg".to_string(),
+                url_template: "https://tracker.gg/valorant/profile/riot/{name_url}%23{tag_url}/overview"
+                    .to_string(),
+                enabled: true,
+                is_builtin: true,
+            },
+            Self {
+                id: "vtl_lol".to_string(),
+                name: "vtl.lol".to_string(),
+                url_template: "https://vtl.lol/id/{puuid}".to_string(),
+                enabled: true,
+                is_builtin: true,
+            },
+        ]
+    }
+
+    pub fn host_label(&self) -> Option<String> {
+        let preview = expand_template(
+            &self.url_template,
+            "00000000-0000-0000-0000-000000000000",
+            "Blue Sky",
+            "EUW",
+        )
+        .ok()?;
+        let parsed = Url::parse(&preview).ok()?;
+        parsed.host_str().map(str::to_owned)
+    }
+}
+
+const ALLOWED_TEMPLATE_VARS: &[&str] = &[
+    "puuid",
+    "name",
+    "tag",
+    "name_url",
+    "tag_url",
+    "name_plus",
+];
+
+/// RFC 3986 percent-encoding for UTF-8 bytes (spaces -> %20, # -> %23).
+pub fn percent_encode_rfc3986(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for &b in input.as_bytes() {
+        let is_unreserved = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
+        if is_unreserved {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Same as RFC 3986 percent-encoding, except spaces become `+` and literal `+` stays `%2B`.
+pub fn percent_encode_plus(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for &b in input.as_bytes() {
+        if b == b' ' {
+            out.push('+');
+        } else {
+            let is_unreserved =
+                b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
+            if is_unreserved {
+                out.push(b as char);
+            } else {
+                out.push('%');
+                out.push_str(&format!("{b:02X}"));
+            }
+        }
+    }
+    out
+}
+
+/// Validate an external tool URL template (HTTPS only, fixed host, only known variables).
+pub fn validate_url_template(template: &str) -> Result<String, String> {
+    let trimmed = template.trim();
+    if trimmed.is_empty() {
+        return Err("URL template cannot be empty".to_string());
+    }
+    if trimmed.bytes().any(|b| b.is_ascii_control()) {
+        return Err("URL template contains control characters".to_string());
+    }
+    if !trimmed.starts_with("https://") {
+        return Err("Only absolute https:// URLs are allowed".to_string());
+    }
+
+    // Ensure host portion has no template substitution and no embedded credentials.
+    let after_scheme = &trimmed["https://".len()..];
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    if authority.is_empty() {
+        return Err("URL must include a fixed host".to_string());
+    }
+    if authority.contains('@') {
+        return Err("Embedded credentials in URL are not allowed".to_string());
+    }
+    if authority.contains('{') || authority.contains('}') {
+        return Err("Host cannot contain template variables".to_string());
+    }
+
+    // Parse & validate all `{var}` placeholders.
+    let mut rest = trimmed;
+    while let Some(open) = rest.find('{') {
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find('}') else {
+            return Err("Unclosed template brace `{`".to_string());
+        };
+        let var_name = &after_open[..close];
+        if !ALLOWED_TEMPLATE_VARS.contains(&var_name) {
+            return Err(format!("Unknown template variable `{{{var_name}}}`"));
+        }
+        rest = &after_open[close + 1..];
+    }
+    if rest.contains('}') {
+        return Err("Unmatched closing brace `}`".to_string());
+    }
+
+    // Expand with synthetic values and verify the final URL & unchanged authority.
+    let sample = expand_template(
+        trimmed,
+        "863115f1-f068-51cd-a43e-1a5caf649f09",
+        "Blue Sky",
+        "EUW",
+    )?;
+    let parsed = Url::parse(&sample).map_err(|e| format!("Invalid URL: {e}"))?;
+    if parsed.scheme() != "https" {
+        return Err("Only https:// URLs are allowed".to_string());
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err("URL must have a valid host".to_string());
+    };
+    if host.is_empty() {
+        return Err("URL must have a valid host".to_string());
+    }
+    Ok(sample)
+}
+
+/// Expand a validated URL template for a specific player.
+pub fn expand_template(
+    template: &str,
+    puuid: &str,
+    game_name: &str,
+    tag_line: &str,
+) -> Result<String, String> {
+    let trimmed = template.trim();
+    if !trimmed.starts_with("https://") {
+        return Err("Only https:// URLs are allowed".to_string());
+    }
+    let expected_authority = trimmed["https://".len()..]
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+
+    let mut out = String::with_capacity(trimmed.len() + 64);
+    let mut rest = trimmed;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find('}') else {
+            return Err("Unclosed template brace".to_string());
+        };
+        let var_name = &after_open[..close];
+        match var_name {
+            "puuid" => {
+                if puuid.is_empty() {
+                    return Err("Missing PUUID".to_string());
+                }
+                out.push_str(&percent_encode_rfc3986(puuid));
+            }
+            "name" => {
+                if game_name.is_empty() {
+                    return Err("Missing Riot ID name".to_string());
+                }
+                if game_name.contains(['/', '?', '#', '@', '\\']) {
+                    return Err("Raw {name} cannot contain URL delimiters; use {name_url}".to_string());
+                }
+                out.push_str(game_name);
+            }
+            "tag" => {
+                if tag_line.is_empty() {
+                    return Err("Missing Riot ID tag".to_string());
+                }
+                if tag_line.contains(['/', '?', '#', '@', '\\']) {
+                    return Err("Raw {tag} cannot contain URL delimiters; use {tag_url}".to_string());
+                }
+                out.push_str(tag_line);
+            }
+            "name_url" => {
+                if game_name.is_empty() {
+                    return Err("Missing Riot ID name".to_string());
+                }
+                out.push_str(&percent_encode_rfc3986(game_name));
+            }
+            "tag_url" => {
+                if tag_line.is_empty() {
+                    return Err("Missing Riot ID tag".to_string());
+                }
+                out.push_str(&percent_encode_rfc3986(tag_line));
+            }
+            "name_plus" => {
+                if game_name.is_empty() {
+                    return Err("Missing Riot ID name".to_string());
+                }
+                out.push_str(&percent_encode_plus(game_name));
+            }
+            _ => return Err(format!("Unknown variable `{{{var_name}}}`")),
+        }
+        rest = &after_open[close + 1..];
+    }
+    out.push_str(rest);
+
+    if out.bytes().any(|b| b.is_ascii_control()) {
+        return Err("Expanded URL contains control characters".to_string());
+    }
+    let parsed = Url::parse(&out).map_err(|e| format!("Invalid expanded URL: {e}"))?;
+    if parsed.scheme() != "https" {
+        return Err("Expanded URL is not https".to_string());
+    }
+    let actual_host = parsed.host_str().unwrap_or_default();
+    let expected_host = expected_authority.split(':').next().unwrap_or_default();
+    if !actual_host.eq_ignore_ascii_case(expected_host) {
+        return Err("Expanded URL altered the target host".to_string());
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub autostart: bool,
+    pub start_minimized: bool,
+    pub auto_updates: bool,
+    pub streamer_mode: bool,
+    pub window_material: WindowMaterial,
+    pub ui_density: UiDensity,
+    pub dodge_list_enabled: bool,
+    pub rename_history_enabled: bool,
+    pub dodge_toast_enabled: bool,
+    pub match_history_depth: usize,
+    pub external_tools: Vec<ExternalTool>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            autostart: false,
+            start_minimized: false,
+            auto_updates: true,
+            streamer_mode: true, // Default ON per user requirement
+            window_material: WindowMaterial::SolidDark,
+            ui_density: UiDensity::Compact,
+            dodge_list_enabled: true,
+            rename_history_enabled: true,
+            dodge_toast_enabled: false,
+            match_history_depth: 10,
+            external_tools: ExternalTool::defaults(),
+        }
+    }
+}
+
+/// Single privacy projection derived before rendering any row, search index, tooltip, or action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectedIdentity {
+    pub display_name: String,
+    pub is_masked: bool,
+    pub visible_level: Option<u32>,
+    pub level_hidden: bool,
+    pub can_copy_id: bool,
+    pub can_open_external: bool,
+    pub can_show_note: bool,
+    pub can_show_aliases: bool,
+}
+
+impl ProjectedIdentity {
+    pub fn project(
+        riot_id: Option<&str>,
+        agent_name: Option<&str>,
+        incognito: Option<bool>,
+        account_level: Option<u32>,
+        hide_account_level: Option<bool>,
+        streamer_mode: bool,
+    ) -> Self {
+        // Unresolved privacy is treated as masked while Streamer Mode is ON.
+        let is_masked = streamer_mode && incognito.unwrap_or(true);
+        let display_name = if is_masked {
+            agent_name
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Hidden")
+                .to_string()
+        } else {
+            riot_id
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Unknown")
+                .to_string()
+        };
+
+        // HideAccountLevel always wins, even when Streamer Mode is OFF.
+        let level_hidden = hide_account_level.unwrap_or(true);
+        let visible_level = if level_hidden { None } else { account_level };
+
+        let has_real_id = riot_id.is_some_and(|s| !s.is_empty());
+
+        Self {
+            display_name,
+            is_masked,
+            visible_level,
+            level_hidden,
+            can_copy_id: !is_masked && has_real_id,
+            can_open_external: !is_masked,
+            can_show_note: !is_masked,
+            can_show_aliases: !is_masked,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peak_rank_normalization_handles_pre_episode_5() {
+        assert_eq!(normalize_tier(20, true), 20); // Diamond 3 stays 20
+        assert_eq!(normalize_tier(21, true), 24); // Ep 1-4 Immortal 1 -> 24
+        assert_eq!(normalize_tier(24, true), 27); // Ep 1-4 Radiant -> 27
+        assert_eq!(normalize_tier(21, false), 21); // Ep 5+ Ascendant 1 stays 21
+        assert_eq!(normalize_tier(27, false), 27); // Ep 5+ Radiant stays 27
+    }
+
+    #[test]
+    fn external_url_templates_validate_and_encode() {
+        let tracker = "https://tracker.gg/valorant/profile/riot/{name_url}%23{tag_url}/overview";
+        let preview = validate_url_template(tracker).expect("valid tracker.gg template");
+        assert_eq!(
+            preview,
+            "https://tracker.gg/valorant/profile/riot/Blue%20Sky%23EUW/overview"
+        );
+
+        let vtl = "https://vtl.lol/id/{puuid}";
+        let vtl_preview = validate_url_template(vtl).expect("valid vtl.lol template");
+        assert_eq!(
+            vtl_preview,
+            "https://vtl.lol/id/863115f1-f068-51cd-a43e-1a5caf649f09"
+        );
+
+        assert!(validate_url_template("http://tracker.gg/x").is_err());
+        assert!(validate_url_template("https://{name}.evil.com/x").is_err());
+        assert!(validate_url_template("https://user:pass@tracker.gg/x").is_err());
+        assert!(validate_url_template("https://tracker.gg/{unknown}").is_err());
+    }
+
+    #[test]
+    fn aggregate_stats_handles_zero_deaths_and_partial_hit_zones() {
+        let matches = vec![
+            MatchSummary {
+                match_id: "m1".into(),
+                map_id: "ascent".into(),
+                queue_id: "competitive".into(),
+                agent_id: "sova".into(),
+                started_at: 100,
+                outcome: MatchOutcome::Win,
+                surrendered: false,
+                ally_rounds: Some(13),
+                enemy_rounds: Some(9),
+                kills: 20,
+                deaths: 0,
+                assists: 5,
+                score: 4400,
+                rounds_played: 22,
+                damage: Some(3300),
+                headshots: Some(10),
+                bodyshots: Some(25),
+                legshots: Some(5),
+                rr_delta: Some(22),
+            },
+            MatchSummary {
+                match_id: "m2".into(),
+                map_id: "haven".into(),
+                queue_id: "competitive".into(),
+                agent_id: "sage".into(),
+                started_at: 90,
+                outcome: MatchOutcome::Draw,
+                surrendered: false,
+                ally_rounds: Some(14),
+                enemy_rounds: Some(14),
+                kills: 10,
+                deaths: 0,
+                assists: 4,
+                score: 2800,
+                rounds_played: 28,
+                damage: None,
+                headshots: None,
+                bodyshots: None,
+                legshots: None,
+                rr_delta: Some(0),
+            },
+        ];
+
+        let stats = AggregateStats::from_matches(&matches);
+        assert_eq!(stats.kd, Some(30.0));
+        assert_eq!(stats.acs, Some(7200.0 / 50.0));
+        assert_eq!(stats.adr, Some(3300.0 / 22.0));
+        assert_eq!(stats.hs_pct, Some(25.0));
+        assert_eq!(stats.win_rate, Some(50.0));
+    }
+
+    #[test]
+    fn privacy_projection_enforces_streamer_mode_and_hide_level() {
+        let masked = ProjectedIdentity::project(
+            Some("Secret#EUW"),
+            Some("Omen"),
+            Some(true),
+            Some(150),
+            Some(false),
+            true,
+        );
+        assert!(masked.is_masked);
+        assert_eq!(masked.display_name, "Omen");
+        assert!(!masked.can_copy_id);
+        assert!(!masked.can_open_external);
+        assert!(!masked.can_show_note);
+        assert_eq!(masked.visible_level, Some(150));
+
+        // HideAccountLevel always wins even when Streamer Mode is OFF.
+        let unmasked_hidden_lvl = ProjectedIdentity::project(
+            Some("Secret#EUW"),
+            Some("Omen"),
+            Some(true),
+            Some(150),
+            Some(true),
+            false,
+        );
+        assert!(!unmasked_hidden_lvl.is_masked);
+        assert_eq!(unmasked_hidden_lvl.display_name, "Secret#EUW");
+        assert!(unmasked_hidden_lvl.can_copy_id);
+        assert_eq!(unmasked_hidden_lvl.visible_level, None);
+    }
+}
