@@ -397,6 +397,13 @@ impl SpotApp {
         self.tier_images.get(&tier)
     }
 
+    pub fn apply_logging(&mut self) {
+        if !self.is_fixture_scene && !crate::diagnostics::configure(self.settings.logging_enabled()) {
+            self.settings.diagnostic_logging = Some(false);
+            self.toast_message = Some("Could not open the diagnostic log folder".into());
+        }
+    }
+
     pub fn persist_settings(&mut self) {
         if self.is_fixture_scene {
             return;
@@ -967,6 +974,7 @@ impl SpotApp {
                 RiotEvent::ConfigReloaded(new_settings) => {
                     if self.settings != new_settings {
                         self.settings = new_settings;
+                        self.apply_logging();
                         if !self.settings.dodge_list_enabled && self.route == Route::DodgeList {
                             self.route = Route::LiveMatch;
                         }
@@ -1001,6 +1009,7 @@ pub static SCENES: &[(&str, fn(&mut SpotApp))] = &[
     ("accounts_logout", scene_accounts_logout),
     ("dodge_list", scene_dodge_list),
     ("settings", scene_settings_links),
+    ("settings_general", scene_settings_general),
     ("settings_features", scene_settings_features),
     ("settings_about", scene_settings_about),
 ];
@@ -1330,6 +1339,12 @@ fn scene_dodge_list(s: &mut SpotApp) {
         .filter_map(|p| p.record.clone())
         .filter(|r| r.dodge.is_some())
         .collect();
+}
+
+fn scene_settings_general(s: &mut SpotApp) {
+    scene_menu(s);
+    s.route = Route::Settings;
+    s.settings_category = SettingsCategory::General;
 }
 
 fn scene_settings_features(s: &mut SpotApp) {

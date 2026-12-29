@@ -614,6 +614,7 @@ pub struct AppSettings {
     pub autostart: bool,
     pub start_minimized: bool,
     pub auto_updates: bool,
+    pub diagnostic_logging: Option<bool>,
     pub streamer_mode: bool,
     pub window_material: WindowMaterial,
     pub ui_density: UiDensity,
@@ -626,12 +627,19 @@ pub struct AppSettings {
     pub external_tools: Vec<ExternalTool>,
 }
 
+impl AppSettings {
+    pub fn logging_enabled(&self) -> bool {
+        self.diagnostic_logging.unwrap_or(cfg!(debug_assertions))
+    }
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             autostart: false,
             start_minimized: false,
             auto_updates: true,
+            diagnostic_logging: None,
             streamer_mode: true, // Default ON per user requirement
             window_material: WindowMaterial::SolidDark,
             ui_density: UiDensity::Compact,

@@ -13,12 +13,7 @@ fn main() {
         return;
     }
 
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("spot=info,warn")),
-        )
-        .try_init();
+    let _logs = (!is_headless).then(spot::diagnostics::install);
 
     let mut spec = AppSpec::new("Spot", (1280.0, 800.0), SpotApp::default, view);
     spec.min_size = Some((960.0, 640.0));

@@ -1,6 +1,7 @@
 //! Spot — Native Windows Valorant companion application.
 
 pub mod config;
+pub mod diagnostics;
 pub mod models;
 pub mod platform;
 pub mod riot;

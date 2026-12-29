@@ -92,6 +92,7 @@ pub fn build_ai_agent_prompt(config_path: &str) -> String {
          Top-level keys:\n\
          - `autostart`: bool (launch Spot on Windows sign-in)\n\
          - `start_minimized`: bool (start minimized to system tray)\n\
+         - `diagnostic_logging`: optional bool (defaults on in debug builds only)\n\
          - `auto_updates`: bool (Velopack automatic updates)\n\
          - `streamer_mode`: bool (default true; masks Incognito players across UI, search, copy, and external links)\n\
          - `window_material`: \"SolidDark\" | \"Mica\" (Windows 11 Mica shell backdrop)\n\

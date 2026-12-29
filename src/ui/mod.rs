@@ -45,6 +45,8 @@ pub fn setup(s: &mut SpotApp, waker: Waker) {
         return;
     }
 
+    s.apply_logging();
+
     // Register Windows notification identity for optional Dodge List toasts.
     let _ = rune_notify::register(&rune_notify::Identity::new("Spot.App", "Spot"));
 

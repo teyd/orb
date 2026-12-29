@@ -110,6 +110,17 @@ fn view_general(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         m,
         vec![
             setting_toggle_row(
+                "Diagnostic Logging",
+                "Keep up to 7 daily logs in %LOCALAPPDATA%\\Spot\\logs.",
+                s.settings.logging_enabled(),
+                |s: &mut SpotApp| {
+                    s.settings.diagnostic_logging = Some(!s.settings.logging_enabled());
+                    s.apply_logging();
+                    s.persist_settings();
+                },
+                k,
+            ),
+            setting_toggle_row(
                 "Windows Autostart",
                 "Launch Spot automatically when signing into Windows.",
                 s.settings.autostart,
