@@ -1,0 +1,153 @@
+use std::path::{Path, PathBuf};
+
+use thiserror::Error;
+
+use crate::models::AppSettings;
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("toml parse error: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("toml serialize error: {0}")]
+    Serialize(#[from] toml::ser::Error),
+}
+
+pub type Result<T> = std::result::Result<T, ConfigError>;
+
+/// Central TOML configuration file (`%APPDATA%\Spot\config.toml`) designed for
+/// both human editing and AI-agent optimization.
+pub struct ConfigFile {
+    path: PathBuf,
+}
+
+impl ConfigFile {
+    /// Default Windows config path: `%APPDATA%\Spot\config.toml`.
+    pub fn default_path() -> PathBuf {
+        let base = std::env::var_os("APPDATA")
+            .or_else(|| std::env::var_os("LOCALAPPDATA"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        base.join("Spot").join("config.toml")
+    }
+
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    pub fn default_file() -> Self {
+        Self::new(Self::default_path())
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Load `config.toml`, creating a clean default file if it does not exist yet.
+    pub fn load_or_create(&self) -> Result<AppSettings> {
+        if !self.path.exists() {
+            let defaults = AppSettings::default();
+            self.save(&defaults)?;
+            return Ok(defaults);
+        }
+        self.load()
+    }
+
+    pub fn load(&self) -> Result<AppSettings> {
+        let raw = std::fs::read_to_string(&self.path)?;
+        let parsed: AppSettings = toml::from_str(&raw)?;
+        Ok(parsed)
+    }
+
+    /// Atomically write formatted TOML with a short header comment.
+    pub fn save(&self, settings: &AppSettings) -> Result<()> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let body = toml::to_string_pretty(settings)?;
+        let content = format!(
+            "# Spot configuration (auto-reloaded on save)\n\
+             # Safe to edit manually or with an AI agent.\n\n\
+             {body}"
+        );
+        let tmp = self.path.with_extension("toml.tmp");
+        std::fs::write(&tmp, content)?;
+        if std::fs::rename(&tmp, &self.path).is_err() {
+            // Fallback on Windows if destination is briefly held open.
+            std::fs::copy(&tmp, &self.path)?;
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Ok(())
+    }
+}
+
+/// Build the ready-to-paste AI agent prompt (inspired by Anomaly Co's Hex)
+/// referencing this machine's exact `config.toml` path and schema.
+pub fn build_ai_agent_prompt(config_path: &str) -> String {
+    format!(
+        "I use Spot (a native Windows Valorant companion app) and want to update its configuration.\n\
+         The central config file lives at `{config_path}` (TOML format). Spot watches this file and hot-reloads changes automatically.\n\
+         \n\
+         Top-level keys:\n\
+         - `autostart`: bool (launch Spot on Windows sign-in)\n\
+         - `start_minimized`: bool (start minimized to system tray)\n\
+         - `auto_updates`: bool (Velopack automatic updates)\n\
+         - `streamer_mode`: bool (default true; masks Incognito players across UI, search, copy, and external links)\n\
+         - `window_material`: \"SolidDark\" | \"Mica\" (Windows 11 Mica shell backdrop)\n\
+         - `ui_density`: \"Compact\" | \"Comfortable\"\n\
+         - `dodge_list_enabled`: bool (show/hide Dodge List UI; saved entries stay in SQLite)\n\
+         - `rename_history_enabled`: bool (track Riot ID changes by immutable PUUID)\n\
+         - `dodge_toast_enabled`: bool (count-only Windows toast when a flagged player is in your match)\n\
+         - `match_history_depth`: 5 | 10 | 20 (recent competitive games loaded on player click)\n\
+         \n\
+         External profile links (`[[external_tools]]` array of tables):\n\
+         - Each entry has: `id`, `name`, `url_template`, `enabled`, `is_builtin`.\n\
+         - Only absolute `https://` URLs with a fixed host are allowed.\n\
+         - Supported variables: `{{puuid}}`, `{{name}}`, `{{tag}}`, `{{name_url}}`, `{{tag_url}}`, `{{name_plus}}`.\n\
+         - Example: `url_template = \"https://tracker.gg/valorant/profile/riot/{{name_url}}%23{{tag_url}}/overview\"` or `\"https://vtl.lol/id/{{puuid}}\"`.\n\
+         \n\
+         Read `{config_path}` first, make only the requested edits while keeping valid TOML, and summarize what you changed.\n\
+         What I want:"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_toml_roundtrips_and_creates_default() {
+        let dir = std::env::temp_dir().join(format!(
+            "spot_config_test_{}",
+            std::process::id()
+        ));
+        let path = dir.join("config.toml");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let cfg = ConfigFile::new(path.clone());
+        let loaded = cfg.load_or_create().unwrap();
+        assert!(loaded.streamer_mode);
+        assert_eq!(loaded.match_history_depth, 10);
+        assert_eq!(loaded.external_tools.len(), 2);
+
+        let mut modified = loaded;
+        modified.dodge_list_enabled = false;
+        modified.match_history_depth = 20;
+        cfg.save(&modified).unwrap();
+
+        let reloaded = cfg.load().unwrap();
+        assert_eq!(reloaded, modified);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ai_prompt_contains_resolved_path_and_schema() {
+        let prompt = build_ai_agent_prompt(r"C:\Users\Admin\AppData\Roaming\Spot\config.toml");
+        assert!(prompt.contains(r"C:\Users\Admin\AppData\Roaming\Spot\config.toml"));
+        assert!(prompt.contains("[[external_tools]]"));
+        assert!(prompt.contains("streamer_mode"));
+        assert!(prompt.ends_with("What I want:"));
+    }
+}

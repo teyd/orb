@@ -5,6 +5,7 @@ use chrono::Utc;
 use rune::{Image, ImageCache, TextEdit};
 use tokio::sync::mpsc;
 
+use crate::config::ConfigFile;
 use crate::models::{
     AliasObservation, AppSettings, DodgeEntry, ExternalTool, GamePhase, MatchOutcome,
     MatchSummary, PlayerRecord, RankInfo, SelectionState, TeamSide, WindowMaterial,
@@ -131,6 +132,7 @@ pub struct SpotApp {
     pub undo_dodge: Option<DodgeEntry>,
     pub rate_limit_banner: Option<u64>,
     pub update_status: String,
+    pub config_path_display: String,
     pub db_path_display: String,
     pub notified_match_keys: HashSet<String>,
     pub is_fixture_scene: bool,
@@ -138,12 +140,13 @@ pub struct SpotApp {
 
 impl Default for SpotApp {
     fn default() -> Self {
+        let cfg_file = ConfigFile::default_file();
+        let config_path_display = cfg_file.path().display().to_string();
         let storage = Storage::open_default().ok().map(|s| Arc::new(Mutex::new(s)));
-        let (settings, dodged_players, all_players, catalog, db_path_display) =
+        let (dodged_players, all_players, catalog, db_path_display) =
             if let Some(st) = &storage {
                 if let Ok(db) = st.lock() {
                     (
-                        db.load_settings().unwrap_or_default(),
                         db.list_dodged_players().unwrap_or_default(),
                         db.list_all_players(500).unwrap_or_default(),
                         StaticCatalog::load_from_storage(&db).unwrap_or_default(),
@@ -153,7 +156,6 @@ impl Default for SpotApp {
                     )
                 } else {
                     (
-                        AppSettings::default(),
                         Vec::new(),
                         Vec::new(),
                         StaticCatalog::default(),
@@ -162,13 +164,13 @@ impl Default for SpotApp {
                 }
             } else {
                 (
-                    AppSettings::default(),
                     Vec::new(),
                     Vec::new(),
                     StaticCatalog::default(),
                     Storage::default_db_path().display().to_string(),
                 )
             };
+        let settings = cfg_file.load_or_create().unwrap_or_default();
 
         Self {
             storage,
@@ -201,6 +203,7 @@ impl Default for SpotApp {
             undo_dodge: None,
             rate_limit_banner: None,
             update_status: "Up to date (0.1.0)".to_string(),
+            config_path_display,
             db_path_display,
             notified_match_keys: HashSet::new(),
             is_fixture_scene: false,
@@ -277,12 +280,12 @@ impl SpotApp {
     }
 
     pub fn persist_settings(&mut self) {
-        if let Some(st) = &self.storage
-            && let Ok(db) = st.lock()
-        {
-            if let Err(e) = db.save_settings(&self.settings) {
-                self.toast_message = Some(format!("Failed to save settings: {e}"));
-            }
+        if self.is_fixture_scene {
+            return;
+        }
+        let cfg = ConfigFile::default_file();
+        if let Err(e) = cfg.save(&self.settings) {
+            self.toast_message = Some(format!("Failed to save config.toml: {e}"));
         }
     }
 
@@ -592,6 +595,15 @@ impl SpotApp {
                 RiotEvent::LocalDirectoriesChanged => {
                     self.reload_directories();
                 }
+                RiotEvent::ConfigReloaded(new_settings) => {
+                    if self.settings != new_settings {
+                        self.settings = new_settings;
+                        if !self.settings.dodge_list_enabled && self.route == Route::DodgeList {
+                            self.route = Route::LiveMatch;
+                        }
+                        self.toast_message = Some("Reloaded config.toml".to_string());
+                    }
+                }
                 RiotEvent::StatusMessage(msg) => {
                     self.toast_message = Some(msg);
                 }
@@ -798,7 +810,8 @@ fn init_fixture_base(s: &mut SpotApp) {
     s.settings = AppSettings::default();
     s.catalog.manifest_id = "1559405B13B67E2B".into();
     s.catalog.riot_client_version = "release-13.11-shipping-8-6022148".into();
-    s.db_path_display = r"C:\Users\Player\AppData\Local\Spot\data.db".into();
+    s.config_path_display = r"C:\Users\Admin\AppData\Roaming\Spot\config.toml".into();
+    s.db_path_display = r"C:\Users\Admin\AppData\Local\Spot\data.db".into();
 }
 
 fn scene_waiting(s: &mut SpotApp) {

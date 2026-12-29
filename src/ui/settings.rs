@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use rune::{Color, El, ScrollSpec, TextEdit, WindowBackdrop, col, el, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, Switch, TextInput};
 
+use crate::config::build_ai_agent_prompt;
 use crate::models::{ExternalTool, UiDensity, WindowMaterial, validate_url_template};
 use crate::platform;
 use crate::riot::RiotCommand;
@@ -555,10 +556,16 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     } else {
         s.catalog.manifest_id.clone()
     };
+    let cfg_path = s.config_path_display.clone();
+    let cfg_path_copy = cfg_path.clone();
+    let cfg_path_open = PathBuf::from(&cfg_path);
+    let ai_prompt = build_ai_agent_prompt(&cfg_path);
+    let ai_prompt_copy = ai_prompt.clone();
+
     let db_path = s.db_path_display.clone();
     let db_path_open = PathBuf::from(&db_path);
 
-    settings_card(
+    let about_card = settings_card(
         "About & Updates",
         k,
         m,
@@ -651,7 +658,110 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         .build(k),
                 ),
         ],
-    )
+    );
+
+    let config_card = settings_card(
+        "Config & AI Agent",
+        k,
+        m,
+        vec![
+            row()
+                .justify_between()
+                .center_y()
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(
+                            text("Central Configuration (config.toml)")
+                                .font(ui_medium_style(k, 13.0))
+                                .color(k.c.text_base),
+                        )
+                        .child(
+                            text(cfg_path)
+                                .font(mono_style(k, 11.5))
+                                .color(k.c.text_faint),
+                        ),
+                )
+                .child(
+                    row()
+                        .gap(6.0)
+                        .child(
+                            Button::new("Copy Path")
+                                .variant(ButtonVariant::Neutral)
+                                .on_press(move |s: &mut SpotApp| {
+                                    match platform::copy_to_clipboard(&cfg_path_copy) {
+                                        Ok(()) => {
+                                            s.toast_message = Some("Config path copied".to_string())
+                                        }
+                                        Err(e) => s.toast_message = Some(e),
+                                    }
+                                })
+                                .build(k),
+                        )
+                        .child(
+                            Button::new("Open Folder")
+                                .variant(ButtonVariant::Ghost)
+                                .on_press(move |s: &mut SpotApp| {
+                                    if let Err(e) = platform::open_folder_in_explorer(&cfg_path_open)
+                                    {
+                                        s.toast_message = Some(e);
+                                    }
+                                })
+                                .build(k),
+                        ),
+                ),
+            col()
+                .gap(8.0)
+                .child(
+                    row()
+                        .justify_between()
+                        .center_y()
+                        .child(
+                            col()
+                                .gap(2.0)
+                                .child(
+                                    text("AI Agent Prompt")
+                                        .font(ui_medium_style(k, 13.0))
+                                        .color(k.c.text_base),
+                                )
+                                .child(
+                                    text("Paste into any AI agent to edit or optimize your Spot config.toml automatically.")
+                                        .font(ui_style(k, 12.0))
+                                        .color(k.c.text_muted),
+                                ),
+                        )
+                        .child(
+                            Button::new("Copy AI Prompt")
+                                .variant(ButtonVariant::Neutral)
+                                .on_press(move |s: &mut SpotApp| {
+                                    match platform::copy_to_clipboard(&ai_prompt_copy) {
+                                        Ok(()) => {
+                                            s.toast_message =
+                                                Some("AI agent prompt copied to clipboard".to_string())
+                                        }
+                                        Err(e) => s.toast_message = Some(e),
+                                    }
+                                })
+                                .build(k),
+                        ),
+                )
+                .child(
+                    el().fill(k.c.layer_02)
+                        .border(0.5, k.c.border_muted)
+                        .radius(k.radius.md)
+                        .padding(10.0)
+                        .child(
+                            text(
+                                "I use Spot (a native Windows Valorant companion app) and want to update its configuration. The central config file lives at config.toml (hot-reloaded automatically). Top-level keys: autostart, streamer_mode, window_material, ui_density, dodge_list_enabled, rename_history_enabled, match_history_depth, [[external_tools]]… What I want:",
+                            )
+                            .font(mono_style(k, 11.0))
+                            .color(k.c.text_muted),
+                        ),
+                ),
+        ],
+    );
+
+    col().gap(16.0).child(about_card).child(config_card)
 }
 
 fn depth_btn(depth: usize, active: bool, k: &Kit) -> El {

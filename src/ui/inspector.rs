@@ -58,7 +58,10 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
             Button::new("Copy")
                 .variant(ButtonVariant::Ghost)
                 .on_press(move |s: &mut SpotApp| {
-                    s.toast_message = Some(format!("Riot ID copied: {id_to_copy}"));
+                    match platform::copy_to_clipboard(&id_to_copy) {
+                        Ok(()) => s.toast_message = Some(format!("Riot ID copied: {id_to_copy}")),
+                        Err(e) => s.toast_message = Some(e),
+                    }
                 })
                 .build(k),
         );

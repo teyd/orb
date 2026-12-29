@@ -29,6 +29,7 @@ notify = "8"
 # Serialization, errors, logging, utilities
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = "0.8"
 base64 = "0.22"
 thiserror = "2"
 tracing = "0.1"
@@ -41,6 +42,8 @@ velopack = "1.2"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
     "Win32_System_Threading",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_UI_Shell",

@@ -13,8 +13,9 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
+use crate::config::ConfigFile;
 use crate::models::{
-    GamePhase, MatchSummary, PlayerRecord, RankInfo, SelectionState, TeamSide,
+    AppSettings, GamePhase, MatchSummary, PlayerRecord, RankInfo, SelectionState, TeamSide,
 };
 use crate::riot::api::{RemoteRiotClient, RiotApiError, RiotSessionAuth, SeasonMetadata, parse_match_summary};
 use crate::riot::local::{
@@ -98,6 +99,7 @@ pub enum RiotEvent {
     },
     RateLimitNotice(Option<u64>),
     LocalDirectoriesChanged,
+    ConfigReloaded(AppSettings),
     StatusMessage(String),
 }
 
@@ -210,6 +212,10 @@ async fn run_service_loop(
     // Watch Riot Client lockfile folder so we react immediately on launch/close.
     let (fs_tx, mut fs_rx) = mpsc::unbounded_channel::<()>();
     let _watcher = start_lockfile_watcher(fs_tx);
+
+    // Watch central `config.toml` so AI-agent or manual edits hot-reload immediately.
+    let (cfg_tx, mut cfg_rx) = mpsc::unbounded_channel::<()>();
+    let _cfg_watcher = start_config_watcher(cfg_tx);
 
     let mut active_auth: Option<RiotSessionAuth> = None;
     let mut seasons = SeasonMetadata::default();
@@ -377,6 +383,13 @@ async fn run_service_loop(
                     RiotCommand::CheckUpdates => {
                         push_event(&events, &waker, RiotEvent::StatusMessage("Checked for updates (unpackaged dev build)".to_string()));
                     }
+                }
+            }
+            Some(()) = cfg_rx.recv() => {
+                let cfg = ConfigFile::default_file();
+                if let Ok(new_settings) = cfg.load() {
+                    track_renames = new_settings.rename_history_enabled;
+                    push_event(&events, &waker, RiotEvent::ConfigReloaded(new_settings));
                 }
             }
             Some(()) = fs_rx.recv() => {
@@ -1034,6 +1047,25 @@ fn format_server_pod(pod: &str) -> String {
     } else {
         String::new()
     }
+}
+
+fn start_config_watcher(
+    tx: mpsc::UnboundedSender<()>,
+) -> Option<notify::RecommendedWatcher> {
+    let cfg_path = ConfigFile::default_path();
+    let dir = cfg_path.parent()?.to_path_buf();
+    let _ = std::fs::create_dir_all(&dir);
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        if let Ok(ev) = res
+            && matches!(ev.kind, EventKind::Create(_) | EventKind::Modify(_))
+            && ev.paths.iter().any(|p| p.file_name() == cfg_path.file_name())
+        {
+            let _ = tx.send(());
+        }
+    })
+    .ok()?;
+    watcher.watch(&dir, RecursiveMode::NonRecursive).ok()?;
+    Some(watcher)
 }
 
 fn start_lockfile_watcher(

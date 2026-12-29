@@ -58,6 +58,57 @@ pub fn send_dodge_match_toast(flagged_count: usize) {
     let _ = rune_notify::post(&notif);
 }
 
+/// Copy UTF-8 text into the Windows clipboard (`CF_UNICODETEXT`).
+pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::GlobalFree;
+        use windows_sys::Win32::System::DataExchange::{
+            CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        };
+        use windows_sys::Win32::System::Memory::{
+            GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
+        };
+
+        const CF_UNICODETEXT: u32 = 13;
+        let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes_len = utf16.len() * std::mem::size_of::<u16>();
+
+        // SAFETY: Standard Win32 clipboard sequence with null-terminated UTF-16 buffer in GMEM_MOVEABLE memory.
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return Err("Failed to open Windows clipboard".to_string());
+            }
+            EmptyClipboard();
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes_len);
+            if hmem.is_null() {
+                CloseClipboard();
+                return Err("Failed to allocate clipboard memory".to_string());
+            }
+            let ptr = GlobalLock(hmem) as *mut u16;
+            if ptr.is_null() {
+                GlobalFree(hmem);
+                CloseClipboard();
+                return Err("Failed to lock clipboard memory".to_string());
+            }
+            std::ptr::copy_nonoverlapping(utf16.as_ptr(), ptr, utf16.len());
+            GlobalUnlock(hmem);
+            if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
+                GlobalFree(hmem);
+                CloseClipboard();
+                return Err("Failed to set clipboard data".to_string());
+            }
+            CloseClipboard();
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = text;
+        Err("Unsupported platform".to_string())
+    }
+}
+
 /// Acquire a Windows single-instance named mutex. Returns `false` if another instance is active.
 pub fn acquire_single_instance_guard() -> bool {
     #[cfg(windows)]
