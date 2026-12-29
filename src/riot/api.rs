@@ -7,9 +7,16 @@ use reqwest::{Client, Method, StatusCode};
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::models::{MatchOutcome, MatchSummary, RankInfo, normalize_tier};
+use crate::models::{
+    MatchOutcome, MatchSummary, NightMarketOffer, RankInfo, ShopBundle, ShopOfferItem,
+    ShopSnapshot, WalletBalances, normalize_tier,
+};
+use crate::riot::static_data::StaticCatalog;
 
 const EP5_ACT1_SEASON_ID: &str = "2de5423b-4aad-02ad-8d9b-c0a931958861";
+const VP_CURRENCY_ID: &str = "85ad13f7-3d1b-5128-9eb2-7cd8ee0b5741";
+const RADIANITE_CURRENCY_ID: &str = "e59aa87c-4cbf-517a-5983-6e81511be9b7";
+const KC_CURRENCY_ID: &str = "85ca954a-41f2-ce94-9b45-8ca3dd39a00d";
 
 #[derive(Debug, Error)]
 pub enum RiotApiError {
@@ -146,8 +153,12 @@ pub struct PregameMatchResponse {
     pub id: String,
     #[serde(rename = "MapID", default)]
     pub map_id: String,
+    #[serde(rename = "Mode", default)]
+    pub mode: String,
     #[serde(rename = "QueueID", default)]
     pub queue_id: String,
+    #[serde(rename = "ProvisioningFlowID", default)]
+    pub provisioning_flow_id: String,
     #[serde(rename = "GamePodID", default)]
     pub game_pod_id: String,
     #[serde(default)]
@@ -166,6 +177,14 @@ pub struct CoreGamePlayer {
     #[serde(rename = "CharacterID", default)]
     pub character_id: String,
     pub player_identity: RawPlayerIdentity,
+    #[serde(default)]
+    pub is_coach: bool,
+    #[serde(default = "default_true")]
+    pub is_associated: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -175,6 +194,10 @@ pub struct CoreGameMatchResponse {
     pub match_id: String,
     #[serde(rename = "MapID", default)]
     pub map_id: String,
+    #[serde(rename = "ModeID", default)]
+    pub mode_id: String,
+    #[serde(default)]
+    pub provisioning_flow: String,
     #[serde(rename = "GamePodID", default)]
     pub game_pod_id: String,
     #[serde(default)]
@@ -223,7 +246,13 @@ pub struct RemoteRiotClient {
 impl RemoteRiotClient {
     pub fn new() -> Result<Self, RiotApiError> {
         let http = Client::builder()
+            .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(12))
+            .pool_max_idle_per_host(8)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_nodelay(true)
+            .http2_adaptive_window(true)
+            .http2_keep_alive_interval(Some(Duration::from_secs(20)))
             .build()?;
         Ok(Self { http })
     }
@@ -417,6 +446,216 @@ impl RemoteRiotClient {
         let url = format!("{}/match-details/v1/matches/{}", auth.pd_base(), match_id);
         self.send_bytes(Method::GET, &url, auth, None).await
     }
+
+    /// Fetch player wallet balances (VP, Radianite, Kingdom Credits).
+    pub async fn get_wallet(&self, auth: &RiotSessionAuth) -> Result<WalletBalances, RiotApiError> {
+        let url = format!("{}/store/v1/wallet/{}", auth.pd_base(), auth.self_puuid);
+        let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct WalletResp {
+            #[serde(default)]
+            balances: HashMap<String, i64>,
+        }
+        let parsed: WalletResp = serde_json::from_slice(&bytes)?;
+        Ok(WalletBalances {
+            vp: *parsed.balances.get(VP_CURRENCY_ID).unwrap_or(&0),
+            radianite: *parsed.balances.get(RADIANITE_CURRENCY_ID).unwrap_or(&0),
+            kingdom_credits: *parsed.balances.get(KC_CURRENCY_ID).unwrap_or(&0),
+        })
+    }
+
+    /// Fetch Daily Shop, Featured Bundle, and optional Night Market (`POST /store/v3/storefront/{puuid}`).
+    pub async fn post_storefront(
+        &self,
+        auth: &RiotSessionAuth,
+        catalog: &StaticCatalog,
+    ) -> Result<ShopSnapshot, RiotApiError> {
+        let url = format!(
+            "{}/store/v3/storefront/{}",
+            auth.pd_base(),
+            auth.self_puuid
+        );
+        let (store_bytes, wallet) = tokio::join!(
+            self.send_bytes(Method::POST, &url, auth, Some("{}".to_string())),
+            self.get_wallet(auth)
+        );
+        let bytes = store_bytes?;
+        let wallet = wallet.unwrap_or_default();
+        Ok(parse_storefront_v3(&bytes, wallet, catalog))
+    }
+}
+
+/// Zero-copy typed parser for `POST /store/v3/storefront/{puuid}`.
+fn parse_storefront_v3(
+    bytes: &[u8],
+    wallet: WalletBalances,
+    catalog: &StaticCatalog,
+) -> ShopSnapshot {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct StoreResp {
+        featured_bundle: Option<FeaturedBundleBlock>,
+        skins_panel_layout: Option<SkinsPanelBlock>,
+        bonus_store: Option<BonusStoreBlock>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct FeaturedBundleBlock {
+        #[serde(default)]
+        bundles: Vec<RawBundleOffer>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct RawBundleOffer {
+        #[serde(rename = "DataAssetID", default)]
+        data_asset_id: String,
+        #[serde(default)]
+        duration_remaining_in_seconds: i64,
+        #[serde(default)]
+        total_discounted_cost: Option<HashMap<String, i64>>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct SkinsPanelBlock {
+        #[serde(default)]
+        single_item_offers_remaining_duration_in_seconds: i64,
+        #[serde(default)]
+        single_item_store_offers: Vec<RawOffer>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct RawOffer {
+        #[serde(rename = "OfferID", default)]
+        offer_id: String,
+        #[serde(default)]
+        cost: HashMap<String, i64>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct BonusStoreBlock {
+        #[serde(default)]
+        bonus_store_remaining_duration_in_seconds: i64,
+        #[serde(default)]
+        bonus_store_offers: Vec<RawBonusOffer>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct RawBonusOffer {
+        #[serde(default)]
+        discount_percent: i64,
+        #[serde(default)]
+        discount_costs: HashMap<String, i64>,
+        offer: RawOffer,
+    }
+
+    let Ok(parsed) = serde_json::from_slice::<StoreResp>(bytes) else {
+        return ShopSnapshot {
+            wallet,
+            ..ShopSnapshot::default()
+        };
+    };
+
+    let resolve_skin = |offer_id: &str| -> (String, String, u32, Option<String>) {
+        let key = offer_id.to_ascii_lowercase();
+        if let Some(asset) = catalog.skin_levels.get(&key) {
+            let (tier_name, rgb) = asset
+                .content_tier_uuid
+                .as_deref()
+                .and_then(|ct| catalog.content_tiers.get(ct))
+                .map(|ct| (ct.dev_name.clone(), ct.highlight_rgb))
+                .unwrap_or_else(|| ("Skin".to_string(), 0x94B5FF));
+            (
+                asset.display_name.clone(),
+                tier_name,
+                rgb,
+                asset.display_icon_url.clone(),
+            )
+        } else {
+            (offer_id.to_string(), "Skin".to_string(), 0x94B5FF, None)
+        }
+    };
+
+    let featured_bundle = parsed
+        .featured_bundle
+        .and_then(|fb| fb.bundles.into_iter().next())
+        .map(|b| {
+            let key = b.data_asset_id.to_ascii_lowercase();
+            let (name, icon) = catalog
+                .bundles
+                .get(&key)
+                .map(|a| (a.display_name.clone(), a.display_icon_url.clone()))
+                .unwrap_or_else(|| ("Featured Bundle".to_string(), None));
+            let total_vp = b
+                .total_discounted_cost
+                .as_ref()
+                .and_then(|c| c.get(VP_CURRENCY_ID).copied());
+            ShopBundle {
+                bundle_uuid: b.data_asset_id,
+                display_name: name,
+                remaining_secs: b.duration_remaining_in_seconds,
+                total_vp,
+                icon_url: icon,
+            }
+        });
+
+    let (daily_remaining_secs, daily_offers) = match parsed.skins_panel_layout {
+        Some(panel) => {
+            let offers = panel
+                .single_item_store_offers
+                .into_iter()
+                .map(|o| {
+                    let (name, tier_name, rgb, icon) = resolve_skin(&o.offer_id);
+                    let cost_vp = *o.cost.get(VP_CURRENCY_ID).unwrap_or(&0);
+                    ShopOfferItem {
+                        offer_id: o.offer_id,
+                        display_name: name,
+                        tier_name,
+                        tier_color_rgb: rgb,
+                        cost_vp,
+                        icon_url: icon,
+                    }
+                })
+                .collect();
+            (panel.single_item_offers_remaining_duration_in_seconds, offers)
+        }
+        None => (0, Vec::new()),
+    };
+
+    let (night_market_remaining_secs, night_market) = match parsed.bonus_store {
+        Some(bonus) if !bonus.bonus_store_offers.is_empty() => {
+            let offers = bonus
+                .bonus_store_offers
+                .into_iter()
+                .map(|b| {
+                    let (name, tier_name, rgb, icon) = resolve_skin(&b.offer.offer_id);
+                    let base_vp = *b.offer.cost.get(VP_CURRENCY_ID).unwrap_or(&0);
+                    let discount_vp = *b.discount_costs.get(VP_CURRENCY_ID).unwrap_or(&base_vp);
+                    NightMarketOffer {
+                        offer_id: b.offer.offer_id,
+                        display_name: name,
+                        tier_name,
+                        tier_color_rgb: rgb,
+                        base_vp,
+                        discount_vp,
+                        discount_percent: b.discount_percent,
+                        icon_url: icon,
+                    }
+                })
+                .collect();
+            (Some(bonus.bonus_store_remaining_duration_in_seconds), offers)
+        }
+        _ => (None, Vec::new()),
+    };
+
+    ShopSnapshot {
+        wallet,
+        daily_remaining_secs,
+        daily_offers,
+        featured_bundle,
+        night_market_remaining_secs,
+        night_market,
+    }
 }
 
 /// Extract current competitive rank and normalized all-time peak rank from `/mmr/v1/players/{puuid}`.
@@ -515,124 +754,141 @@ pub fn extract_ranks_from_mmr(
     }
 }
 
-/// Extract a player's per-match summary from a raw `/match-details/v1/matches/{matchID}` JSON payload.
+/// Zero-copy typed parser for `/match-details/v1/matches/{matchID}` (avoids allocating a
+/// `serde_json::Value` DOM over 150 KiB – 1.5 MiB payloads).
 pub fn parse_match_summary(raw_json: &[u8], target_puuid: &str) -> Option<MatchSummary> {
-    let v: serde_json::Value = serde_json::from_slice(raw_json).ok()?;
-    let match_info = v.get("matchInfo")?;
-    let match_id = match_info.get("matchId")?.as_str()?.to_string();
-    let map_id = match_info
-        .get("mapId")
-        .and_then(|x| x.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let queue_id = match_info
-        .get("queueID")
-        .and_then(|x| x.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let started_at = match_info
-        .get("gameStartMillis")
-        .and_then(|x| x.as_i64())
-        .unwrap_or(0)
-        / 1000;
-    let completion = match_info
-        .get("completionState")
-        .and_then(|x| x.as_str())
-        .unwrap_or_default();
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawMatch<'a> {
+        #[serde(borrow)]
+        match_info: RawMatchInfo<'a>,
+        #[serde(borrow, default)]
+        players: Vec<RawMatchPlayer<'a>>,
+        #[serde(borrow, default)]
+        teams: Option<Vec<RawMatchTeam<'a>>>,
+        #[serde(borrow, default)]
+        round_results: Option<Vec<RawRoundResult<'a>>>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawMatchInfo<'a> {
+        match_id: &'a str,
+        #[serde(default)]
+        map_id: &'a str,
+        #[serde(rename = "queueID", default)]
+        queue_id: &'a str,
+        #[serde(default)]
+        game_start_millis: i64,
+        #[serde(default)]
+        completion_state: &'a str,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawMatchPlayer<'a> {
+        subject: &'a str,
+        #[serde(default)]
+        team_id: &'a str,
+        #[serde(default)]
+        character_id: &'a str,
+        stats: Option<RawPlayerStats>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawPlayerStats {
+        #[serde(default)]
+        kills: u32,
+        #[serde(default)]
+        deaths: u32,
+        #[serde(default)]
+        assists: u32,
+        #[serde(default)]
+        score: u32,
+        #[serde(default)]
+        rounds_played: u32,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawMatchTeam<'a> {
+        team_id: &'a str,
+        #[serde(default)]
+        won: bool,
+        rounds_won: Option<u32>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawRoundResult<'a> {
+        #[serde(borrow, default)]
+        player_stats: Vec<RawRoundPlayerStats<'a>>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawRoundPlayerStats<'a> {
+        subject: &'a str,
+        #[serde(default)]
+        damage: Vec<RawDamageEntry>,
+    }
+    #[derive(Deserialize)]
+    struct RawDamageEntry {
+        #[serde(default)]
+        damage: u32,
+        #[serde(default)]
+        headshots: u32,
+        #[serde(default)]
+        bodyshots: u32,
+        #[serde(default)]
+        legshots: u32,
+    }
 
-    let player = v
-        .get("players")?
-        .as_array()?
+    let parsed: RawMatch<'_> = serde_json::from_slice(raw_json).ok()?;
+    let player = parsed
+        .players
         .iter()
-        .find(|p| {
-            p.get("subject")
-                .and_then(|s| s.as_str())
-                .is_some_and(|s| s.eq_ignore_ascii_case(target_puuid))
-        })?;
+        .find(|p| p.subject.eq_ignore_ascii_case(target_puuid))?;
+    let stats = player.stats.as_ref()?;
 
-    let team_id = player
-        .get("teamId")
-        .and_then(|x| x.as_str())
-        .unwrap_or_default();
-    let agent_id = player
-        .get("characterId")
-        .and_then(|x| x.as_str())
-        .unwrap_or_default()
-        .to_string();
-
-    let stats = player.get("stats")?;
-    let kills = stats.get("kills").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
-    let deaths = stats.get("deaths").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
-    let assists = stats.get("assists").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
-    let score = stats.get("score").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
-    let rounds_played = stats
-        .get("roundsPlayed")
-        .and_then(|x| x.as_u64())
-        .unwrap_or(0) as u32;
-
-    // Aggregate HS% and ADR from roundResults[].playerStats[].damage[].
     let mut total_dmg: u32 = 0;
     let mut hs: u32 = 0;
     let mut bs: u32 = 0;
     let mut ls: u32 = 0;
     let mut has_round_damage = false;
 
-    if let Some(rounds) = v.get("roundResults").and_then(|x| x.as_array()) {
+    if let Some(rounds) = &parsed.round_results {
         for round in rounds {
-            if let Some(pstats) = round.get("playerStats").and_then(|x| x.as_array()) {
-                for ps in pstats {
-                    let is_subject = ps
-                        .get("subject")
-                        .and_then(|s| s.as_str())
-                        .is_some_and(|s| s.eq_ignore_ascii_case(target_puuid));
-                    if !is_subject {
-                        continue;
-                    }
-                    if let Some(damages) = ps.get("damage").and_then(|x| x.as_array()) {
-                        has_round_damage = true;
-                        for d in damages {
-                            total_dmg = total_dmg.saturating_add(
-                                d.get("damage").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-                            );
-                            hs = hs.saturating_add(
-                                d.get("headshots").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-                            );
-                            bs = bs.saturating_add(
-                                d.get("bodyshots").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-                            );
-                            ls = ls.saturating_add(
-                                d.get("legshots").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-                            );
-                        }
+            for ps in &round.player_stats {
+                if !ps.subject.eq_ignore_ascii_case(target_puuid) {
+                    continue;
+                }
+                if !ps.damage.is_empty() {
+                    has_round_damage = true;
+                    for d in &ps.damage {
+                        total_dmg = total_dmg.saturating_add(d.damage);
+                        hs = hs.saturating_add(d.headshots);
+                        bs = bs.saturating_add(d.bodyshots);
+                        ls = ls.saturating_add(d.legshots);
                     }
                 }
             }
         }
     }
 
-    // Outcome & score from teams[].
     let mut outcome = MatchOutcome::Unknown;
     let mut ally_rounds = None;
     let mut enemy_rounds = None;
-    if let Some(teams) = v.get("teams").and_then(|x| x.as_array()) {
+    if let Some(teams) = &parsed.teams {
         let mut ally_won = None;
         let mut enemy_won = None;
         for t in teams {
-            let tid = t.get("teamId").and_then(|x| x.as_str()).unwrap_or_default();
-            let won = t.get("won").and_then(|x| x.as_bool()).unwrap_or(false);
-            let rw = t
-                .get("roundsWon")
-                .and_then(|x| x.as_u64())
-                .map(|x| x as u32);
-            if tid == team_id {
-                ally_won = Some(won);
-                ally_rounds = rw;
+            if t.team_id == player.team_id {
+                ally_won = Some(t.won);
+                ally_rounds = t.rounds_won;
             } else {
-                enemy_won = Some(won);
-                enemy_rounds = rw;
+                enemy_won = Some(t.won);
+                enemy_rounds = t.rounds_won;
             }
         }
-        if completion == "VoteDraw" || (ally_won == Some(false) && enemy_won == Some(false)) {
+        if parsed.match_info.completion_state == "VoteDraw"
+            || (ally_won == Some(false) && enemy_won == Some(false))
+        {
             outcome = MatchOutcome::Draw;
         } else if ally_won == Some(true) {
             outcome = MatchOutcome::Win;
@@ -642,20 +898,20 @@ pub fn parse_match_summary(raw_json: &[u8], target_puuid: &str) -> Option<MatchS
     }
 
     Some(MatchSummary {
-        match_id,
-        map_id,
-        queue_id,
-        agent_id,
-        started_at,
+        match_id: parsed.match_info.match_id.to_string(),
+        map_id: parsed.match_info.map_id.to_string(),
+        queue_id: parsed.match_info.queue_id.to_string(),
+        agent_id: player.character_id.to_string(),
+        started_at: parsed.match_info.game_start_millis / 1000,
         outcome,
-        surrendered: completion == "Surrendered",
+        surrendered: parsed.match_info.completion_state == "Surrendered",
         ally_rounds,
         enemy_rounds,
-        kills,
-        deaths,
-        assists,
-        score,
-        rounds_played,
+        kills: stats.kills,
+        deaths: stats.deaths,
+        assists: stats.assists,
+        score: stats.score,
+        rounds_played: stats.rounds_played,
         damage: has_round_damage.then_some(total_dmg),
         headshots: has_round_damage.then_some(hs),
         bodyshots: has_round_damage.then_some(bs),

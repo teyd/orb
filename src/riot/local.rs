@@ -214,6 +214,24 @@ pub struct LocalAlias {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct FriendsResponse {
+    #[serde(default)]
+    pub friends: Vec<LocalFriend>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LocalFriend {
+    #[serde(default)]
+    pub puuid: String,
+    #[serde(default)]
+    pub game_name: String,
+    #[serde(default)]
+    pub game_tag: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct PresencesResponse {
     #[serde(default)]
     pub presences: Vec<LocalPresence>,
@@ -226,6 +244,8 @@ pub struct LocalPresence {
     #[serde(default)]
     pub product: String,
     #[serde(default)]
+    pub state: String,
+    #[serde(default)]
     pub private: Option<String>,
 }
 
@@ -234,6 +254,12 @@ pub struct ParsedPresence {
     pub session_loop_state: Option<String>,
     pub queue_id: Option<String>,
     pub party_id: Option<String>,
+    pub map_id: Option<String>,
+    pub ally_score: Option<u32>,
+    pub enemy_score: Option<u32>,
+    pub party_size: Option<u32>,
+    pub max_party_size: Option<u32>,
+    pub is_idle: bool,
 }
 
 /// Defensively parse Riot's Base64 `private` presence JSON (supports both flat and nested formats).
@@ -269,10 +295,44 @@ pub fn parse_valorant_private_presence(b64: &str) -> Option<ParsedPresence> {
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
+    let map_id = v
+        .pointer("/matchPresenceData/mapId")
+        .and_then(|x| x.as_str())
+        .or_else(|| v.get("partyOwnerMatchMap").and_then(|x| x.as_str()))
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let ally_score = v
+        .get("partyOwnerMatchScoreAllyTeam")
+        .and_then(|x| x.as_u64())
+        .map(|x| x as u32);
+    let enemy_score = v
+        .get("partyOwnerMatchScoreEnemyTeam")
+        .and_then(|x| x.as_u64())
+        .map(|x| x as u32);
+
+    let party_size = v
+        .pointer("/partyPresenceData/partySize")
+        .and_then(|x| x.as_u64())
+        .or_else(|| v.get("partySize").and_then(|x| x.as_u64()))
+        .map(|x| x as u32);
+    let max_party_size = v
+        .pointer("/partyPresenceData/maxPartySize")
+        .and_then(|x| x.as_u64())
+        .or_else(|| v.get("maxPartySize").and_then(|x| x.as_u64()))
+        .map(|x| x as u32);
+    let is_idle = v.get("isIdle").and_then(|x| x.as_bool()).unwrap_or(false);
+
     Some(ParsedPresence {
         session_loop_state,
         queue_id,
         party_id,
+        map_id,
+        ally_score,
+        enemy_score,
+        party_size,
+        max_party_size,
+        is_idle,
     })
 }
 
@@ -329,6 +389,20 @@ impl LocalRiotClient {
 
     pub async fn fetch_presences(&self) -> Result<PresencesResponse, LocalError> {
         let url = format!("{}/chat/v4/presences", self.lockfile.http_base_url());
+        let resp = self
+            .http
+            .get(url)
+            .header("Authorization", self.lockfile.basic_auth_header())
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(LocalError::Status(resp.status().as_u16()));
+        }
+        Ok(resp.json().await?)
+    }
+
+    pub async fn fetch_friends(&self) -> Result<FriendsResponse, LocalError> {
+        let url = format!("{}/chat/v4/friends", self.lockfile.http_base_url());
         let resp = self
             .http
             .get(url)

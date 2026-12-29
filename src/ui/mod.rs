@@ -1,7 +1,10 @@
+pub mod accounts;
 pub mod directories;
+pub mod friends;
 pub mod inspector;
 pub mod live_match;
 pub mod settings;
+pub mod shop;
 pub mod state;
 pub mod theme;
 
@@ -15,15 +18,18 @@ use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit};
 use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{GamePhase, WindowMaterial};
-use crate::riot::spawn_riot_service;
+use crate::riot::{RiotCommand, spawn_riot_service};
+use crate::ui::accounts::view_accounts;
 use crate::ui::directories::{view_dodge_list, view_players_history};
+use crate::ui::friends::view_friends;
 use crate::ui::inspector::view_inspector;
 use crate::ui::live_match::view_live_match;
 use crate::ui::settings::view_settings;
+use crate::ui::shop::view_shop;
 use crate::ui::state::{Route, SettingsCategory, SpotApp};
 use crate::ui::theme::{
-    DensityMetrics, ICON_FLAG, ICON_LIVE, ICON_USERS, selected_row_bg, spot_kit, ui_medium_style,
-    ui_style,
+    DensityMetrics, ICON_ACCOUNTS, ICON_FLAG, ICON_FRIENDS, ICON_LIVE, ICON_SHOP, ICON_USERS,
+    selected_row_bg, spot_kit, ui_medium_style, ui_style,
 };
 
 pub fn setup(s: &mut SpotApp, waker: Waker) {
@@ -84,6 +90,18 @@ pub fn on_key(s: &mut SpotApp, ev: &KeyEvent, _tx: &mut Tx) -> bool {
                 s.route = Route::PlayersHistory;
                 return true;
             }
+            "4" => {
+                navigate_to(s, Route::Shop);
+                return true;
+            }
+            "5" => {
+                navigate_to(s, Route::Friends);
+                return true;
+            }
+            "6" => {
+                navigate_to(s, Route::Accounts);
+                return true;
+            }
             "," => {
                 s.route = Route::Settings;
                 return true;
@@ -126,6 +144,9 @@ pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
         Route::DodgeList if s.settings.dodge_list_enabled => view_dodge_list(s, k, m),
         Route::DodgeList => view_live_match(s, k, m),
         Route::PlayersHistory => view_players_history(s, k, m),
+        Route::Shop => view_shop(s, k, m),
+        Route::Friends => view_friends(s, k, m),
+        Route::Accounts => view_accounts(s, k, m),
         Route::Settings => view_settings(s, k, m),
     };
 
@@ -214,6 +235,9 @@ fn view_panel_header(s: &SpotApp, k: &Kit) -> El {
         Route::LiveMatch => "Live Match",
         Route::DodgeList => "Dodge List",
         Route::PlayersHistory => "Players / History",
+        Route::Shop => "Shop",
+        Route::Friends => "Friends",
+        Route::Accounts => "Accounts",
         Route::Settings => "Settings",
     };
     let phase_label = build_phase_pill_text(s);
@@ -274,8 +298,11 @@ fn build_phase_pill_text(s: &SpotApp) -> String {
                 if let Some(map) = s.resolve_map_name(&lm.map_id) {
                     parts.push(map);
                 }
-                if !lm.queue_id.is_empty() {
-                    parts.push(lm.queue_id.clone());
+                let mode_label = s
+                    .catalog
+                    .queue_display_name(&lm.queue_id, &lm.mode_id, lm.is_custom);
+                if !mode_label.is_empty() {
+                    parts.push(mode_label);
                 }
                 if !lm.server_label.is_empty() {
                     parts.push(lm.server_label.clone());
@@ -314,14 +341,39 @@ fn view_sidebar(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
             m,
         ));
     }
-    top = top.child(nav_item(
-        "Players / History",
-        &ICON_USERS,
-        s.route == Route::PlayersHistory,
-        Route::PlayersHistory,
-        k,
-        m,
-    ));
+    top = top
+        .child(nav_item(
+            "Players / History",
+            &ICON_USERS,
+            s.route == Route::PlayersHistory,
+            Route::PlayersHistory,
+            k,
+            m,
+        ))
+        .child(nav_item(
+            "Shop",
+            &ICON_SHOP,
+            s.route == Route::Shop,
+            Route::Shop,
+            k,
+            m,
+        ))
+        .child(nav_item(
+            "Friends",
+            &ICON_FRIENDS,
+            s.route == Route::Friends,
+            Route::Friends,
+            k,
+            m,
+        ))
+        .child(nav_item(
+            "Accounts",
+            &ICON_ACCOUNTS,
+            s.route == Route::Accounts,
+            Route::Accounts,
+            k,
+            m,
+        ));
 
     col()
         .key("spot-sidebar")
@@ -337,6 +389,32 @@ fn view_sidebar(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
             k,
             m,
         ))
+}
+
+fn navigate_to(s: &mut SpotApp, target: Route) {
+    s.route = target;
+    if s.is_fixture_scene {
+        return;
+    }
+    match target {
+        Route::Shop => {
+            if s.shop.is_none()
+                && let Some(tx) = &s.cmd_tx
+            {
+                s.shop_loading = true;
+                let _ = tx.send(RiotCommand::LoadShop);
+            }
+        }
+        Route::Friends => {
+            if let Some(tx) = &s.cmd_tx {
+                let _ = tx.send(RiotCommand::LoadFriends);
+            }
+        }
+        Route::Accounts => {
+            s.valorant_running = crate::platform::is_valorant_running();
+        }
+        _ => {}
+    }
 }
 
 fn nav_item(
@@ -361,7 +439,7 @@ fn nav_item(
             Color::TRANSPARENT
         })
         .hover(k.c.hover)
-        .on_press(move |s: &mut SpotApp| s.route = target)
+        .on_press(move |s: &mut SpotApp| navigate_to(s, target))
         .child(icon(glyph, 15.0).color(fg))
         .child(
             text(label)

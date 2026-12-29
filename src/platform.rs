@@ -109,6 +109,246 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
     }
 }
 
+/// Encrypt bytes using Windows DPAPI (`CryptProtectData`) bound to the current Windows user.
+pub fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Cryptography::{
+            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
+        };
+
+        let in_blob = CRYPT_INTEGER_BLOB {
+            cbData: plain.len() as u32,
+            pbData: plain.as_ptr() as *mut u8,
+        };
+        let mut out_blob = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: std::ptr::null_mut(),
+        };
+        // SAFETY: Valid input slice; output buffer allocated by DPAPI is copied and freed with LocalFree.
+        let ok = unsafe {
+            CryptProtectData(
+                &in_blob,
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 || out_blob.pbData.is_null() {
+            return Err("DPAPI CryptProtectData failed".to_string());
+        }
+        let encrypted = unsafe {
+            let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
+            let vec = slice.to_vec();
+            LocalFree(out_blob.pbData as _);
+            vec
+        };
+        Ok(encrypted)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(plain.to_vec())
+    }
+}
+
+/// Decrypt bytes previously protected with `dpapi_protect`.
+pub fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Cryptography::{
+            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData,
+        };
+
+        let in_blob = CRYPT_INTEGER_BLOB {
+            cbData: cipher.len() as u32,
+            pbData: cipher.as_ptr() as *mut u8,
+        };
+        let mut out_blob = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: std::ptr::null_mut(),
+        };
+        // SAFETY: Valid input slice; output buffer allocated by DPAPI is copied and freed with LocalFree.
+        let ok = unsafe {
+            CryptUnprotectData(
+                &in_blob,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 || out_blob.pbData.is_null() {
+            return Err("DPAPI CryptUnprotectData failed".to_string());
+        }
+        let decrypted = unsafe {
+            let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
+            let vec = slice.to_vec();
+            LocalFree(out_blob.pbData as _);
+            vec
+        };
+        Ok(decrypted)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(cipher.to_vec())
+    }
+}
+
+/// Lightweight Win32 ToolHelp check for whether a process with the given `.exe` name is running.
+pub fn is_process_running(exe_name: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+
+        // SAFETY: Standard Win32 ToolHelp process enumeration; snapshot handle is always closed.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE {
+                return false;
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut found = false;
+            if Process32FirstW(snap, &mut entry) != 0 {
+                loop {
+                    let len = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                    if name.eq_ignore_ascii_case(exe_name) {
+                        found = true;
+                        break;
+                    }
+                    if Process32NextW(snap, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+            found
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe_name;
+        false
+    }
+}
+
+pub fn is_valorant_running() -> bool {
+    is_process_running("VALORANT-Win64-Shipping.exe") || is_process_running("VALORANT.exe")
+}
+
+pub fn riot_private_settings_path() -> std::path::PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    base.join("Riot Games")
+        .join("Riot Client")
+        .join("Data")
+        .join("RiotGamesPrivateSettings.yaml")
+}
+
+/// Read Riot Client's `RiotGamesPrivateSettings.yaml` and verify it contains a persisted session.
+pub fn snapshot_riot_private_settings() -> Result<Vec<u8>, String> {
+    let path = riot_private_settings_path();
+    let bytes = std::fs::read(&path)
+        .map_err(|e| format!("Failed to read RiotGamesPrivateSettings.yaml: {e}"))?;
+    let text = String::from_utf8_lossy(&bytes);
+    if !text.contains("ssid") {
+        return Err(
+            "No persisted session found. Sign in to Riot Client with \"Stay signed in\" checked first."
+                .to_string(),
+        );
+    }
+    Ok(bytes)
+}
+
+/// Resolve `RiotClientServices.exe` from `%PROGRAMDATA%\Riot Games\RiotClientInstalls.json`.
+pub fn resolve_riot_client_exe() -> std::path::PathBuf {
+    let prog_data = std::env::var_os("PROGRAMDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
+    let installs_path = prog_data
+        .join("Riot Games")
+        .join("RiotClientInstalls.json");
+    if let Ok(raw) = std::fs::read_to_string(&installs_path)
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+    {
+        for key in ["rc_live", "rc_default"] {
+            if let Some(p) = val.get(key).and_then(|v| v.as_str()) {
+                let pb = std::path::PathBuf::from(p);
+                if pb.exists() {
+                    return pb;
+                }
+            }
+        }
+    }
+    std::path::PathBuf::from(r"C:\Riot Games\Riot Client\RiotClientServices.exe")
+}
+
+/// Safely swap `RiotGamesPrivateSettings.yaml` and launch VALORANT via Riot Client.
+/// Refuses to run if VALORANT is currently active.
+pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8]) -> Result<(), String> {
+    if is_valorant_running() {
+        return Err("Close VALORANT before switching accounts.".to_string());
+    }
+
+    // Close Riot Client processes cleanly before swapping session YAML.
+    for proc_name in [
+        "RiotClientServices.exe",
+        "RiotClientUx.exe",
+        "RiotClientUxRender.exe",
+        "RiotClientCrashHandler.exe",
+    ] {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", proc_name])
+            .output();
+    }
+
+    // Wait up to 4s for RiotClientServices.exe to exit so it doesn't overwrite our YAML.
+    for _ in 0..20 {
+        if !is_process_running("RiotClientServices.exe") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+
+    let target = riot_private_settings_path();
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to prepare Riot Client Data directory: {e}"))?;
+    }
+    let tmp = target.with_extension("yaml.spot.tmp");
+    std::fs::write(&tmp, decrypted_yaml)
+        .map_err(|e| format!("Failed to write temporary session file: {e}"))?;
+    if std::fs::rename(&tmp, &target).is_err() {
+        std::fs::copy(&tmp, &target)
+            .map_err(|e| format!("Failed to swap RiotGamesPrivateSettings.yaml: {e}"))?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    let exe = resolve_riot_client_exe();
+    Command::new(&exe)
+        .args(["--launch-product=valorant", "--launch-patchline=live"])
+        .spawn()
+        .map_err(|e| format!("Failed to launch Riot Client ({}): {e}", exe.display()))?;
+    Ok(())
+}
+
 /// Acquire a Windows single-instance named mutex. Returns `false` if another instance is active.
 pub fn acquire_single_instance_guard() -> bool {
     #[cfg(windows)]

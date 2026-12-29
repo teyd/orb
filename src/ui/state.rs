@@ -7,8 +7,10 @@ use tokio::sync::mpsc;
 
 use crate::config::ConfigFile;
 use crate::models::{
-    AliasObservation, AppSettings, DodgeEntry, ExternalTool, GamePhase, MatchOutcome,
-    MatchSummary, PlayerRecord, RankInfo, SelectionState, TeamSide, WindowMaterial,
+    AliasObservation, AppSettings, DodgeEntry, ExternalTool, FriendEntry, FriendStatus, GamePhase,
+    MatchOutcome, MatchSummary, NightMarketOffer, ParticipantRole, PlayerRecord, RankInfo,
+    SavedAccount, SelectionState, ShopBundle, ShopOfferItem, ShopSnapshot, TeamSide,
+    WalletBalances, WindowMaterial,
 };
 use crate::platform;
 use crate::riot::static_data::StaticCatalog;
@@ -21,6 +23,9 @@ pub enum Route {
     LiveMatch,
     DodgeList,
     PlayersHistory,
+    Shop,
+    Friends,
+    Accounts,
     Settings,
 }
 
@@ -103,6 +108,15 @@ pub struct SpotApp {
     pub image_cache: Option<ImageCache>,
     pub agent_images: HashMap<String, Image>,
     pub tier_images: HashMap<u32, Image>,
+    pub shop_images: HashMap<String, Image>,
+
+    pub shop: Option<ShopSnapshot>,
+    pub shop_loading: bool,
+    pub friends: Vec<FriendEntry>,
+    pub friends_search_edit: TextEdit,
+    pub friends_offline_open: bool,
+    pub saved_accounts: Vec<SavedAccount>,
+    pub valorant_running: bool,
 
     pub settings: AppSettings,
     pub applied_backdrop: Option<WindowMaterial>,
@@ -143,12 +157,13 @@ impl Default for SpotApp {
         let cfg_file = ConfigFile::default_file();
         let config_path_display = cfg_file.path().display().to_string();
         let storage = Storage::open_default().ok().map(|s| Arc::new(Mutex::new(s)));
-        let (dodged_players, all_players, catalog, db_path_display) =
+        let (dodged_players, all_players, saved_accounts, catalog, db_path_display) =
             if let Some(st) = &storage {
                 if let Ok(db) = st.lock() {
                     (
                         db.list_dodged_players().unwrap_or_default(),
                         db.list_all_players(500).unwrap_or_default(),
+                        db.list_saved_accounts().unwrap_or_default(),
                         StaticCatalog::load_from_storage(&db).unwrap_or_default(),
                         db.db_path()
                             .map(|p| p.display().to_string())
@@ -158,12 +173,14 @@ impl Default for SpotApp {
                     (
                         Vec::new(),
                         Vec::new(),
+                        Vec::new(),
                         StaticCatalog::default(),
                         Storage::default_db_path().display().to_string(),
                     )
                 }
             } else {
                 (
+                    Vec::new(),
                     Vec::new(),
                     Vec::new(),
                     StaticCatalog::default(),
@@ -179,6 +196,14 @@ impl Default for SpotApp {
             image_cache: None,
             agent_images: HashMap::new(),
             tier_images: HashMap::new(),
+            shop_images: HashMap::new(),
+            shop: None,
+            shop_loading: false,
+            friends: Vec::new(),
+            friends_search_edit: TextEdit::default(),
+            friends_offline_open: false,
+            saved_accounts,
+            valorant_running: platform::is_valorant_running(),
             settings,
             applied_backdrop: None,
             route: Route::LiveMatch,
@@ -266,6 +291,32 @@ impl SpotApp {
                 }
             }
         }
+
+        // Load cached shop skin/bundle PNGs if present.
+        let shop_dir = root.join("shop");
+        if let Ok(entries) = std::fs::read_dir(&shop_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) == Some("png")
+                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                {
+                    let key = stem.to_ascii_lowercase();
+                    if let std::collections::hash_map::Entry::Vacant(e) =
+                        self.shop_images.entry(key)
+                    {
+                        let img = cache.file_scaled(&path, 220.0, 2.0);
+                        if wait_sync {
+                            let _ = img.wait();
+                        }
+                        e.insert(img);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn shop_image(&self, id: &str) -> Option<&Image> {
+        self.shop_images.get(&id.to_ascii_lowercase())
     }
 
     pub fn agent_image(&self, character_id: &str) -> Option<&Image> {
@@ -582,6 +633,17 @@ impl SpotApp {
                         ins.loading = loaded < total && rate_limited_secs.is_none();
                     }
                 }
+                RiotEvent::ShopLoaded(shop) => {
+                    self.shop = Some(shop);
+                    self.shop_loading = false;
+                    self.hydrate_icon_images(false);
+                }
+                RiotEvent::FriendsLoaded(friends) => {
+                    self.friends = friends;
+                }
+                RiotEvent::AccountsUpdated(accts) => {
+                    self.saved_accounts = accts;
+                }
                 RiotEvent::StaticCatalogUpdated { catalog, refreshed } => {
                     self.catalog = catalog;
                     self.hydrate_icon_images(false);
@@ -619,6 +681,11 @@ pub static SCENES: &[(&str, fn(&mut SpotApp))] = &[
     ("menu", scene_menu),
     ("pregame", scene_pregame),
     ("ingame", scene_ingame),
+    ("custom_2v2", scene_custom_2v2),
+    ("deathmatch", scene_deathmatch),
+    ("shop", scene_shop),
+    ("friends", scene_friends),
+    ("accounts", scene_accounts),
     ("dodge_list", scene_dodge_list),
     ("settings", scene_settings_links),
     ("settings_about", scene_settings_about),
@@ -771,6 +838,7 @@ fn make_fixture_player(
     RosterPlayer {
         puuid: puuid.into(),
         team,
+        role: ParticipantRole::Player,
         is_self,
         character_id: agent.into(),
         selection_state: sel,
@@ -850,6 +918,9 @@ fn scene_pregame(s: &mut SpotApp) {
         match_id: "pg-1".into(),
         map_id: "Ascent".into(),
         queue_id: "Competitive".into(),
+        mode_id: String::new(),
+        is_custom: false,
+        is_ffa: false,
         server_label: "Frankfurt".into(),
         self_team: TeamSide::Blue,
         enemy_lock_count: Some((3, 5)),
@@ -882,6 +953,9 @@ fn scene_ingame(s: &mut SpotApp) {
         match_id: "cg-1".into(),
         map_id: "Ascent".into(),
         queue_id: "Competitive".into(),
+        mode_id: String::new(),
+        is_custom: false,
+        is_ffa: false,
         server_label: "Frankfurt".into(),
         self_team: TeamSide::Red,
         enemy_lock_count: None,
@@ -927,4 +1001,235 @@ fn scene_settings_about(s: &mut SpotApp) {
     scene_menu(s);
     s.route = Route::Settings;
     s.settings_category = SettingsCategory::AboutUpdates;
+}
+
+fn scene_custom_2v2(s: &mut SpotApp) {
+    scene_menu(s);
+    s.phase = GamePhase::InGame;
+    let mut coach = make_fixture_player("c-1", "Tactician", "COACH", TeamSide::Red, false, "", SelectionState::Locked, 24, Some(120), 26, 210, false, false, None, None);
+    coach.role = ParticipantRole::Coach;
+    let mut obs = make_fixture_player("o-1", "Caster", "OBS", TeamSide::Unknown, false, "", SelectionState::Locked, 0, None, 0, 55, false, false, None, None);
+    obs.role = ParticipantRole::Observer;
+
+    s.live_match = Some(LiveMatchSnapshot {
+        match_id: "cg-2v2".into(),
+        map_id: "Ascent".into(),
+        queue_id: String::new(),
+        mode_id: "Skirmish".into(),
+        is_custom: true,
+        is_ffa: false,
+        server_label: "Frankfurt".into(),
+        self_team: TeamSide::Red,
+        enemy_lock_count: None,
+        players: vec![
+            make_fixture_player("self-1", "Nova", "EUW", TeamSide::Red, true, "sova", SelectionState::Locked, 19, Some(54), 21, 173, false, false, None, None),
+            make_fixture_player("p-2", "Finn", "ONE", TeamSide::Red, false, "sage", SelectionState::Locked, 18, Some(29), 20, 102, false, false, None, Some("Left early")),
+            make_fixture_player("e-1", "Ash", "AIR", TeamSide::Blue, false, "jett", SelectionState::Locked, 19, Some(62), 20, 94, false, false, None, None),
+            make_fixture_player("e-2", "Sky", "RUN", TeamSide::Blue, false, "neon", SelectionState::Locked, 20, Some(32), 21, 211, false, false, None, None),
+            coach,
+            obs,
+        ],
+    });
+}
+
+fn scene_deathmatch(s: &mut SpotApp) {
+    scene_menu(s);
+    s.phase = GamePhase::InGame;
+    s.live_match = Some(LiveMatchSnapshot {
+        match_id: "cg-dm".into(),
+        map_id: "Haven".into(),
+        queue_id: "Deathmatch".into(),
+        mode_id: "Deathmatch".into(),
+        is_custom: false,
+        is_ffa: true,
+        server_label: "Frankfurt".into(),
+        self_team: TeamSide::Unknown,
+        enemy_lock_count: None,
+        players: vec![
+            make_fixture_player("self-1", "Nova", "EUW", TeamSide::Unknown, true, "jett", SelectionState::Locked, 19, Some(54), 21, 173, false, false, None, None),
+            make_fixture_player("d-2", "Ash", "AIR", TeamSide::Unknown, false, "raze", SelectionState::Locked, 21, Some(18), 22, 144, false, false, None, None),
+            make_fixture_player("d-3", "Mint", "EU", TeamSide::Unknown, false, "neon", SelectionState::Locked, 17, Some(65), 19, 88, false, false, None, None),
+            make_fixture_player("d-4", "HiddenPro", "EUW", TeamSide::Unknown, false, "omen", SelectionState::Locked, 20, Some(40), 21, 120, true, true, None, None),
+            make_fixture_player("d-5", "Cove", "EU", TeamSide::Unknown, false, "cypher", SelectionState::Locked, 16, Some(12), 18, 95, false, false, None, Some("Throws spike")),
+            make_fixture_player("d-6", "Byte", "BOT", TeamSide::Unknown, false, "kayo", SelectionState::Locked, 18, Some(77), 19, 130, false, false, None, None),
+        ],
+    });
+}
+
+fn scene_shop(s: &mut SpotApp) {
+    scene_menu(s);
+    s.route = Route::Shop;
+    s.shop = Some(ShopSnapshot {
+        wallet: WalletBalances {
+            vp: 2_450,
+            radianite: 65,
+            kingdom_credits: 8_200,
+        },
+        daily_remaining_secs: 14 * 3600 + 22 * 60,
+        daily_offers: vec![
+            ShopOfferItem {
+                offer_id: "reaver_vandal".into(),
+                display_name: "Reaver Vandal".into(),
+                tier_name: "Premium".into(),
+                tier_color_rgb: 0xD1548D,
+                cost_vp: 1_775,
+                icon_url: None,
+            },
+            ShopOfferItem {
+                offer_id: "kuronami_vandal".into(),
+                display_name: "Kuronami Vandal".into(),
+                tier_name: "Exclusive".into(),
+                tier_color_rgb: 0xF5955B,
+                cost_vp: 2_375,
+                icon_url: None,
+            },
+            ShopOfferItem {
+                offer_id: "recon_phantom".into(),
+                display_name: "Recon Phantom".into(),
+                tier_name: "Premium".into(),
+                tier_color_rgb: 0xD1548D,
+                cost_vp: 1_775,
+                icon_url: None,
+            },
+            ShopOfferItem {
+                offer_id: "protocol_sheriff".into(),
+                display_name: "Protocol 781-A Sheriff".into(),
+                tier_name: "Ultra".into(),
+                tier_color_rgb: 0xFAD663,
+                cost_vp: 2_475,
+                icon_url: None,
+            },
+        ],
+        featured_bundle: Some(ShopBundle {
+            bundle_uuid: "featured_bundle".into(),
+            display_name: "Kuronami Collection".into(),
+            remaining_secs: 6 * 86400 + 4 * 3600,
+            total_vp: Some(9_500),
+            icon_url: None,
+        }),
+        night_market_remaining_secs: Some(5 * 86400 + 11 * 3600),
+        night_market: vec![
+            NightMarketOffer {
+                offer_id: "prime_vandal".into(),
+                display_name: "Prime Vandal".into(),
+                tier_name: "Premium".into(),
+                tier_color_rgb: 0xD1548D,
+                base_vp: 1_775,
+                discount_vp: 1_154,
+                discount_percent: 35,
+                icon_url: None,
+            },
+            NightMarketOffer {
+                offer_id: "oni_phantom".into(),
+                display_name: "Oni Phantom".into(),
+                tier_name: "Premium".into(),
+                tier_color_rgb: 0xD1548D,
+                base_vp: 1_775,
+                discount_vp: 1_029,
+                discount_percent: 42,
+                icon_url: None,
+            },
+        ],
+    });
+}
+
+fn scene_friends(s: &mut SpotApp) {
+    scene_menu(s);
+    s.route = Route::Friends;
+    s.friends = vec![
+        FriendEntry {
+            puuid: "f-1".into(),
+            game_name: "Ash".into(),
+            tag_line: "AIR".into(),
+            status: FriendStatus::InGame,
+            activity_detail: "In-Game · Ascent · 8–6".into(),
+            party_info: Some((2, 5)),
+        },
+        FriendEntry {
+            puuid: "f-2".into(),
+            game_name: "Sky".into(),
+            tag_line: "RUN".into(),
+            status: FriendStatus::AgentSelect,
+            activity_detail: "Agent Select".into(),
+            party_info: None,
+        },
+        FriendEntry {
+            puuid: "f-3".into(),
+            game_name: "Mint".into(),
+            tag_line: "EU".into(),
+            status: FriendStatus::InMenus,
+            activity_detail: "Competitive · Party 2/5".into(),
+            party_info: Some((2, 5)),
+        },
+        FriendEntry {
+            puuid: "f-4".into(),
+            game_name: "Moss".into(),
+            tag_line: "FOX".into(),
+            status: FriendStatus::Away,
+            activity_detail: "Away".into(),
+            party_info: None,
+        },
+        FriendEntry {
+            puuid: "f-5".into(),
+            game_name: "Byte".into(),
+            tag_line: "BOT".into(),
+            status: FriendStatus::Offline,
+            activity_detail: "Offline".into(),
+            party_info: None,
+        },
+    ];
+}
+
+fn scene_accounts(s: &mut SpotApp) {
+    init_fixture_base(s);
+    s.phase = GamePhase::WaitingForRiot;
+    s.route = Route::Accounts;
+    s.valorant_running = false;
+    s.saved_accounts = vec![
+        SavedAccount {
+            puuid: "acc-1".into(),
+            game_name: "Nova".into(),
+            tag_line: "EUW".into(),
+            region: "eu".into(),
+            shard: "eu".into(),
+            account_level: Some(173),
+            current_tier: Some(19),
+            current_rr: Some(54),
+            peak_tier: Some(21),
+            has_session: true,
+            session_saved_at: Some(1_766_900_000),
+            rank_updated_at: Some(1_766_900_000),
+            last_used_at: 1_766_950_000,
+        },
+        SavedAccount {
+            puuid: "acc-2".into(),
+            game_name: "AltNova".into(),
+            tag_line: "EU".into(),
+            region: "eu".into(),
+            shard: "eu".into(),
+            account_level: Some(64),
+            current_tier: Some(17),
+            current_rr: Some(81),
+            peak_tier: Some(19),
+            has_session: true,
+            session_saved_at: Some(1_766_800_000),
+            rank_updated_at: Some(1_766_800_000),
+            last_used_at: 1_766_850_000,
+        },
+        SavedAccount {
+            puuid: "acc-3".into(),
+            game_name: "SmurfOld".into(),
+            tag_line: "DE".into(),
+            region: "eu".into(),
+            shard: "eu".into(),
+            account_level: Some(31),
+            current_tier: Some(14),
+            current_rr: Some(12),
+            peak_tier: Some(15),
+            has_session: false,
+            session_saved_at: None,
+            rank_updated_at: Some(1_766_500_000),
+            last_used_at: 1_766_500_000,
+        },
+    ];
 }

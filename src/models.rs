@@ -692,6 +692,131 @@ impl ProjectedIdentity {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ParticipantRole {
+    #[default]
+    Player,
+    Coach,
+    Observer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedAccount {
+    pub puuid: String,
+    pub game_name: String,
+    pub tag_line: String,
+    pub region: String,
+    pub shard: String,
+    pub account_level: Option<u32>,
+    pub current_tier: Option<u32>,
+    pub current_rr: Option<i32>,
+    pub peak_tier: Option<u32>,
+    pub has_session: bool,
+    pub session_saved_at: Option<i64>,
+    pub rank_updated_at: Option<i64>,
+    pub last_used_at: i64,
+}
+
+impl SavedAccount {
+    pub fn riot_id(&self) -> String {
+        if self.tag_line.is_empty() {
+            self.game_name.clone()
+        } else {
+            format!("{}#{}", self.game_name, self.tag_line)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WalletBalances {
+    pub vp: i64,
+    pub radianite: i64,
+    pub kingdom_credits: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShopOfferItem {
+    pub offer_id: String,
+    pub display_name: String,
+    pub tier_name: String,
+    /// Hex RGB (e.g., 0xF5955B) from `valorant-api.com/v1/contenttiers`.
+    pub tier_color_rgb: u32,
+    pub cost_vp: i64,
+    pub icon_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NightMarketOffer {
+    pub offer_id: String,
+    pub display_name: String,
+    pub tier_name: String,
+    pub tier_color_rgb: u32,
+    pub base_vp: i64,
+    pub discount_vp: i64,
+    pub discount_percent: i64,
+    pub icon_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShopBundle {
+    pub bundle_uuid: String,
+    pub display_name: String,
+    pub remaining_secs: i64,
+    pub total_vp: Option<i64>,
+    pub icon_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShopSnapshot {
+    pub wallet: WalletBalances,
+    pub daily_remaining_secs: i64,
+    pub daily_offers: Vec<ShopOfferItem>,
+    pub featured_bundle: Option<ShopBundle>,
+    pub night_market_remaining_secs: Option<i64>,
+    pub night_market: Vec<NightMarketOffer>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FriendStatus {
+    InGame,
+    AgentSelect,
+    InMenus,
+    Away,
+    OtherGame,
+    Offline,
+}
+
+impl FriendStatus {
+    pub fn group_label(self) -> &'static str {
+        match self {
+            Self::InGame | Self::AgentSelect => "In-Game",
+            Self::InMenus | Self::OtherGame => "Online",
+            Self::Away => "Away",
+            Self::Offline => "Offline",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FriendEntry {
+    pub puuid: String,
+    pub game_name: String,
+    pub tag_line: String,
+    pub status: FriendStatus,
+    pub activity_detail: String,
+    pub party_info: Option<(u32, u32)>,
+}
+
+impl FriendEntry {
+    pub fn riot_id(&self) -> String {
+        if self.tag_line.is_empty() {
+            self.game_name.clone()
+        } else {
+            format!("{}#{}", self.game_name, self.tag_line)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

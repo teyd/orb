@@ -2,12 +2,13 @@ use rune::{Color, El, ScrollSpec, col, el, icon, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit};
 use rune_theme_opencode::icons as oc_icons;
 
-use crate::models::{GamePhase, MatchOutcome, ProjectedIdentity, SelectionState, TeamSide};
+use crate::models::{GamePhase, MatchOutcome, ParticipantRole, ProjectedIdentity, TeamSide};
 use crate::riot::RosterPlayer;
+use crate::ui::accounts::view_accounts_section;
 use crate::ui::state::{Route, SpotApp};
 use crate::ui::theme::{
-    DensityMetrics, ICON_FLAG, agent_portrait, blue_team, lock_glyph, rank_icon, red_team,
-    selected_row_bg, tabular_style, ui_medium_style, ui_style,
+    DensityMetrics, ICON_FLAG, agent_portrait, agent_portrait_pregame, blue_team, rank_icon,
+    red_team, selected_row_bg, tabular_style, ui_medium_style, ui_style,
 };
 
 pub fn view_live_match(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
@@ -59,7 +60,7 @@ fn view_waiting(s: &SpotApp, k: &Kit, m: DensityMetrics, local_alias: Option<&st
         );
     }
 
-    col()
+    let waiting_card = col()
         .key("waiting-card")
         .fill(k.c.layer_01)
         .border(0.5, k.c.border_muted)
@@ -68,7 +69,16 @@ fn view_waiting(s: &SpotApp, k: &Kit, m: DensityMetrics, local_alias: Option<&st
         .gap(10.0)
         .child(text(title).font(ui_medium_style(k, 15.0)).color(k.c.text_base))
         .child(text(subtitle).font(ui_style(k, 13.0)).color(k.c.text_muted))
-        .child(actions)
+        .child(actions);
+
+    if !s.saved_accounts.is_empty() {
+        col()
+            .gap(16.0)
+            .child(waiting_card)
+            .child(view_accounts_section(s, k, m))
+    } else {
+        waiting_card
+    }
 }
 
 fn view_menu(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
@@ -251,7 +261,7 @@ fn view_pregame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         if idx > 0 {
             table = table.child(row_divider(k, m.cell_inset));
         }
-        table = table.child(roster_player_row(s, player, k, m));
+        table = table.child(roster_player_row(s, player, true, k, m));
     }
 
     col()
@@ -260,7 +270,11 @@ fn view_pregame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
             row()
                 .justify_between()
                 .center_y()
-                .child(text("Allies").font(ui_medium_style(k, 14.0)).color(k.c.text_base))
+                .child(
+                    text(format!("Allies ({})", lm.players.len()))
+                        .font(ui_medium_style(k, 14.0))
+                        .color(k.c.text_base),
+                )
                 .child(
                     Badge::new(enemy_pill)
                         .variant(BadgeVariant::Subtle)
@@ -280,15 +294,16 @@ fn view_ingame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         return view_menu(s, k, m);
     };
 
-    let ally_side = lm.self_team;
-    let enemy_side = match ally_side {
-        TeamSide::Blue => TeamSide::Red,
-        TeamSide::Red => TeamSide::Blue,
-        TeamSide::Unknown => TeamSide::Unknown,
-    };
-
-    let allies: Vec<&RosterPlayer> = lm.players.iter().filter(|p| p.team == ally_side).collect();
-    let enemies: Vec<&RosterPlayer> = lm.players.iter().filter(|p| p.team != ally_side).collect();
+    let active_players: Vec<&RosterPlayer> = lm
+        .players
+        .iter()
+        .filter(|p| p.role == ParticipantRole::Player)
+        .collect();
+    let coaches_and_obs: Vec<&RosterPlayer> = lm
+        .players
+        .iter()
+        .filter(|p| p.role != ParticipantRole::Player)
+        .collect();
 
     let mut container = col()
         .fill(k.c.layer_01)
@@ -296,41 +311,163 @@ fn view_ingame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         .radius(k.radius.lg)
         .clip_soft(0.0);
 
-    container = container
-        .child(team_section_header("Allies", ally_side, k, m))
-        .child(roster_header_row(k, m));
-    for (idx, p) in allies.iter().enumerate() {
-        if idx > 0 {
-            container = container.child(row_divider(k, m.cell_inset));
+    if lm.is_ffa {
+        // FFA Deathmatch: unified Players (N) list with no Blue/Red split.
+        container = container
+            .child(plain_section_header(
+                &format!("Players ({})", active_players.len()),
+                k,
+                m,
+            ))
+            .child(roster_header_row(k, m));
+        for (idx, p) in active_players.iter().enumerate() {
+            if idx > 0 {
+                container = container.child(row_divider(k, m.cell_inset));
+            }
+            container = container.child(roster_player_row(s, p, false, k, m));
         }
-        container = container.child(roster_player_row(s, p, k, m));
+    } else {
+        let ally_side = lm.self_team;
+        let (first_label, first_side, second_label, second_side, first_list, second_list) =
+            if ally_side != TeamSide::Unknown {
+                let enemy_side = match ally_side {
+                    TeamSide::Blue => TeamSide::Red,
+                    TeamSide::Red => TeamSide::Blue,
+                    TeamSide::Unknown => TeamSide::Unknown,
+                };
+                let allies: Vec<&RosterPlayer> = active_players
+                    .iter()
+                    .copied()
+                    .filter(|p| p.team == ally_side)
+                    .collect();
+                let enemies: Vec<&RosterPlayer> = active_players
+                    .iter()
+                    .copied()
+                    .filter(|p| p.team != ally_side)
+                    .collect();
+                (
+                    format!("Allies · {} ({})", ally_side.label(), allies.len()),
+                    ally_side,
+                    format!("Enemies · {} ({})", enemy_side.label(), enemies.len()),
+                    enemy_side,
+                    allies,
+                    enemies,
+                )
+            } else {
+                let red: Vec<&RosterPlayer> = active_players
+                    .iter()
+                    .copied()
+                    .filter(|p| p.team == TeamSide::Red)
+                    .collect();
+                let blue: Vec<&RosterPlayer> = active_players
+                    .iter()
+                    .copied()
+                    .filter(|p| p.team != TeamSide::Red)
+                    .collect();
+                (
+                    format!("Red ({})", red.len()),
+                    TeamSide::Red,
+                    format!("Blue ({})", blue.len()),
+                    TeamSide::Blue,
+                    red,
+                    blue,
+                )
+            };
+
+        container = container
+            .child(team_section_header(&first_label, first_side, k, m))
+            .child(roster_header_row(k, m));
+        for (idx, p) in first_list.iter().enumerate() {
+            if idx > 0 {
+                container = container.child(row_divider(k, m.cell_inset));
+            }
+            container = container.child(roster_player_row(s, p, false, k, m));
+        }
+
+        if !second_list.is_empty() {
+            container = container
+                .child(row_divider(k, 0.0))
+                .child(team_section_header(&second_label, second_side, k, m))
+                .child(roster_header_row(k, m));
+            for (idx, p) in second_list.iter().enumerate() {
+                if idx > 0 {
+                    container = container.child(row_divider(k, m.cell_inset));
+                }
+                container = container.child(roster_player_row(s, p, false, k, m));
+            }
+        }
     }
 
-    container = container
-        .child(row_divider(k, 0.0))
-        .child(team_section_header("Enemies", enemy_side, k, m))
-        .child(roster_header_row(k, m));
-    for (idx, p) in enemies.iter().enumerate() {
-        if idx > 0 {
-            container = container.child(row_divider(k, m.cell_inset));
+    // Optional Coaches & Observers section for Custom Games.
+    if !coaches_and_obs.is_empty() {
+        container = container.child(row_divider(k, 0.0)).child(plain_section_header(
+            &format!("Coaches & Observers ({})", coaches_and_obs.len()),
+            k,
+            m,
+        ));
+        for (idx, p) in coaches_and_obs.iter().enumerate() {
+            if idx > 0 {
+                container = container.child(row_divider(k, m.cell_inset));
+            }
+            container = container.child(coach_observer_row(s, p, k, m));
         }
-        container = container.child(roster_player_row(s, p, k, m));
     }
 
     col().gap(m.group_gap).child(container)
+}
+
+fn plain_section_header(title: &str, k: &Kit, m: DensityMetrics) -> El {
+    row()
+        .h(28.0)
+        .px(m.cell_inset)
+        .center_y()
+        .fill(k.c.layer_02)
+        .child(text(title).font(ui_medium_style(k, 12.0)).color(k.c.text_muted))
+}
+
+fn coach_observer_row(s: &SpotApp, p: &RosterPlayer, k: &Kit, m: DensityMetrics) -> El {
+    let riot_id = p.record.as_ref().map(|r| r.riot_id());
+    let proj = ProjectedIdentity::project(
+        riot_id.as_deref(),
+        None,
+        p.incognito,
+        p.account_level,
+        p.hide_account_level,
+        s.settings.streamer_mode,
+    );
+    let role_str = match p.role {
+        ParticipantRole::Coach => format!("Coach · {}", p.team.label()),
+        ParticipantRole::Observer => "Observer".to_string(),
+        ParticipantRole::Player => "Player".to_string(),
+    };
+    let puuid = p.puuid.clone();
+    row()
+        .key(format!("staff-{}", p.puuid))
+        .min_h(m.dir_row_h)
+        .px(m.cell_inset)
+        .py(5.0)
+        .justify_between()
+        .center_y()
+        .hover(k.c.hover)
+        .on_press(move |s: &mut SpotApp| s.open_inspector(puuid.clone()))
+        .child(
+            text(&proj.display_name)
+                .font(ui_style(k, 13.0))
+                .color(k.c.text_muted),
+        )
+        .child(Badge::new(role_str).variant(BadgeVariant::Subtle).build(k))
 }
 
 fn row_divider(k: &Kit, inset: f32) -> El {
     el().h(0.5).mx(inset).fill(k.c.border_muted)
 }
 
-fn team_section_header(label: &str, side: TeamSide, k: &Kit, m: DensityMetrics) -> El {
+fn team_section_header(heading: &str, side: TeamSide, k: &Kit, m: DensityMetrics) -> El {
     let side_color = match side {
         TeamSide::Blue => blue_team(),
         TeamSide::Red => red_team(),
         TeamSide::Unknown => k.c.border_strong,
     };
-    let heading = format!("{label} · {}", side.label());
     row()
         .h(28.0)
         .px(m.cell_inset)
@@ -348,7 +485,7 @@ fn roster_header_row(k: &Kit, m: DensityMetrics) -> El {
         .gap(10.0)
         .center_y()
         .child(
-            el().w(62.0)
+            el().w(44.0)
                 .child(text("Agent").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
         .child(
@@ -369,7 +506,13 @@ fn roster_header_row(k: &Kit, m: DensityMetrics) -> El {
         )
 }
 
-fn roster_player_row(s: &SpotApp, p: &RosterPlayer, k: &Kit, m: DensityMetrics) -> El {
+fn roster_player_row(
+    s: &SpotApp,
+    p: &RosterPlayer,
+    is_pregame: bool,
+    k: &Kit,
+    m: DensityMetrics,
+) -> El {
     let selected = s
         .inspector
         .as_ref()
@@ -392,21 +535,13 @@ fn roster_player_row(s: &SpotApp, p: &RosterPlayer, k: &Kit, m: DensityMetrics) 
         None
     };
 
-    // Agent portrait + 12px Lock / Unlock icon (no agent text label in this column!)
-    let agent_cell = row()
-        .w(62.0)
-        .gap(6.0)
-        .center_y()
-        .child(agent_portrait(
-            k,
-            s.agent_image(&p.character_id),
-            m.portrait_size,
-        ))
-        .child(lock_glyph(
-            k,
-            p.selection_state == SelectionState::Locked,
-            p.selection_state == SelectionState::Choosing,
-        ));
+    // Agent portrait: in PREGAME show clean opacity/border lock state; in INGAME zero lock indicator.
+    let portrait = if is_pregame {
+        agent_portrait_pregame(k, s.agent_image(&p.character_id), m.portrait_size, p.selection_state)
+    } else {
+        agent_portrait(k, s.agent_image(&p.character_id), m.portrait_size)
+    };
+    let agent_cell = el().w(44.0).center_y().child(portrait);
 
     // Player identity: Name in medium, #Tag in muted; Streamer Mode uses subtle eye-slash icon (no pill).
     let mut name_row = row().gap(6.0).center_y();

@@ -1,4 +1,4 @@
-use rune::{Color, El, Icon, Image, SurfaceFit, TextStyle, el, icon};
+use rune::{Color, El, Icon, Image, SurfaceFit, TextStyle, el};
 use rune_kit::Kit;
 
 use crate::models::UiDensity;
@@ -79,6 +79,24 @@ pub static ICON_USERS: Icon = Icon {
     body: r#"<circle cx="6.25" cy="5.5" r="2.25" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M2.25 13c.4-2.1 2-3.25 4-3.25s3.6 1.15 4 3.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/><path d="M10.75 4.2a2 2 0 0 1 0 3.6M11.75 9.9c1.2.35 2.1 1.35 2.35 3.1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>"#,
 };
 
+pub static ICON_SHOP: Icon = Icon {
+    name: "spot-shop",
+    view: 16.0,
+    body: r#"<path d="M2.5 5.5h11l-.9 7.25a1.25 1.25 0 0 1-1.24 1.1H4.64a1.25 1.25 0 0 1-1.24-1.1L2.5 5.5Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" fill="none"/><path d="M5.5 5.5V4.25a2.5 2.5 0 0 1 5 0V5.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>"#,
+};
+
+pub static ICON_FRIENDS: Icon = Icon {
+    name: "spot-friends",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="5.25" r="2.35" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M3.25 13.25c.55-2.35 2.35-3.6 4.75-3.6s4.2 1.25 4.75 3.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>"#,
+};
+
+pub static ICON_ACCOUNTS: Icon = Icon {
+    name: "spot-accounts",
+    view: 16.0,
+    body: r#"<rect x="2.25" y="3.25" width="11.5" height="9.5" rx="1.75" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M5 7h6M5 9.75h3.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
+};
+
 /// Render a Valorant Agent portrait PNG (`displayIcon`) with rounded clip, or a quiet empty slot.
 pub fn agent_portrait(k: &Kit, img: Option<&Image>, size: f32) -> El {
     let radius = 6.0;
@@ -93,6 +111,53 @@ pub fn agent_portrait(k: &Kit, img: Option<&Image>, size: f32) -> El {
         slot = slot.pixels_fit(image.pixels(), SurfaceFit::Fill);
     }
     slot
+}
+
+/// Agent Select (`PREGAME`) portrait state: Choosing = empty slot, Selected = 65% opacity + muted
+/// border, Locked = 100% opacity + crisp 1.5px primary outline (zero floating padlocks).
+pub fn agent_portrait_pregame(
+    k: &Kit,
+    img: Option<&Image>,
+    size: f32,
+    state: crate::models::SelectionState,
+) -> El {
+    use crate::models::SelectionState;
+    let radius = 6.0;
+    match state {
+        SelectionState::Choosing => el()
+            .size(size, size)
+            .radius(radius)
+            .fill(k.c.layer_01)
+            .border(1.0, k.c.border_muted)
+            .role("img"),
+        SelectionState::Selected => {
+            let mut slot = el()
+                .size(size, size)
+                .radius(radius)
+                .clip_rounded(radius)
+                .fill(k.c.layer_02)
+                .border(1.0, k.c.border_muted)
+                .opacity(0.65)
+                .role("img");
+            if let Some(image) = img {
+                slot = slot.pixels_fit(image.pixels(), SurfaceFit::Fill);
+            }
+            slot
+        }
+        SelectionState::Locked => {
+            let mut slot = el()
+                .size(size, size)
+                .radius(radius)
+                .clip_rounded(radius)
+                .fill(k.c.layer_02)
+                .border(1.5, k.c.text_base.alpha(0.85))
+                .role("img");
+            if let Some(image) = img {
+                slot = slot.pixels_fit(image.pixels(), SurfaceFit::Fill);
+            }
+            slot
+        }
+    }
 }
 
 /// Render a Valorant Competitive Tier PNG (`smallIcon`), or a clean text fallback (never a dot).
@@ -112,17 +177,6 @@ pub fn rank_icon(k: &Kit, img: Option<&Image>, size: f32, fallback_short: &str) 
                     .font(tabular_style(k, 11.0))
                     .color(k.c.text_muted),
             )
-    }
-}
-
-/// Crisp 12px Lock / Unlock indicator icon beside an Agent portrait.
-pub fn lock_glyph(k: &Kit, locked: bool, choosing: bool) -> El {
-    if choosing {
-        el().size(12.0, 12.0)
-    } else if locked {
-        icon(&k.glyph.lock, 12.0).color(k.c.text_base)
-    } else {
-        icon(&ICON_UNLOCK, 12.0).color(k.c.text_faint)
     }
 }
 

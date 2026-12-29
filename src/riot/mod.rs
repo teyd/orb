@@ -15,13 +15,15 @@ use tracing::{debug, info, warn};
 
 use crate::config::ConfigFile;
 use crate::models::{
-    AppSettings, GamePhase, MatchSummary, PlayerRecord, RankInfo, SelectionState, TeamSide,
+    AppSettings, FriendEntry, FriendStatus, GamePhase, MatchSummary, ParticipantRole, PlayerRecord,
+    RankInfo, SavedAccount, SelectionState, ShopSnapshot, TeamSide,
 };
+use crate::platform;
 use crate::riot::api::{RemoteRiotClient, RiotApiError, RiotSessionAuth, SeasonMetadata, parse_match_summary};
 use crate::riot::local::{
     LocalRiotClient, LockfileData, ShooterLogInfo, connect_local_ws, parse_valorant_private_presence,
 };
-use crate::riot::static_data::{StaticCatalog, sync_static_catalog};
+use crate::riot::static_data::{StaticCatalog, download_shop_icons, sync_static_catalog};
 use crate::storage::Storage;
 
 /// Live roster slot displayed in Agent Select or In-Game.
@@ -29,6 +31,7 @@ use crate::storage::Storage;
 pub struct RosterPlayer {
     pub puuid: String,
     pub team: TeamSide,
+    pub role: ParticipantRole,
     pub is_self: bool,
     pub character_id: String,
     pub selection_state: SelectionState,
@@ -47,6 +50,9 @@ pub struct LiveMatchSnapshot {
     pub match_id: String,
     pub map_id: String,
     pub queue_id: String,
+    pub mode_id: String,
+    pub is_custom: bool,
+    pub is_ffa: bool,
     pub server_label: String,
     pub self_team: TeamSide,
     pub enemy_lock_count: Option<(u32, u32)>,
@@ -61,6 +67,11 @@ pub enum RiotCommand {
         depth: usize,
         generation: u64,
     },
+    LoadShop,
+    LoadFriends,
+    SaveCurrentAccount,
+    SwitchAccount(String),
+    DeleteSavedAccount(String),
     RefreshStaticData,
     CheckUpdates,
     SetTrackRenames(bool),
@@ -93,6 +104,9 @@ pub enum RiotEvent {
         matches: Vec<MatchSummary>,
         rate_limited_secs: Option<u64>,
     },
+    ShopLoaded(ShopSnapshot),
+    FriendsLoaded(Vec<FriendEntry>),
+    AccountsUpdated(Vec<SavedAccount>),
     StaticCatalogUpdated {
         catalog: StaticCatalog,
         refreshed: bool,
@@ -187,7 +201,7 @@ async fn run_service_loop(
                     && let Ok(db) = storage.lock()
                 {
                     let _ = db.put_static_cache(
-                        "catalog_v2",
+                        "catalog_v3",
                         &new_cat.manifest_id,
                         &json,
                         new_cat.updated_at,
@@ -278,10 +292,10 @@ async fn run_service_loop(
                         RiotEvent::PhaseChanged {
                             phase: initial_phase,
                             self_puuid: Some(auth.self_puuid.clone()),
-                            self_riot_id,
+                            self_riot_id: self_riot_id.clone(),
                         },
                     );
-                    // Fetch self current + peak rank once on connect.
+                    // Fetch self current + peak rank once on connect and persist into accounts table.
                     if let Ok(ranks) = remote
                         .get_player_ranks(&auth, &auth.self_puuid, &seasons)
                         .await
@@ -290,6 +304,28 @@ async fn run_service_loop(
                             auth.self_puuid.clone(),
                             (ranks.current.clone(), ranks.peak.clone()),
                         );
+                        if let Ok(db) = storage.lock() {
+                            let (gname, gtag) = self_riot_id
+                                .as_deref()
+                                .and_then(|s| s.split_once('#'))
+                                .unwrap_or(("", ""));
+                            let _ = db.upsert_account(
+                                &auth.self_puuid,
+                                gname,
+                                gtag,
+                                &auth.region,
+                                &auth.shard,
+                                None,
+                                ranks.current.as_ref().map(|r| r.tier),
+                                ranks.current.as_ref().and_then(|r| r.rr),
+                                ranks.peak.as_ref().map(|r| r.tier),
+                                None,
+                                Utc::now().timestamp(),
+                            );
+                            if let Ok(accts) = db.list_saved_accounts() {
+                                push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
+                            }
+                        }
                         push_event(
                             &events,
                             &waker,
@@ -341,7 +377,7 @@ async fn run_service_loop(
                                     && let Ok(json) = serde_json::to_string(&new_cat)
                                     && let Ok(db) = storage.lock()
                                 {
-                                    let _ = db.put_static_cache("catalog_v2", &new_cat.manifest_id, &json, new_cat.updated_at);
+                                    let _ = db.put_static_cache("catalog_v3", &new_cat.manifest_id, &json, new_cat.updated_at);
                                 }
                                 catalog = new_cat;
                                 push_event(&events, &waker, RiotEvent::StaticCatalogUpdated { catalog: catalog.clone(), refreshed });
@@ -379,6 +415,136 @@ async fn run_service_loop(
                                 waker_c,
                             ).await;
                         });
+                    }
+                    RiotCommand::LoadShop => {
+                        let Some(auth) = active_auth.clone() else {
+                            push_event(&events, &waker, RiotEvent::StatusMessage("Connect to VALORANT to load your Daily Shop".to_string()));
+                            continue;
+                        };
+                        let remote_c = Arc::clone(&remote);
+                        let cat_c = catalog.clone();
+                        let events_c = Arc::clone(&events);
+                        let waker_c = waker.clone();
+                        tokio::spawn(async move {
+                            match remote_c.post_storefront(&auth, &cat_c).await {
+                                Ok(shop) => {
+                                    let mut icon_jobs = Vec::new();
+                                    for o in &shop.daily_offers {
+                                        if let Some(u) = &o.icon_url {
+                                            icon_jobs.push((o.offer_id.clone(), u.clone()));
+                                        }
+                                    }
+                                    for o in &shop.night_market {
+                                        if let Some(u) = &o.icon_url {
+                                            icon_jobs.push((o.offer_id.clone(), u.clone()));
+                                        }
+                                    }
+                                    if let Some(b) = &shop.featured_bundle
+                                        && let Some(u) = &b.icon_url
+                                    {
+                                        icon_jobs.push((b.bundle_uuid.clone(), u.clone()));
+                                    }
+                                    download_shop_icons(remote_c.http(), &cat_c.manifest_id, icon_jobs).await;
+                                    push_event(&events_c, &waker_c, RiotEvent::ShopLoaded(shop));
+                                }
+                                Err(e) => {
+                                    push_event(&events_c, &waker_c, RiotEvent::StatusMessage(format!("Failed to load shop: {e}")));
+                                }
+                            }
+                        });
+                    }
+                    RiotCommand::LoadFriends => {
+                        let cat_c = catalog.clone();
+                        let events_c = Arc::clone(&events);
+                        let waker_c = waker.clone();
+                        tokio::spawn(async move {
+                            if let Ok(lf) = LockfileData::read_default()
+                                && let Ok(local) = LocalRiotClient::new(lf)
+                            {
+                                let friends = load_friends_with_presences(&local, &cat_c).await;
+                                push_event(&events_c, &waker_c, RiotEvent::FriendsLoaded(friends));
+                            }
+                        });
+                    }
+                    RiotCommand::SaveCurrentAccount => {
+                        let Some(auth) = active_auth.clone() else {
+                            push_event(&events, &waker, RiotEvent::StatusMessage("Sign in to Riot Client first".to_string()));
+                            continue;
+                        };
+                        match platform::snapshot_riot_private_settings()
+                            .and_then(|raw| platform::dpapi_protect(&raw))
+                        {
+                            Ok(blob) => {
+                                let (gname, gtag) = if let Ok(lf) = LockfileData::read_default()
+                                    && let Ok(local) = LocalRiotClient::new(lf)
+                                    && let Ok(al) = local.fetch_active_alias().await
+                                {
+                                    (al.game_name, al.tag_line)
+                                } else {
+                                    (String::new(), String::new())
+                                };
+                                let (cur_tier, cur_rr, peak_tier) = cached_ranks
+                                    .get(&auth.self_puuid)
+                                    .map(|(c, p)| {
+                                        (
+                                            c.as_ref().map(|r| r.tier),
+                                            c.as_ref().and_then(|r| r.rr),
+                                            p.as_ref().map(|r| r.tier),
+                                        )
+                                    })
+                                    .unwrap_or((None, None, None));
+                                if let Ok(db) = storage.lock() {
+                                    let _ = db.upsert_account(
+                                        &auth.self_puuid,
+                                        &gname,
+                                        &gtag,
+                                        &auth.region,
+                                        &auth.shard,
+                                        None,
+                                        cur_tier,
+                                        cur_rr,
+                                        peak_tier,
+                                        Some(&blob),
+                                        Utc::now().timestamp(),
+                                    );
+                                    if let Ok(accts) = db.list_saved_accounts() {
+                                        push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
+                                    }
+                                }
+                                push_event(&events, &waker, RiotEvent::StatusMessage("Account session saved (Windows DPAPI encrypted)".to_string()));
+                            }
+                            Err(e) => {
+                                push_event(&events, &waker, RiotEvent::StatusMessage(e));
+                            }
+                        }
+                    }
+                    RiotCommand::SwitchAccount(target_puuid) => {
+                        let blob_opt = storage
+                            .lock()
+                            .ok()
+                            .and_then(|db| db.get_account_session_blob(&target_puuid).ok().flatten());
+                        let Some(blob) = blob_opt else {
+                            push_event(&events, &waker, RiotEvent::StatusMessage("Session missing — sign in through Riot Client first".to_string()));
+                            continue;
+                        };
+                        let events_c = Arc::clone(&events);
+                        let waker_c = waker.clone();
+                        tokio::task::spawn_blocking(move || {
+                            match platform::dpapi_unprotect(&blob)
+                                .and_then(|yaml| platform::switch_riot_account_and_launch(&yaml))
+                            {
+                                Ok(()) => push_event(&events_c, &waker_c, RiotEvent::StatusMessage("Switched account and launched Riot Client".to_string())),
+                                Err(e) => push_event(&events_c, &waker_c, RiotEvent::StatusMessage(e)),
+                            }
+                        });
+                    }
+                    RiotCommand::DeleteSavedAccount(target_puuid) => {
+                        if let Ok(db) = storage.lock() {
+                            let _ = db.delete_saved_account(&target_puuid);
+                            if let Ok(accts) = db.list_saved_accounts() {
+                                push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
+                            }
+                        }
                     }
                     RiotCommand::CheckUpdates => {
                         push_event(&events, &waker, RiotEvent::StatusMessage("Checked for updates (unpackaged dev build)".to_string()));
@@ -733,6 +899,7 @@ fn build_pregame_snapshot(
             players.push(RosterPlayer {
                 puuid: p.subject.clone(),
                 team: self_team,
+                role: ParticipantRole::Player,
                 is_self: p.subject.eq_ignore_ascii_case(self_puuid),
                 character_id: p.character_id.clone(),
                 selection_state: sel,
@@ -751,6 +918,9 @@ fn build_pregame_snapshot(
         match_id: pg.id.clone(),
         map_id: pg.map_id.clone(),
         queue_id: pg.queue_id.clone(),
+        mode_id: pg.mode.clone(),
+        is_custom: pg.provisioning_flow_id.eq_ignore_ascii_case("CustomGame"),
+        is_ffa: false,
         server_label: format_server_pod(&pg.game_pod_id),
         self_team,
         enemy_lock_count: (pg.enemy_team_size > 0)
@@ -767,16 +937,29 @@ fn build_coregame_snapshot(
     storage: &Arc<Mutex<Storage>>,
 ) -> LiveMatchSnapshot {
     let db = storage.lock().ok();
-    let self_team = cg
-        .players
-        .iter()
-        .find(|p| p.subject.eq_ignore_ascii_case(self_puuid))
-        .map(|p| match p.team_id.as_str() {
-            "Blue" => TeamSide::Blue,
-            "Red" => TeamSide::Red,
-            _ => TeamSide::Unknown,
-        })
-        .unwrap_or(TeamSide::Unknown);
+    let is_custom = cg.provisioning_flow.eq_ignore_ascii_case("CustomGame");
+
+    // Detect FFA Deathmatch where active players have TeamID == Subject (not "Blue"/"Red").
+    let is_ffa = !cg.players.is_empty()
+        && cg
+            .players
+            .iter()
+            .filter(|p| !p.is_coach && p.is_associated)
+            .all(|p| !p.team_id.eq_ignore_ascii_case("Blue") && !p.team_id.eq_ignore_ascii_case("Red"));
+
+    let self_team = if is_ffa {
+        TeamSide::Unknown
+    } else {
+        cg.players
+            .iter()
+            .find(|p| p.subject.eq_ignore_ascii_case(self_puuid) && !p.is_coach && p.is_associated)
+            .map(|p| match p.team_id.as_str() {
+                "Blue" => TeamSide::Blue,
+                "Red" => TeamSide::Red,
+                _ => TeamSide::Unknown,
+            })
+            .unwrap_or(TeamSide::Unknown)
+    };
 
     let players = cg
         .players
@@ -786,6 +969,13 @@ fn build_coregame_snapshot(
                 "Blue" => TeamSide::Blue,
                 "Red" => TeamSide::Red,
                 _ => TeamSide::Unknown,
+            };
+            let role = if p.is_coach {
+                ParticipantRole::Coach
+            } else if is_custom && !p.is_associated {
+                ParticipantRole::Observer
+            } else {
+                ParticipantRole::Player
             };
             let (cur, pk) = cached_ranks
                 .get(&p.subject)
@@ -797,6 +987,7 @@ fn build_coregame_snapshot(
             RosterPlayer {
                 puuid: p.subject.clone(),
                 team: side,
+                role,
                 is_self: p.subject.eq_ignore_ascii_case(self_puuid),
                 character_id: p.character_id.clone(),
                 selection_state: SelectionState::Locked,
@@ -815,11 +1006,114 @@ fn build_coregame_snapshot(
         match_id: cg.match_id.clone(),
         map_id: cg.map_id.clone(),
         queue_id: queue_id.to_string(),
+        mode_id: cg.mode_id.clone(),
+        is_custom,
+        is_ffa,
         server_label: format_server_pod(&cg.game_pod_id),
         self_team,
         enemy_lock_count: None,
         players,
     }
+}
+
+async fn load_friends_with_presences(
+    local: &LocalRiotClient,
+    catalog: &StaticCatalog,
+) -> Vec<FriendEntry> {
+    let (friends_res, presences_res) = tokio::join!(local.fetch_friends(), local.fetch_presences());
+    let Ok(friends) = friends_res else {
+        return Vec::new();
+    };
+    let presence_map: HashMap<String, local::LocalPresence> = presences_res
+        .map(|p| {
+            p.presences
+                .into_iter()
+                .map(|pr| (pr.puuid.to_ascii_lowercase(), pr))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut list: Vec<FriendEntry> = friends
+        .friends
+        .into_iter()
+        .map(|f| {
+            let key = f.puuid.to_ascii_lowercase();
+            let (status, activity_detail, party_info) = if let Some(pr) = presence_map.get(&key) {
+                if pr.product == "valorant" {
+                    if let Some(parsed) = pr
+                        .private
+                        .as_deref()
+                        .and_then(parse_valorant_private_presence)
+                    {
+                        let party = match (parsed.party_size, parsed.max_party_size) {
+                            (Some(s), Some(m)) if m > 1 => Some((s, m)),
+                            _ => None,
+                        };
+                        match parsed.session_loop_state.as_deref() {
+                            Some("INGAME") => {
+                                let map = parsed
+                                    .map_id
+                                    .as_deref()
+                                    .and_then(|m| catalog.map_name(m))
+                                    .unwrap_or("Match");
+                                let detail = match (parsed.ally_score, parsed.enemy_score) {
+                                    (Some(a), Some(e)) => format!("In-Game · {map} · {a}–{e}"),
+                                    _ => format!("In-Game · {map}"),
+                                };
+                                (FriendStatus::InGame, detail, party)
+                            }
+                            Some("PREGAME") => {
+                                (FriendStatus::AgentSelect, "Agent Select".to_string(), party)
+                            }
+                            _ if pr.state == "away" || parsed.is_idle => {
+                                (FriendStatus::Away, "Away".to_string(), party)
+                            }
+                            _ => {
+                                let q = parsed
+                                    .queue_id
+                                    .as_deref()
+                                    .map(|q| catalog.queue_display_name(q, "", false))
+                                    .filter(|s| !s.is_empty());
+                                let detail = match (q, party) {
+                                    (Some(q), Some((s, m))) => format!("{q} · Party {s}/{m}"),
+                                    (None, Some((s, m))) => format!("In Menus · Party {s}/{m}"),
+                                    (Some(q), None) => format!("In Menus · {q}"),
+                                    (None, None) => "In Menus".to_string(),
+                                };
+                                (FriendStatus::InMenus, detail, party)
+                            }
+                        }
+                    } else if pr.state == "away" {
+                        (FriendStatus::Away, "Away".to_string(), None)
+                    } else {
+                        (FriendStatus::InMenus, "In Menus".to_string(), None)
+                    }
+                } else if pr.state == "away" {
+                    (FriendStatus::Away, "Away".to_string(), None)
+                } else {
+                    (FriendStatus::OtherGame, "Riot Client".to_string(), None)
+                }
+            } else {
+                (FriendStatus::Offline, "Offline".to_string(), None)
+            };
+
+            FriendEntry {
+                puuid: f.puuid,
+                game_name: f.game_name,
+                tag_line: f.game_tag,
+                status,
+                activity_detail,
+                party_info,
+            }
+        })
+        .collect();
+
+    list.sort_by(|a, b| {
+        a.status
+            .cmp(&b.status)
+            .then_with(|| a.game_name.to_ascii_lowercase().cmp(&b.game_name.to_ascii_lowercase()))
+    });
+    list
 }
 
 #[allow(clippy::too_many_arguments)]

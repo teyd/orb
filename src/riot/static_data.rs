@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use chrono::Utc;
+use futures_util::stream::{self, StreamExt};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -44,6 +45,28 @@ pub struct TierAsset {
     pub small_icon_url: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkinOfferAsset {
+    pub level_uuid: String,
+    pub display_name: String,
+    pub content_tier_uuid: Option<String>,
+    pub display_icon_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContentTierAsset {
+    pub uuid: String,
+    pub dev_name: String,
+    pub highlight_rgb: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BundleAsset {
+    pub uuid: String,
+    pub display_name: String,
+    pub display_icon_url: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StaticCatalog {
     pub manifest_id: String,
@@ -54,6 +77,18 @@ pub struct StaticCatalog {
     /// Keyed by Episode 5+ competitive tier number (`0..=27`).
     #[serde(default)]
     pub tiers: HashMap<u32, TierAsset>,
+    /// Keyed by lowercase skin level UUID (matches Storefront `OfferID` / `ItemID`).
+    #[serde(default)]
+    pub skin_levels: HashMap<String, SkinOfferAsset>,
+    /// Keyed by lowercase content tier UUID (Select..Ultra).
+    #[serde(default)]
+    pub content_tiers: HashMap<String, ContentTierAsset>,
+    /// Keyed by lowercase bundle UUID.
+    #[serde(default)]
+    pub bundles: HashMap<String, BundleAsset>,
+    /// Keyed by lowercase `queueId` (e.g. `competitive`, `hurm`, `skirmish2v2`).
+    #[serde(default)]
+    pub queues: HashMap<String, String>,
     pub updated_at: i64,
 }
 
@@ -63,36 +98,6 @@ impl StaticCatalog {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
         base.join("Spot").join("assets")
-    }
-
-    pub fn agent_icon_path(&self, character_id: &str) -> Option<PathBuf> {
-        if character_id.is_empty() {
-            return None;
-        }
-        let key = character_id.to_ascii_lowercase();
-        let manifest = if self.manifest_id.is_empty() {
-            "default"
-        } else {
-            &self.manifest_id
-        };
-        let path = Self::assets_root_dir()
-            .join(manifest)
-            .join("agents")
-            .join(format!("{key}.png"));
-        path.exists().then_some(path)
-    }
-
-    pub fn tier_icon_path(&self, tier: u32) -> Option<PathBuf> {
-        let manifest = if self.manifest_id.is_empty() {
-            "default"
-        } else {
-            &self.manifest_id
-        };
-        let path = Self::assets_root_dir()
-            .join(manifest)
-            .join("tiers")
-            .join(format!("{tier}.png"));
-        path.exists().then_some(path)
     }
 
     pub fn agent_name(&self, character_id: &str) -> Option<&str> {
@@ -113,9 +118,45 @@ impl StaticCatalog {
             .map(|m| m.display_name.as_str())
     }
 
+    pub fn queue_display_name(&self, queue_id: &str, mode_id: &str, is_custom: bool) -> String {
+        if !queue_id.is_empty() {
+            let key = queue_id.to_ascii_lowercase();
+            if let Some(name) = self.queues.get(&key) {
+                return name.clone();
+            }
+            return match key.as_str() {
+                "competitive" => "Competitive".to_string(),
+                "unrated" => "Unrated".to_string(),
+                "swiftplay" => "Swiftplay".to_string(),
+                "spikerush" => "Spike Rush".to_string(),
+                "deathmatch" => "Deathmatch".to_string(),
+                "hurm" => "Team Deathmatch".to_string(),
+                "ggteam" => "Escalation".to_string(),
+                "premier" => "Premier".to_string(),
+                "custom" => "Custom Game".to_string(),
+                "skirmish2v2" => "Skirmish 2v2".to_string(),
+                _ => queue_id.to_string(),
+            };
+        }
+        if is_custom {
+            let m = mode_id.to_ascii_lowercase();
+            if m.contains("deathmatch") {
+                return "Custom · Deathmatch".to_string();
+            } else if m.contains("hurm") {
+                return "Custom · TDM".to_string();
+            } else if m.contains("swiftplay") {
+                return "Custom · Swiftplay".to_string();
+            } else if m.contains("skirmish") {
+                return "Custom · Skirmish".to_string();
+            }
+            return "Custom Game".to_string();
+        }
+        String::new()
+    }
+
     /// Load previously cached catalog from SQLite if present.
     pub fn load_from_storage(storage: &Storage) -> Option<Self> {
-        let (_manifest, json, _updated) = storage.get_static_cache("catalog_v2").ok()??;
+        let (_manifest, json, _updated) = storage.get_static_cache("catalog_v3").ok()??;
         serde_json::from_str(&json).ok()
     }
 }
@@ -170,8 +211,60 @@ struct RawTier {
     small_icon: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSkin {
+    content_tier_uuid: Option<String>,
+    display_icon: Option<String>,
+    #[serde(default)]
+    levels: Vec<RawSkinLevel>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSkinLevel {
+    uuid: String,
+    display_name: String,
+    display_icon: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawContentTier {
+    uuid: String,
+    dev_name: String,
+    #[serde(default)]
+    highlight_color: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawBundle {
+    uuid: String,
+    display_name: String,
+    display_icon: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawQueue {
+    #[serde(default)]
+    queue_id: String,
+    #[serde(default)]
+    display_name: String,
+}
+
+fn parse_highlight_rgb(rgba_hex: &str) -> u32 {
+    let trimmed = rgba_hex.trim().trim_start_matches('#');
+    if trimmed.len() >= 6 {
+        u32::from_str_radix(&trimmed[..6], 16).unwrap_or(0x94B5FF)
+    } else {
+        0x94B5FF
+    }
+}
+
 /// Check `https://valorant-api.com/v1/version` (~300 bytes) and refresh agents, maps,
-/// competitive tiers, and local PNG icons ONLY when `manifestId` changes (or on cold cache).
+/// competitive tiers, skins, content tiers, bundles, queues, and PNG icons ONLY when `manifestId` changes.
 pub async fn sync_static_catalog(
     http: &Client,
     existing: Option<&StaticCatalog>,
@@ -187,40 +280,72 @@ pub async fn sync_static_catalog(
     if let Some(prev) = existing
         && prev.manifest_id == ver.data.manifest_id
         && !prev.agents.is_empty()
-        && !prev.maps_by_url.is_empty()
         && !prev.tiers.is_empty()
+        && !prev.skin_levels.is_empty()
     {
-        // Ensure disk icon cache exists for this manifest.
         download_missing_icons(http, prev).await;
         return Ok((prev.clone(), false));
     }
 
-    let (agents_resp, maps_resp, tiers_resp) = tokio::try_join!(
-        async {
-            http.get("https://valorant-api.com/v1/agents?isPlayableCharacter=true")
-                .send()
-                .await?
-                .error_for_status()?
-                .json::<ApiEnvelope<Vec<RawAgent>>>()
-                .await
-        },
-        async {
-            http.get("https://valorant-api.com/v1/maps")
-                .send()
-                .await?
-                .error_for_status()?
-                .json::<ApiEnvelope<Vec<RawMap>>>()
-                .await
-        },
-        async {
-            http.get("https://valorant-api.com/v1/competitivetiers")
-                .send()
-                .await?
-                .error_for_status()?
-                .json::<ApiEnvelope<Vec<RawTierTable>>>()
-                .await
-        }
-    )?;
+    let (agents_resp, maps_resp, tiers_resp, skins_resp, ctiers_resp, bundles_resp, queues_resp) =
+        tokio::try_join!(
+            async {
+                http.get("https://valorant-api.com/v1/agents?isPlayableCharacter=true")
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<ApiEnvelope<Vec<RawAgent>>>()
+                    .await
+            },
+            async {
+                http.get("https://valorant-api.com/v1/maps")
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<ApiEnvelope<Vec<RawMap>>>()
+                    .await
+            },
+            async {
+                http.get("https://valorant-api.com/v1/competitivetiers")
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<ApiEnvelope<Vec<RawTierTable>>>()
+                    .await
+            },
+            async {
+                http.get("https://valorant-api.com/v1/weapons/skins")
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<ApiEnvelope<Vec<RawSkin>>>()
+                    .await
+            },
+            async {
+                http.get("https://valorant-api.com/v1/contenttiers")
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<ApiEnvelope<Vec<RawContentTier>>>()
+                    .await
+            },
+            async {
+                http.get("https://valorant-api.com/v1/bundles")
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<ApiEnvelope<Vec<RawBundle>>>()
+                    .await
+            },
+            async {
+                http.get("https://valorant-api.com/v1/gamemodes/queues")
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<ApiEnvelope<Vec<RawQueue>>>()
+                    .await
+            }
+        )?;
 
     let mut agents = HashMap::with_capacity(agents_resp.data.len());
     for a in agents_resp.data {
@@ -268,12 +393,66 @@ pub async fn sync_static_catalog(
         }
     }
 
+    let mut skin_levels = HashMap::with_capacity(skins_resp.data.len() * 2);
+    for skin in skins_resp.data {
+        let ct = skin.content_tier_uuid.map(|s| s.to_ascii_lowercase());
+        for lvl in skin.levels {
+            let key = lvl.uuid.to_ascii_lowercase();
+            skin_levels.insert(
+                key,
+                SkinOfferAsset {
+                    level_uuid: lvl.uuid,
+                    display_name: lvl.display_name,
+                    content_tier_uuid: ct.clone(),
+                    display_icon_url: lvl.display_icon.or_else(|| skin.display_icon.clone()),
+                },
+            );
+        }
+    }
+
+    let mut content_tiers = HashMap::with_capacity(ctiers_resp.data.len());
+    for ct in ctiers_resp.data {
+        let key = ct.uuid.to_ascii_lowercase();
+        content_tiers.insert(
+            key,
+            ContentTierAsset {
+                uuid: ct.uuid,
+                dev_name: ct.dev_name,
+                highlight_rgb: parse_highlight_rgb(&ct.highlight_color),
+            },
+        );
+    }
+
+    let mut bundles = HashMap::with_capacity(bundles_resp.data.len());
+    for b in bundles_resp.data {
+        let key = b.uuid.to_ascii_lowercase();
+        bundles.insert(
+            key,
+            BundleAsset {
+                uuid: b.uuid,
+                display_name: b.display_name,
+                display_icon_url: b.display_icon,
+            },
+        );
+    }
+
+    let mut queues = HashMap::with_capacity(queues_resp.data.len());
+    for q in queues_resp.data {
+        if !q.queue_id.is_empty() && !q.display_name.is_empty() {
+            queues.insert(q.queue_id.to_ascii_lowercase(), q.display_name);
+        }
+    }
+
     let catalog = StaticCatalog {
         manifest_id: ver.data.manifest_id,
         riot_client_version: ver.data.riot_client_version,
         agents,
         maps_by_url,
         tiers,
+        skin_levels,
+        content_tiers,
+        bundles,
+        queues,
         updated_at: Utc::now().timestamp(),
     };
 
@@ -281,7 +460,8 @@ pub async fn sync_static_catalog(
     Ok((catalog, true))
 }
 
-/// Download missing Agent & Competitive Tier PNGs into `%LOCALAPPDATA%\Spot\assets\{manifest_id}`.
+/// Download missing Agent & Competitive Tier PNGs concurrently (`buffer_unordered(8)`)
+/// using atomic `.tmp` writes so interrupted downloads never leave corrupt PNGs.
 pub async fn download_missing_icons(http: &Client, catalog: &StaticCatalog) {
     let manifest = if catalog.manifest_id.is_empty() {
         "default"
@@ -293,35 +473,70 @@ pub async fn download_missing_icons(http: &Client, catalog: &StaticCatalog) {
     let _ = tokio::fs::create_dir_all(&agents_dir).await;
     let _ = tokio::fs::create_dir_all(&tiers_dir).await;
 
+    let mut tasks: Vec<(String, PathBuf)> = Vec::new();
     for (key, agent) in &catalog.agents {
-        let Some(url) = &agent.display_icon_url else {
-            continue;
-        };
-        let path = agents_dir.join(format!("{key}.png"));
-        if path.exists() {
-            continue;
+        if let Some(url) = &agent.display_icon_url {
+            let path = agents_dir.join(format!("{key}.png"));
+            if !path.exists() {
+                tasks.push((url.clone(), path));
+            }
         }
-        if let Ok(resp) = http.get(url).send().await
-            && resp.status().is_success()
-            && let Ok(bytes) = resp.bytes().await
-        {
-            let _ = tokio::fs::write(&path, &bytes).await;
+    }
+    for (tier_num, tier) in &catalog.tiers {
+        if let Some(url) = &tier.small_icon_url {
+            let path = tiers_dir.join(format!("{tier_num}.png"));
+            if !path.exists() {
+                tasks.push((url.clone(), path));
+            }
         }
     }
 
-    for (tier_num, tier) in &catalog.tiers {
-        let Some(url) = &tier.small_icon_url else {
-            continue;
-        };
-        let path = tiers_dir.join(format!("{tier_num}.png"));
-        if path.exists() {
-            continue;
-        }
-        if let Ok(resp) = http.get(url).send().await
-            && resp.status().is_success()
-            && let Ok(bytes) = resp.bytes().await
-        {
-            let _ = tokio::fs::write(&path, &bytes).await;
-        }
-    }
+    stream::iter(tasks)
+        .map(|(url, path)| async move {
+            if let Ok(resp) = http.get(&url).send().await
+                && resp.status().is_success()
+                && let Ok(bytes) = resp.bytes().await
+            {
+                let tmp = path.with_extension("png.tmp");
+                if tokio::fs::write(&tmp, &bytes).await.is_ok() {
+                    let _ = tokio::fs::rename(&tmp, &path).await;
+                }
+            }
+        })
+        .buffer_unordered(8)
+        .collect::<Vec<()>>()
+        .await;
+}
+
+/// Download a few on-demand shop skin/bundle PNGs into `%LOCALAPPDATA%\Spot\assets\{manifest}\shop\`.
+pub async fn download_shop_icons(http: &Client, manifest_id: &str, items: Vec<(String, String)>) {
+    let manifest = if manifest_id.is_empty() {
+        "default"
+    } else {
+        manifest_id
+    };
+    let shop_dir = StaticCatalog::assets_root_dir().join(manifest).join("shop");
+    let _ = tokio::fs::create_dir_all(&shop_dir).await;
+
+    let tasks: Vec<(String, PathBuf)> = items
+        .into_iter()
+        .map(|(id, url)| (url, shop_dir.join(format!("{}.png", id.to_ascii_lowercase()))))
+        .filter(|(_, p)| !p.exists())
+        .collect();
+
+    stream::iter(tasks)
+        .map(|(url, path)| async move {
+            if let Ok(resp) = http.get(&url).send().await
+                && resp.status().is_success()
+                && let Ok(bytes) = resp.bytes().await
+            {
+                let tmp = path.with_extension("png.tmp");
+                if tokio::fs::write(&tmp, &bytes).await.is_ok() {
+                    let _ = tokio::fs::rename(&tmp, &path).await;
+                }
+            }
+        })
+        .buffer_unordered(6)
+        .collect::<Vec<()>>()
+        .await;
 }
