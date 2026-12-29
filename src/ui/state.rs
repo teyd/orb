@@ -574,9 +574,31 @@ impl SpotApp {
                         self.self_riot_id = Some(id);
                     }
                 }
-                RiotEvent::SelfRankUpdated { current, peak } => {
-                    self.self_current_rank = current;
-                    self.self_peak_rank = peak;
+                RiotEvent::SelfRankUpdated {
+                    current,
+                    peak,
+                    account_level,
+                } => {
+                    if current.is_some() {
+                        self.self_current_rank = current;
+                    }
+                    if peak.is_some() {
+                        self.self_peak_rank = peak;
+                    }
+                    if let Some(lvl) = account_level {
+                        self.self_level = Some(lvl);
+                    }
+                }
+                RiotEvent::NamesResolved(records) => {
+                    if let Some(lm) = &mut self.live_match {
+                        for rec in records {
+                            for p in &mut lm.players {
+                                if p.puuid.eq_ignore_ascii_case(&rec.puuid) {
+                                    p.record = Some(rec.clone());
+                                }
+                            }
+                        }
+                    }
                 }
                 RiotEvent::MatchUpdated(snap) => {
                     if self.settings.dodge_list_enabled && self.settings.dodge_toast_enabled {

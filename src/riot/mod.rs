@@ -88,7 +88,9 @@ pub enum RiotEvent {
     SelfRankUpdated {
         current: Option<RankInfo>,
         peak: Option<RankInfo>,
+        account_level: Option<u32>,
     },
+    NamesResolved(Vec<PlayerRecord>),
     MatchUpdated(LiveMatchSnapshot),
     PlayerRankLoaded {
         puuid: String,
@@ -295,11 +297,13 @@ async fn run_service_loop(
                             self_riot_id: self_riot_id.clone(),
                         },
                     );
-                    // Fetch self current + peak rank once on connect and persist into accounts table.
-                    if let Ok(ranks) = remote
-                        .get_player_ranks(&auth, &auth.self_puuid, &seasons)
-                        .await
-                    {
+                    // Fetch self current + peak rank and account level in parallel once on connect.
+                    let (ranks_res, level_res) = tokio::join!(
+                        remote.get_player_ranks(&auth, &auth.self_puuid, &seasons),
+                        remote.get_account_level(&auth)
+                    );
+                    let self_level = level_res.ok().filter(|&l| l > 0);
+                    if let Ok(ranks) = ranks_res {
                         cached_ranks.insert(
                             auth.self_puuid.clone(),
                             (ranks.current.clone(), ranks.peak.clone()),
@@ -315,7 +319,7 @@ async fn run_service_loop(
                                 gtag,
                                 &auth.region,
                                 &auth.shard,
-                                None,
+                                self_level,
                                 ranks.current.as_ref().map(|r| r.tier),
                                 ranks.current.as_ref().and_then(|r| r.rr),
                                 ranks.peak.as_ref().map(|r| r.tier),
@@ -332,6 +336,17 @@ async fn run_service_loop(
                             RiotEvent::SelfRankUpdated {
                                 current: ranks.current,
                                 peak: ranks.peak,
+                                account_level: self_level,
+                            },
+                        );
+                    } else if let Some(lvl) = self_level {
+                        push_event(
+                            &events,
+                            &waker,
+                            RiotEvent::SelfRankUpdated {
+                                current: None,
+                                peak: None,
+                                account_level: Some(lvl),
                             },
                         );
                     }
@@ -732,6 +747,7 @@ async fn run_service_loop(
                                                 push_event(&ev, &wk, RiotEvent::SelfRankUpdated {
                                                     current: ranks.current,
                                                     peak: ranks.peak,
+                                                    account_level: None,
                                                 });
                                             }
                                             push_event(&ev, &wk, RiotEvent::PhaseChanged {
@@ -1025,13 +1041,24 @@ fn build_coregame_snapshot(
     let db = storage.lock().ok();
     let is_custom = cg.provisioning_flow.eq_ignore_ascii_case("CustomGame");
 
-    // Detect FFA Deathmatch where active players have TeamID == Subject (not "Blue"/"Red").
-    let is_ffa = !cg.players.is_empty()
-        && cg
-            .players
-            .iter()
-            .filter(|p| !p.is_coach && p.is_associated)
-            .all(|p| !p.team_id.eq_ignore_ascii_case("Blue") && !p.team_id.eq_ignore_ascii_case("Red"));
+    // Detect FFA Deathmatch: queue/mode is deathmatch, OR TeamID != Blue/Red, OR all >5 players share one team.
+    let active_team_ids: Vec<&str> = cg
+        .players
+        .iter()
+        .filter(|p| !p.is_coach && p.is_associated)
+        .map(|p| p.team_id.as_str())
+        .collect();
+    let all_same_team = active_team_ids.len() > 5
+        && active_team_ids
+            .first()
+            .is_some_and(|first| active_team_ids.iter().all(|t| t.eq_ignore_ascii_case(first)));
+    let is_ffa = queue_id.eq_ignore_ascii_case("deathmatch")
+        || cg.mode_id.to_ascii_lowercase().contains("deathmatch")
+        || all_same_team
+        || (!active_team_ids.is_empty()
+            && active_team_ids
+                .iter()
+                .all(|t| !t.eq_ignore_ascii_case("Blue") && !t.eq_ignore_ascii_case("Red")));
 
     let self_team = if is_ffa {
         TeamSide::Unknown
@@ -1214,20 +1241,27 @@ fn enrich_players(
     waker: rune::Waker,
 ) {
     tokio::spawn(async move {
-        // 1. Batch name-service call (single request for all players).
+        // 1. Batch name-service call (chunked by 10 inside batch_name_service) + immediate UI update.
         if let Ok(entries) = remote.batch_name_service(&auth, &puuids).await {
             let now = Utc::now().timestamp();
+            let mut resolved_records = Vec::with_capacity(entries.len());
             if let Ok(mut db) = storage.lock() {
                 for e in entries {
-                    let _ = db.observe_player(
-                        &e.subject,
-                        &e.game_name,
-                        &e.tag_line,
-                        false,
-                        now,
-                        track_renames,
-                    );
+                    let (gname, gtag) = if !e.game_name.is_empty() {
+                        (e.game_name.as_str(), e.tag_line.as_str())
+                    } else if let Some((n, t)) = e.display_name.split_once('#') {
+                        (n, t)
+                    } else {
+                        (e.display_name.as_str(), "")
+                    };
+                    let _ = db.observe_player(&e.subject, gname, gtag, false, now, track_renames);
+                    if let Ok(Some(rec)) = db.get_player_record(&e.subject) {
+                        resolved_records.push(rec);
+                    }
                 }
+            }
+            if !resolved_records.is_empty() {
+                push_event(&events, &waker, RiotEvent::NamesResolved(resolved_records));
             }
             push_event(&events, &waker, RiotEvent::LocalDirectoriesChanged);
         }
@@ -1330,56 +1364,100 @@ async fn load_player_history_on_demand(
     };
 
     let total = history.len();
-    let mut summaries = Vec::with_capacity(total);
+    let mut slots: Vec<Option<MatchSummary>> = vec![None; total];
+    let mut misses: Vec<(usize, String, String, i64)> = Vec::new();
 
-    for (idx, item) in history.iter().enumerate() {
-        // Check immutable SQLite cache first.
-        let cached = storage
-            .lock()
-            .ok()
-            .and_then(|db| db.get_match_payload(&item.match_id).ok().flatten());
+    // Pass 1: Hydrate ALL SQLite-cached matches instantaneously (0 ms, zero network!).
+    {
+        if let Ok(db) = storage.lock() {
+            for (idx, item) in history.iter().enumerate() {
+                if let Ok(Some(bytes)) = db.get_match_payload(&item.match_id)
+                    && let Some(summary) = parse_match_summary(&bytes, &puuid)
+                {
+                    slots[idx] = Some(summary);
+                } else {
+                    misses.push((idx, item.match_id.clone(), item.queue_id.clone(), item.game_start_time));
+                }
+            }
+        }
+    }
 
-        let raw_opt = if let Some(bytes) = cached {
-            Some(bytes)
-        } else {
-            match remote.get_match_details_raw(&auth, &item.match_id).await {
+    let mut loaded_count = total - misses.len();
+    let collect_ordered = |slots: &[Option<MatchSummary>]| -> Vec<MatchSummary> {
+        slots.iter().filter_map(|s| s.clone()).collect()
+    };
+
+    // Push cached matches immediately so UI shows results on frame 1!
+    push_event(
+        &events,
+        &waker,
+        RiotEvent::PlayerHistoryProgress {
+            puuid: puuid.clone(),
+            generation,
+            loaded: loaded_count,
+            total,
+            matches: collect_ordered(&slots),
+            rate_limited_secs: None,
+        },
+    );
+
+    // Pass 2: Fetch only uncached matches with automatic 429 cooldown recovery (banner auto-clears!).
+    for (idx, match_id, queue_id, start_ms) in misses {
+        let mut attempts = 0u32;
+        let raw_opt = loop {
+            match remote.get_match_details_raw(&auth, &match_id).await {
                 Ok(bytes) => {
                     if let Ok(db) = storage.lock() {
                         let _ = db.put_match_payload(
-                            &item.match_id,
-                            &item.queue_id,
-                            item.game_start_time / 1000,
+                            &match_id,
+                            &queue_id,
+                            start_ms / 1000,
                             &bytes,
                             Utc::now().timestamp(),
                         );
                     }
-                    tokio::time::sleep(Duration::from_millis(380)).await;
-                    Some(bytes)
+                    break Some(bytes);
                 }
-                Err(RiotApiError::RateLimited(secs)) => {
+                Err(RiotApiError::RateLimited(secs)) if attempts < 2 => {
+                    attempts += 1;
+                    let wait = secs.clamp(2, 20);
                     push_event(
                         &events,
                         &waker,
                         RiotEvent::PlayerHistoryProgress {
                             puuid: puuid.clone(),
                             generation,
-                            loaded: idx,
+                            loaded: loaded_count,
                             total,
-                            matches: summaries.clone(),
-                            rate_limited_secs: Some(secs),
+                            matches: collect_ordered(&slots),
+                            rate_limited_secs: Some(wait),
                         },
                     );
-                    return;
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
+                    // Auto-clear rate limit notice before retrying!
+                    push_event(
+                        &events,
+                        &waker,
+                        RiotEvent::PlayerHistoryProgress {
+                            puuid: puuid.clone(),
+                            generation,
+                            loaded: loaded_count,
+                            total,
+                            matches: collect_ordered(&slots),
+                            rate_limited_secs: None,
+                        },
+                    );
                 }
-                Err(_) => None,
+                Err(_) => break None,
             }
         };
 
         if let Some(raw) = raw_opt
             && let Some(summary) = parse_match_summary(&raw, &puuid)
         {
-            summaries.push(summary);
+            slots[idx] = Some(summary);
         }
+        loaded_count += 1;
 
         push_event(
             &events,
@@ -1387,12 +1465,13 @@ async fn load_player_history_on_demand(
             RiotEvent::PlayerHistoryProgress {
                 puuid: puuid.clone(),
                 generation,
-                loaded: idx + 1,
+                loaded: loaded_count,
                 total,
-                matches: summaries.clone(),
+                matches: collect_ordered(&slots),
                 rate_limited_secs: None,
             },
         );
+        tokio::time::sleep(Duration::from_millis(280)).await;
     }
 }
 

@@ -149,7 +149,7 @@ impl Storage {
         Ok(())
     }
 
-    /// Upsert a player observation by immutable PUUID and optionally record rename history.
+    /// Upsert a player observation by immutable PUUID (lowercased) and optionally record rename history.
     pub fn observe_player(
         &mut self,
         puuid: &str,
@@ -159,6 +159,7 @@ impl Storage {
         seen_at: i64,
         track_renames: bool,
     ) -> Result<()> {
+        let puuid = puuid.to_ascii_lowercase();
         let tx = self.conn.transaction()?;
         tx.execute(
             "
@@ -170,7 +171,7 @@ impl Storage {
                 last_incognito = excluded.last_incognito,
                 last_seen_at   = MAX(players.last_seen_at, excluded.last_seen_at)
             ",
-            params![puuid, game_name, tag_line, i32::from(incognito), seen_at],
+            params![&puuid, game_name, tag_line, i32::from(incognito), seen_at],
         )?;
 
         if track_renames && !game_name.is_empty() {
@@ -181,7 +182,7 @@ impl Storage {
                 ON CONFLICT(puuid, game_name, tag_line) DO UPDATE SET
                     last_seen_at = MAX(riot_id_history.last_seen_at, excluded.last_seen_at)
                 ",
-                params![puuid, game_name, tag_line, seen_at],
+                params![&puuid, game_name, tag_line, seen_at],
             )?;
         }
 
@@ -255,11 +256,12 @@ impl Storage {
 
     /// Fetch a full player record including previous aliases (excluding the current Riot ID) and Dodge List status.
     pub fn get_player_record(&self, puuid: &str) -> Result<Option<PlayerRecord>> {
+        let puuid_norm = puuid.to_ascii_lowercase();
         let base = self
             .conn
             .query_row(
-                "SELECT puuid, game_name, tag_line, last_incognito, last_seen_at FROM players WHERE puuid = ?1",
-                params![puuid],
+                "SELECT puuid, game_name, tag_line, last_incognito, last_seen_at FROM players WHERE LOWER(puuid) = ?1",
+                params![puuid_norm],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,

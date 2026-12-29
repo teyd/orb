@@ -209,6 +209,8 @@ pub struct CoreGameMatchResponse {
 pub struct NameServiceEntry {
     pub subject: String,
     #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
     pub game_name: String,
     #[serde(default)]
     pub tag_line: String,
@@ -395,6 +397,7 @@ impl RemoteRiotClient {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
+    /// Resolve Riot IDs in safe chunks of 10 (Riot's name-service can drop entries above ~10).
     pub async fn batch_name_service(
         &self,
         auth: &RiotSessionAuth,
@@ -404,9 +407,33 @@ impl RemoteRiotClient {
             return Ok(Vec::new());
         }
         let url = format!("{}/name-service/v2/players", auth.pd_base());
-        let body = serde_json::to_string(puuids)?;
-        let bytes = self.send_bytes(Method::PUT, &url, auth, Some(body)).await?;
-        Ok(serde_json::from_slice(&bytes)?)
+        let mut all = Vec::with_capacity(puuids.len());
+        for chunk in puuids.chunks(10) {
+            let body = serde_json::to_string(chunk)?;
+            let bytes = self.send_bytes(Method::PUT, &url, auth, Some(body)).await?;
+            let mut entries: Vec<NameServiceEntry> = serde_json::from_slice(&bytes)?;
+            all.append(&mut entries);
+        }
+        Ok(all)
+    }
+
+    /// Fetch the local player's account level (`GET /account-xp/v1/players/{puuid}`).
+    pub async fn get_account_level(&self, auth: &RiotSessionAuth) -> Result<u32, RiotApiError> {
+        let url = format!("{}/account-xp/v1/players/{}", auth.pd_base(), auth.self_puuid);
+        let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct AccountXpResp {
+            progress: Option<XpProgress>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct XpProgress {
+            #[serde(default)]
+            level: u32,
+        }
+        let parsed: AccountXpResp = serde_json::from_slice(&bytes)?;
+        Ok(parsed.progress.map(|p| p.level).unwrap_or(0))
     }
 
     pub async fn get_player_ranks(
