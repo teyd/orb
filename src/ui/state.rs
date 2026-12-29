@@ -787,7 +787,25 @@ impl SpotApp {
                 } => {
                     let entered_menu = phase == GamePhase::Menu
                         && !matches!(self.phase, GamePhase::Menu | GamePhase::InQueue { .. });
-                    if phase == GamePhase::WaitingForRiot {
+                    if matches!(phase, GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. })
+                        || self_puuid.as_ref().is_some_and(|next| {
+                            self.self_puuid.as_ref().is_some_and(|old| !old.eq_ignore_ascii_case(next))
+                        })
+                    {
+                        self.self_puuid = None;
+                        self.self_riot_id = None;
+                        self.self_current_rank = None;
+                        self.self_peak_rank = None;
+                        self.self_level = None;
+                        self.self_recent_matches.clear();
+                        self.inspector = None;
+                        self.shop = None;
+                        self.shop_loading = false;
+                        self.shop_images.clear();
+                        self.friends.clear();
+                        self.twitch_streams.clear();
+                        self.twitch_checked_keys.clear();
+                        self.toast_message = None;
                         self.live_match = None;
                         self.notified_match_keys.clear();
                     }
@@ -980,6 +998,7 @@ pub static SCENES: &[(&str, fn(&mut SpotApp))] = &[
     ("shop", scene_shop),
     ("friends", scene_friends),
     ("accounts", scene_accounts),
+    ("accounts_logout", scene_accounts_logout),
     ("dodge_list", scene_dodge_list),
     ("settings", scene_settings_links),
     ("settings_features", scene_settings_features),
@@ -1532,6 +1551,21 @@ fn scene_friends(s: &mut SpotApp) {
             party_info: None,
         },
     ];
+}
+
+fn scene_accounts_logout(s: &mut SpotApp) {
+    scene_accounts(s);
+    s.phase = GamePhase::InGame;
+    s.self_puuid = Some("acc-1".into());
+    s.self_riot_id = Some("Nova#EUW".into());
+    s.events = Some(Arc::new(Mutex::new(vec![RiotEvent::PhaseChanged {
+        phase: GamePhase::WaitingForRiot,
+        self_puuid: None,
+        self_riot_id: None,
+    }])));
+    s.drain_riot_events();
+    assert!(s.self_puuid.is_none() && s.self_riot_id.is_none());
+    assert_eq!(s.saved_accounts.len(), 3);
 }
 
 fn scene_accounts(s: &mut SpotApp) {
