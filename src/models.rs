@@ -225,17 +225,6 @@ pub enum MatchOutcome {
     Unknown,
 }
 
-impl MatchOutcome {
-    pub fn short_label(self) -> &'static str {
-        match self {
-            Self::Win => "W",
-            Self::Loss => "L",
-            Self::Draw => "D",
-            Self::Unknown => "—",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RoundStats {
     pub rounds: u32,

@@ -2,7 +2,7 @@ use rune::{Color, El, ScrollSpec, SurfaceFit, col, el, icon, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit};
 use rune_theme_opencode::icons as oc_icons;
 
-use crate::models::{GamePhase, MatchOutcome, ParticipantRole, ProjectedIdentity, TeamSide};
+use crate::models::{GamePhase, MatchOutcome, MatchSummary, ParticipantRole, ProjectedIdentity, TeamSide};
 use crate::riot::RosterPlayer;
 use crate::ui::state::AppState;
 use crate::ui::theme::{
@@ -86,19 +86,13 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         None => "Level —".to_string(),
     };
 
-    let mut streak = row().gap(5.0).center_y();
-    if s.self_recent_matches.is_empty() {
-        streak = streak.child(
-            text("Open profile to load recent games")
-                .font(ui_style(k, 12.0))
-                .color(k.c.text_faint),
-        );
+    let streak = if s.self_recent_matches.is_empty() {
+        text("Open profile to load recent games")
+            .font(ui_style(k, 12.0))
+            .color(k.c.text_faint)
     } else {
-        streak = streak.child(text("Recent").font(ui_style(k, 12.0)).color(k.c.text_faint));
-        for mt in s.self_recent_matches.iter().take(10) {
-            streak = streak.child(outcome_chip(mt.outcome, k));
-        }
-    }
+        outcome_strip(&s.self_recent_matches[..s.self_recent_matches.len().min(10)], k)
+    };
 
     let self_puuid = s.self_puuid.clone();
     let self_card = col()
@@ -171,8 +165,8 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     .gap(12.0)
                     .center_y()
                     .child(text("Last match").font(ui_style(k, 12.0)).color(k.c.text_faint))
+                    .child(outcome_mark(last.outcome, k))
                     .child(agent_portrait(k, s.agent_image(&last.agent_id), 26.0))
-                    .child(outcome_chip(last.outcome, k))
                     .child(text(map).font(ui_medium_style(k, 13.0)).color(k.c.text_base))
                     .child(text(score_str).font(tabular_style(k, 13.0)).color(k.c.text_base))
                     .child(text(kda).font(tabular_style(k, 13.0)).color(k.c.text_muted)),
@@ -841,19 +835,33 @@ fn roster_player_row(
     row_el
 }
 
-pub fn outcome_chip(outcome: MatchOutcome, k: &Kit) -> El {
-    let (bg, fg, border) = match outcome {
-        MatchOutcome::Win => (k.c.success.bg, k.c.success.fg, k.c.success.border),
-        MatchOutcome::Loss => (k.c.danger.bg, k.c.danger.fg, k.c.danger.border),
-        MatchOutcome::Draw => (k.c.info.bg, k.c.info.fg, k.c.info.border),
-        MatchOutcome::Unknown => (k.c.layer_02, k.c.text_faint, k.c.border_muted),
+pub fn outcome_strip(matches: &[MatchSummary], k: &Kit) -> El {
+    let label = match matches.len() {
+        1 => "Last match".to_string(),
+        n => format!("Last {n} matches"),
     };
-    el().w(22.0)
-        .h(20.0)
+    let mut marks = row().gap(if matches.len() > 16 { 1.0 } else { 2.0 }).center_y();
+    for mt in matches {
+        marks = marks.child(outcome_mark(mt.outcome, k));
+    }
+    row()
         .center_y()
-        .px(6.0)
-        .radius(k.radius.sm)
-        .fill(bg)
-        .border(0.5, border)
-        .child(text(outcome.short_label()).font(ui_medium_style(k, 11.0)).color(fg))
+        .justify_between()
+        .gap(12.0)
+        .child(text(label).font(ui_style(k, 12.0)).color(k.c.text_muted))
+        .child(marks)
+}
+
+/// Keep outcomes distinguishable by shape even without color.
+pub fn outcome_mark(outcome: MatchOutcome, k: &Kit) -> El {
+    use crate::ui::theme::{ICON_DRAW, ICON_LOSS, ICON_WIN};
+    use rune_kit::glyphs;
+
+    let (symbol, tint, label) = match outcome {
+        MatchOutcome::Win => (&ICON_WIN, k.c.success.fg, "Win"),
+        MatchOutcome::Loss => (&ICON_LOSS, k.c.danger.fg, "Loss"),
+        MatchOutcome::Draw => (&ICON_DRAW, k.c.text_muted, "Draw"),
+        MatchOutcome::Unknown => (&glyphs::CLOCK, k.c.text_faint, "Result unavailable"),
+    };
+    icon(symbol, 14.0).color(tint).role("img").label(label)
 }

@@ -5,7 +5,7 @@ use rune_theme_opencode::icons as oc_icons;
 use crate::ui::state::Breakdown;
 use crate::models::{AggregateStats, MatchSummary, ProjectedIdentity, expand_template};
 use crate::platform;
-use crate::ui::live_match::outcome_chip;
+use crate::ui::live_match::{outcome_mark, outcome_strip};
 use crate::ui::state::{InspectorState, Route, SettingsCategory, AppState};
 use crate::ui::theme::{
     DensityMetrics, agent_portrait, rank_icon, tabular_style, ui_medium_style, ui_style,
@@ -419,23 +419,12 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, m: DensityMet
         }
         body = body.child(bar).child(breakdown_table(s, k, &sample, by_agent, active));
     } else {
-        // Recent W/L/D Strip
-        let mut streak = row().gap(5.0).center_y().child(
-            text("Recent")
-                .font(ui_style(k, 12.0))
-                .color(k.c.text_faint),
-        );
-        for mt in ins.matches.iter().take(12) {
-            streak = streak.child(outcome_chip(mt.outcome, k));
+        if !ins.matches.is_empty() {
+            body = body.child(outcome_strip(&ins.matches, k));
+        } else if !ins.loading {
+            body = body.child(text("No competitive matches loaded")
+                .font(ui_style(k, 12.0)).color(k.c.text_faint));
         }
-        if ins.matches.is_empty() && !ins.loading {
-            streak = streak.child(
-                text("No competitive matches loaded")
-                    .font(ui_style(k, 12.0))
-                    .color(k.c.text_faint),
-            );
-        }
-        body = body.child(streak);
 
         // Aligned Tabular Match History (all key stats visible inline per row)
         let mut match_list = col()
@@ -450,7 +439,7 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, m: DensityMet
                     .gap(6.0)
                     .center_y()
                     .fill(k.c.layer_02)
-                    .child(el().w(24.0).child(text("Res").font(ui_style(k, 10.5)).color(k.c.text_faint)))
+                    .child(el().w(14.0))
                     .child(el().grow(1.0).child(text("Map").font(ui_style(k, 10.5)).color(k.c.text_faint)))
                     .child(el().w(40.0).child(text("Score").font(ui_style(k, 10.5)).color(k.c.text_faint)))
                     .child(el().w(58.0).child(text("K/D/A").font(ui_style(k, 10.5)).color(k.c.text_faint)))
@@ -495,7 +484,7 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, m: DensityMet
                 .gap(6.0)
                 .center_y()
                 .hover(k.c.hover)
-                .child(el().w(24.0).center_y().child(outcome_chip(mt.outcome, k)))
+                .child(outcome_mark(mt.outcome, k))
                 .child(
                     row()
                         .grow(1.0)

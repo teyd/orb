@@ -1063,6 +1063,19 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
     ("in_queue", scene_in_queue),
     ("pregame", scene_pregame),
     ("ingame", scene_ingame),
+    ("results_20", |s| {
+        scene_ingame(s);
+        s.settings.match_history_depth = 20;
+        let ins = s.inspector.as_mut().unwrap();
+        ins.matches = ins.matches.iter().cycle().take(20).enumerate().map(|(i, m)| {
+            let mut m = m.clone();
+            m.match_id = format!("fixture-{i}");
+            m
+        }).collect();
+        ins.loaded_count = 20;
+        ins.total_count = 20;
+        ins.page_size = 20;
+    }),
     ("agents", |s| {
         scene_ingame(s);
         s.inspector.as_mut().unwrap().breakdown = Breakdown::Agents;

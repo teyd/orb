@@ -78,6 +78,24 @@ pub fn mono_style(k: &Kit, size: f32) -> TextStyle {
 }
 
 /// Custom 16-unit outline icons matching `rune-theme-opencode`'s stroke grid.
+pub static ICON_WIN: Icon = Icon {
+    name: "result-win",
+    view: 16.0,
+    body: r#"<path d="M3.5 10.25L8 5.75L12.5 10.25" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static ICON_LOSS: Icon = Icon {
+    name: "result-loss",
+    view: 16.0,
+    body: r#"<path d="M3.5 5.75L8 10.25L12.5 5.75" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static ICON_DRAW: Icon = Icon {
+    name: "result-draw",
+    view: 16.0,
+    body: r#"<path d="M3.5 8H12.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
+};
+
 pub static ICON_FLAG: Icon = Icon {
     name: "orb-flag",
     view: 16.0,
