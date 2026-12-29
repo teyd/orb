@@ -96,6 +96,7 @@ pub fn build_ai_agent_prompt(config_path: &str) -> String {
          - `start_minimized`: bool (start minimized to system tray)\n\
          - `diagnostic_logging`: optional bool (defaults on in debug builds only)\n\
          - `auto_updates`: bool (Velopack automatic updates)\n\
+         - `twitch_live_enabled`: bool (default false, opt in to Twitch live detection)\n\
          - `streamer_mode`: bool (default true; masks Incognito players across UI, search, copy, and external links)\n\
          - `window_material`: \"SolidDark\" | \"Mica\" (Windows 11 Mica shell backdrop)\n\
          - `ui_font`: \"Inter\" | \"Segoe UI\" | \"Calibri\" (default Inter)\n\
@@ -160,6 +161,21 @@ mod tests {
             let restored: AppSettings = toml::from_str(&stored).unwrap();
             assert_eq!(restored, settings);
         }
+    }
+
+    #[test]
+    fn privacy_defaults_apply_only_to_missing_preferences() {
+        let defaults = AppSettings::default();
+        assert!(defaults.streamer_mode);
+        assert!(!defaults.twitch_live_enabled);
+        let existing: AppSettings = toml::from_str("autostart = true").unwrap();
+        assert!(existing.streamer_mode);
+        assert!(!existing.twitch_live_enabled);
+        let explicit: AppSettings = toml::from_str(
+            "streamer_mode = false\ntwitch_live_enabled = true"
+        ).unwrap();
+        assert!(!explicit.streamer_mode);
+        assert!(explicit.twitch_live_enabled);
     }
 
     #[test]

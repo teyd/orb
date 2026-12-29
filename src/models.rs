@@ -668,7 +668,6 @@ pub struct AppSettings {
     pub dodge_list_enabled: bool,
     pub rename_history_enabled: bool,
     pub dodge_toast_enabled: bool,
-    #[serde(default = "default_true")]
     pub twitch_live_enabled: bool,
     pub match_history_depth: usize,
     pub external_tools: Vec<ExternalTool>,
@@ -696,7 +695,7 @@ impl Default for AppSettings {
             dodge_list_enabled: true,
             rename_history_enabled: true,
             dodge_toast_enabled: false,
-            twitch_live_enabled: true,
+            twitch_live_enabled: false,
             match_history_depth: 10,
             external_tools: ExternalTool::defaults(),
         }
@@ -883,10 +882,6 @@ impl FriendEntry {
             format!("{}#{}", self.game_name, self.tag_line)
         }
     }
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// Live Twitch stream metadata verified against Twitch GQL (`game.id == "516575"` / VALORANT).
