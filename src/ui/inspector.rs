@@ -1,5 +1,5 @@
 use rune::{El, ScrollSpec, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, Switch, TextInput};
+use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Switch, TextInput};
 use rune_theme_opencode::icons as oc_icons;
 
 use crate::ui::state::Breakdown;
@@ -68,8 +68,9 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, m: DensityMet
     if proj.can_copy_id {
         let id_to_copy = riot_id.clone().unwrap_or_default();
         header_actions = header_actions.child(
-            Button::new("Copy")
-                .variant(ButtonVariant::Ghost)
+            IconButton::new(&oc_icons::COPY)
+                .label("Copy Riot ID")
+                .variant(IconButtonVariant::GhostMuted)
                 .on_press(move |s: &mut AppState| {
                     match platform::copy_to_clipboard(&id_to_copy) {
                         Ok(()) => s.toast_message = Some(format!("Riot ID copied: {id_to_copy}")),
@@ -92,33 +93,35 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, m: DensityMet
         );
     }
     header_actions = header_actions.child(
-        Button::new("×")
-            .variant(ButtonVariant::Ghost)
+        IconButton::new(&oc_icons::CLOSE)
+            .label("Close inspector")
+            .variant(IconButtonVariant::GhostMuted)
             .on_press(|s: &mut AppState| s.close_inspector())
             .build(k),
     );
 
-    let mut title_row = row().gap(8.0).center_y();
-    if proj.is_masked {
-        title_row = title_row
-            .child(
-                text(&proj.display_name)
-                    .font(ui_medium_style(k, 15.0))
-                    .color(k.c.text_muted),
-            )
-            .child(icon(&oc_icons::OUTLINE_EYE_SLASH, 14.0).color(k.c.text_faint));
-    } else {
-        title_row = title_row.child(
+    let mut title_row = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .shrink()
+        .gap(6.0)
+        .center_y()
+        .child(
             text(&proj.display_name)
+                .min_w(0.0)
+                .shrink()
+                .truncate()
                 .font(ui_medium_style(k, 15.0))
-                .color(k.c.text_base),
+                .color(if proj.is_masked { k.c.text_muted } else { k.c.text_base }),
         );
+    if proj.is_masked {
+        title_row = title_row.child(icon(&oc_icons::OUTLINE_EYE_SLASH, 14.0).color(k.c.text_faint));
     }
 
     let header = row()
         .h(48.0)
         .px(16.0)
-        .justify_between()
+        .gap(8.0)
         .center_y()
         .child(title_row)
         .child(header_actions);

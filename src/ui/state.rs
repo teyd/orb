@@ -1063,6 +1063,13 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
     ("in_queue", scene_in_queue),
     ("pregame", scene_pregame),
     ("ingame", scene_ingame),
+    ("long_name", |s| {
+        scene_ingame(s);
+        let player = &mut s.live_match.as_mut().unwrap().players[2];
+        let record = player.record.as_mut().unwrap();
+        record.game_name = "此去泉台招旧部 旌旗十万斩阎罗".into();
+        record.tag_line = "中国人能飞".into();
+    }),
     ("results_20", |s| {
         scene_ingame(s);
         s.settings.match_history_depth = 20;
