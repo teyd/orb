@@ -1009,7 +1009,13 @@ impl AppState {
             std::mem::take(&mut *guard)
         };
 
+        // Flush each rank batch before a possible match or account transition.
+        let mut ranks_changed = false;
         for ev in drained {
+            if ranks_changed && !matches!(&ev, RiotEvent::PlayerRankLoaded { .. }) {
+                self.persist_live_ranks();
+                ranks_changed = false;
+            }
             match ev {
                 RiotEvent::BootstrapLoaded {
                     storage,
@@ -1139,7 +1145,6 @@ impl AppState {
                     puuid,
                     current,
                     peak,
-                    record,
                 } => {
                     if let Some(lm) = &mut self.live_match {
                         for p in &mut lm.players {
@@ -1147,13 +1152,10 @@ impl AppState {
                                 p.current_rank = current.clone();
                                 p.peak_rank = peak.clone();
                                 p.mmr_loading = false;
-                                if let Some(rec) = &record {
-                                    p.record = Some(rec.clone());
-                                }
+                                ranks_changed |= current.is_some();
                             }
                         }
                     }
-                    self.record_live_match_snapshot();
                 }
                 RiotEvent::PlayerHistoryProgress {
                     puuid,
@@ -1262,8 +1264,79 @@ impl AppState {
                 }
             }
         }
+        if ranks_changed {
+            self.persist_live_ranks();
+        }
         true
     }
+
+    // Only the active roster changed. Avoid reloading up to 200 match rosters.
+    fn persist_live_ranks(&mut self) {
+        if self.is_fixture_scene || self.phase != GamePhase::InGame {
+            return;
+        }
+        let (Some(live), Some(account), Some(storage)) =
+            (&self.live_match, &self.self_puuid, &self.storage)
+        else {
+            return;
+        };
+        let Some(saved) = self.recorded_matches.iter_mut().find(|m| {
+            m.match_id == live.match_id && m.self_puuid.eq_ignore_ascii_case(account)
+        }) else {
+            self.record_live_match_snapshot();
+            return;
+        };
+        if saved.finalized {
+            return;
+        }
+        let mut updated = saved.clone();
+        for player in &mut updated.players {
+            if let Some(rank) = live.players.iter()
+                .find(|p| p.puuid.eq_ignore_ascii_case(&player.puuid))
+                .and_then(|p| p.current_rank.as_ref())
+            {
+                player.recorded_tier = Some(rank.tier);
+                player.recorded_rr = rank.rr;
+            }
+        }
+        if updated != *saved
+            && let Ok(mut db) = storage.lock()
+            && db.upsert_recorded_match(&updated).is_ok()
+        {
+            *saved = updated;
+        }
+    }
+}
+
+#[test]
+fn rank_batch_preserves_match_identity_and_final_results() {
+    let mut state = AppState::from_settings(AppSettings::default(), String::new());
+    scene_ingame(&mut state);
+    state.is_fixture_scene = false;
+    let storage = Arc::new(Mutex::new(Storage::open_in_memory().unwrap()));
+    state.storage = Some(storage.clone());
+    state.record_live_match_snapshot();
+    let mut expected = state.recorded_matches[0].clone();
+    let mut rank = state.live_match.as_ref().unwrap().players[0].current_rank.clone().unwrap();
+    let mut events = Vec::new();
+    for player in &mut expected.players {
+        rank.rr = Some(99);
+        player.recorded_tier = Some(rank.tier);
+        player.recorded_rr = rank.rr;
+        events.push(RiotEvent::PlayerRankLoaded {
+            puuid: player.puuid.clone(),
+            current: Some(rank.clone()),
+            peak: None,
+        });
+    }
+    state.events = Some(Arc::new(Mutex::new(events)));
+    assert!(state.drain_riot_events());
+    assert_eq!(state.recorded_matches[0], expected);
+    assert_eq!(storage.lock().unwrap().list_recorded_matches(1).unwrap()[0], expected);
+    state.recorded_matches[0].finalized = true;
+    state.recorded_matches[0].players[0].recorded_rr = Some(42);
+    state.persist_live_ranks();
+    assert_eq!(state.recorded_matches[0].players[0].recorded_rr, Some(42));
 }
 
 /// Deterministic synthetic scenes for headless `--scene <name> --snap <file.png>` verification.

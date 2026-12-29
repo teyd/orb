@@ -112,7 +112,6 @@ pub enum RiotEvent {
         puuid: String,
         current: Option<RankInfo>,
         peak: Option<RankInfo>,
-        record: Option<PlayerRecord>,
     },
     PlayerHistoryProgress {
         puuid: String,
@@ -1851,7 +1850,6 @@ fn enrich_players(
 
         let mmr_fut = {
             let remote = Arc::clone(&remote);
-            let storage = Arc::clone(&storage);
             let auth = auth.clone();
             let seasons = seasons.clone();
             let mmr_cache = mmr_cache.clone();
@@ -1863,10 +1861,6 @@ fn enrich_players(
                 let mut to_fetch = Vec::with_capacity(unique_puuids.len());
                 for puuid in unique_puuids {
                     if let Some((current, peak)) = mmr_cache.get_fresh(&puuid, MMR_CACHE_TTL) {
-                        let rec = storage
-                            .lock()
-                            .ok()
-                            .and_then(|db| db.get_player_record(&puuid).ok().flatten());
                         push_event(
                             &events,
                             &waker,
@@ -1874,7 +1868,6 @@ fn enrich_players(
                                 puuid,
                                 current,
                                 peak,
-                                record: rec,
                             },
                         );
                     } else {
@@ -1886,7 +1879,6 @@ fn enrich_players(
                 let mut fetches = stream::iter(to_fetch)
                     .map(|puuid| {
                         let remote = Arc::clone(&remote);
-                        let storage = Arc::clone(&storage);
                         let auth = auth.clone();
                         let seasons = seasons.clone();
                         let mmr_cache = mmr_cache.clone();
@@ -1913,10 +1905,6 @@ fn enrich_players(
                                             ranks.current.clone(),
                                             ranks.peak.clone(),
                                         );
-                                        let rec = storage
-                                            .lock()
-                                            .ok()
-                                            .and_then(|db| db.get_player_record(&puuid).ok().flatten());
                                         push_event(
                                             &events,
                                             &waker,
@@ -1924,7 +1912,6 @@ fn enrich_players(
                                                 puuid,
                                                 current: ranks.current,
                                                 peak: ranks.peak,
-                                                record: rec,
                                             },
                                         );
                                         break;
@@ -1948,10 +1935,6 @@ fn enrich_players(
                                         if let RiotApiError::RateLimited(secs) = err {
                                             rate_limiter.record_429(secs);
                                         }
-                                        let rec = storage
-                                            .lock()
-                                            .ok()
-                                            .and_then(|db| db.get_player_record(&puuid).ok().flatten());
                                         push_event(
                                             &events,
                                             &waker,
@@ -1959,7 +1942,6 @@ fn enrich_players(
                                                 puuid,
                                                 current: None,
                                                 peak: None,
-                                                record: rec,
                                             },
                                         );
                                         break;
