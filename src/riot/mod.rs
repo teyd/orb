@@ -26,7 +26,7 @@ use crate::riot::local::{
     LocalRiotClient, LockfileData, ShooterLogInfo, connect_local_ws, parse_valorant_private_presence,
 };
 use crate::riot::static_data::{StaticCatalog, download_shop_icons, sync_static_catalog};
-use crate::storage::Storage;
+use crate::storage::{PlayerObservation, Storage};
 
 /// Live roster slot displayed in Agent Select or In-Game.
 #[derive(Debug, Clone)]
@@ -664,7 +664,7 @@ async fn run_service_loop(
                                         last_queue_id = pg.queue_id.clone();
                                     }
                                     let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &mmr_cache, &storage);
-                                    let puuids: Vec<String> = snap.players.iter().map(|p| p.puuid.clone()).collect();
+                                    let roster = snap.players.iter().map(|p| (p.puuid.clone(), p.incognito)).collect();
                                     push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
                                     enrich_players(
                                         &mut session_tasks,
@@ -672,7 +672,7 @@ async fn run_service_loop(
                                         Arc::clone(&storage),
                                         auth.clone(),
                                         seasons.clone(),
-                                        puuids,
+                                        roster,
                                         track_renames,
                                         mmr_cache.clone(),
                                         rate_limiter.clone(),
@@ -687,7 +687,7 @@ async fn run_service_loop(
                                 last_core_match_id = Some(mid.clone());
                                 if let Ok(cg) = remote.get_coregame_match(&auth, &mid).await {
                                     let snap = build_coregame_snapshot(&cg, &auth.self_puuid, &last_queue_id, &mmr_cache, &storage);
-                                    let puuids: Vec<String> = snap.players.iter().map(|p| p.puuid.clone()).collect();
+                                    let roster = snap.players.iter().map(|p| (p.puuid.clone(), p.incognito)).collect();
                                     push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
                                     enrich_players(
                                         &mut session_tasks,
@@ -695,7 +695,7 @@ async fn run_service_loop(
                                         Arc::clone(&storage),
                                         auth.clone(),
                                         seasons.clone(),
-                                        puuids,
+                                        roster,
                                         track_renames,
                                         mmr_cache.clone(),
                                         rate_limiter.clone(),
@@ -800,34 +800,9 @@ async fn run_service_loop(
                                 rate_c.record_429(*secs);
                             }
                             if let Ok(entries) = result {
-                                let now = Utc::now().timestamp();
-                                let mut resolved = Vec::with_capacity(entries.len());
-                                if let Ok(mut db) = storage_c.lock() {
-                                    for e in entries {
-                                        let (gname, gtag) = if !e.game_name.is_empty() {
-                                            (e.game_name.as_str(), e.tag_line.as_str())
-                                        } else if let Some((n, t)) = e.display_name.split_once('#')
-                                        {
-                                            (n, t)
-                                        } else {
-                                            (e.display_name.as_str(), "")
-                                        };
-                                        if gname.is_empty() {
-                                            continue;
-                                        }
-                                        let _ = db.observe_player(
-                                            &e.subject,
-                                            gname,
-                                            gtag,
-                                            false,
-                                            now,
-                                            tr,
-                                        );
-                                        if let Ok(Some(rec)) = db.get_player_record(&e.subject) {
-                                            resolved.push(rec);
-                                        }
-                                    }
-                                }
+                                let resolved = storage_c.lock().map(|mut db| {
+                                    save_names(&mut db, &entries, &HashMap::new(), tr)
+                                }).unwrap_or_default();
                                 if !resolved.is_empty() {
                                     push_event(
                                         &events_c,
@@ -1179,7 +1154,7 @@ async fn run_service_loop(
                                                 last_queue_id = pg.queue_id.clone();
                                             }
                                             let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &mmr_cache, &storage);
-                                            let puuids: Vec<String> = snap.players.iter().map(|p| p.puuid.clone()).collect();
+                                            let roster = snap.players.iter().map(|p| (p.puuid.clone(), p.incognito)).collect();
                                             push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
                                             enrich_players(
                                                 &mut session_tasks,
@@ -1187,7 +1162,7 @@ async fn run_service_loop(
                                                 Arc::clone(&storage),
                                                 auth.clone(),
                                                 seasons.clone(),
-                                                puuids,
+                                                roster,
                                                 track_renames,
                                                 mmr_cache.clone(),
                                                 rate_limiter.clone(),
@@ -1211,7 +1186,7 @@ async fn run_service_loop(
                                         last_core_match_id = Some(mid.clone());
                                         if let Ok(cg) = remote.get_coregame_match(auth, &mid).await {
                                             let snap = build_coregame_snapshot(&cg, &auth.self_puuid, &last_queue_id, &mmr_cache, &storage);
-                                            let puuids: Vec<String> = snap.players.iter().map(|p| p.puuid.clone()).collect();
+                                            let roster = snap.players.iter().map(|p| (p.puuid.clone(), p.incognito)).collect();
                                             push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
                                             enrich_players(
                                                 &mut session_tasks,
@@ -1219,7 +1194,7 @@ async fn run_service_loop(
                                                 Arc::clone(&storage),
                                                 auth.clone(),
                                                 seasons.clone(),
-                                                puuids,
+                                                roster,
                                                 track_renames,
                                                 mmr_cache.clone(),
                                                 rate_limiter.clone(),
@@ -1764,6 +1739,59 @@ async fn load_friends_with_presences(
     list
 }
 
+fn save_names(
+    db: &mut Storage,
+    entries: &[api::NameServiceEntry],
+    privacy: &HashMap<String, Option<bool>>,
+    track_renames: bool,
+) -> Vec<PlayerRecord> {
+    let now = Utc::now().timestamp();
+    let mut batch = Vec::with_capacity(entries.len());
+    for e in entries {
+        let (game_name, tag_line) = if e.game_name.is_empty() {
+            e.display_name.split_once('#').unwrap_or((&e.display_name, ""))
+        } else {
+            (e.game_name.as_str(), e.tag_line.as_str())
+        };
+        let flag = privacy.get(&e.subject.to_ascii_lowercase()).copied().flatten();
+        if e.subject.is_empty() || (game_name.is_empty() && flag.is_none()) {
+            continue;
+        }
+        // A historical name lookup contains no information about the player's privacy.
+        let incognito = match flag {
+            Some(value) => value,
+            None => match db.get_player_record(&e.subject) {
+                Ok(record) => record.is_some_and(|r| r.last_incognito),
+                Err(_) => continue,
+            },
+        };
+        batch.push(PlayerObservation { puuid: &e.subject, game_name, tag_line, incognito, seen_at: now });
+    }
+    if db.observe_players(&batch, track_renames).is_err() {
+        warn!("Could not save player name batch");
+        return Vec::new();
+    }
+    batch.iter().filter_map(|p| db.get_player_record(p.puuid).ok().flatten()).collect()
+}
+
+#[test]
+fn name_refresh_preserves_privacy_until_next_roster_observation() {
+    let mut db = Storage::open_in_memory().unwrap();
+    let mut entries = [api::NameServiceEntry {
+        subject: "Player-A".into(), display_name: "Old#EU".into(),
+        game_name: String::new(), tag_line: String::new(),
+    }];
+    let mut flags = HashMap::from([("player-a".into(), Some(true))]);
+    assert!(save_names(&mut db, &entries, &flags, true)[0].last_incognito);
+    entries[0].display_name = "New#EU".into();
+    let result = save_names(&mut db, &entries, &HashMap::new(), true);
+    assert!(result[0].last_incognito);
+    assert_eq!(result[0].riot_id(), "New#EU");
+    assert_eq!(result[0].previous_aliases.len(), 1);
+    flags.insert("player-a".into(), Some(false));
+    assert!(!save_names(&mut db, &entries, &flags, true)[0].last_incognito);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn enrich_players(
     session_tasks: &mut tokio::task::JoinSet<()>,
@@ -1771,7 +1799,7 @@ fn enrich_players(
     storage: Arc<Mutex<Storage>>,
     auth: RiotSessionAuth,
     seasons: SeasonMetadata,
-    puuids: Vec<String>,
+    roster: Vec<(String, Option<bool>)>,
     track_renames: bool,
     mmr_cache: MmrTtlCache,
     rate_limiter: SharedRateLimiter,
@@ -1780,11 +1808,15 @@ fn enrich_players(
 ) {
     session_tasks.spawn(async move {
         // Deduplicate PUUIDs case-insensitively while preserving roster order.
-        let mut seen = HashSet::with_capacity(puuids.len());
-        let unique_puuids: Vec<String> = puuids
-            .into_iter()
-            .filter(|p| seen.insert(p.to_ascii_lowercase()))
-            .collect();
+        let mut privacy = HashMap::with_capacity(roster.len());
+        let mut unique_puuids = Vec::with_capacity(roster.len());
+        for (puuid, flag) in roster {
+            let key = puuid.to_ascii_lowercase();
+            if !privacy.contains_key(&key) {
+                unique_puuids.push(puuid);
+            }
+            privacy.entry(key).and_modify(|v: &mut Option<bool>| *v = (*v).max(flag)).or_insert(flag);
+        }
 
         // Overlap name-service batch resolution and concurrent MMR fetching on the shared HTTP/2 pool.
         let names_fut = {
@@ -1816,30 +1848,9 @@ fn enrich_players(
                     }
                 };
                 if let Some(entries) = entries_opt {
-                    let now = Utc::now().timestamp();
-                    let mut resolved_records = Vec::with_capacity(entries.len());
-                    if let Ok(mut db) = storage.lock() {
-                        for e in entries {
-                            let (gname, gtag) = if !e.game_name.is_empty() {
-                                (e.game_name.as_str(), e.tag_line.as_str())
-                            } else if let Some((n, t)) = e.display_name.split_once('#') {
-                                (n, t)
-                            } else {
-                                (e.display_name.as_str(), "")
-                            };
-                            let _ = db.observe_player(
-                                &e.subject,
-                                gname,
-                                gtag,
-                                false,
-                                now,
-                                track_renames,
-                            );
-                            if let Ok(Some(rec)) = db.get_player_record(&e.subject) {
-                                resolved_records.push(rec);
-                            }
-                        }
-                    }
+                    let resolved_records = storage.lock().map(|mut db| {
+                        save_names(&mut db, &entries, &privacy, track_renames)
+                    }).unwrap_or_default();
                     if !resolved_records.is_empty() {
                         push_event(&events, &waker, RiotEvent::NamesResolved(resolved_records));
                     }

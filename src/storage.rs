@@ -275,33 +275,59 @@ impl Storage {
         seen_at: i64,
         track_renames: bool,
     ) -> Result<()> {
-        let puuid = puuid.to_ascii_lowercase();
-        let tx = self.conn.transaction()?;
-        tx.execute(
-            "
-            INSERT INTO players (puuid, game_name, tag_line, last_incognito, last_seen_at)
-            VALUES (?1, ?2, ?3, ?4, ?5)
-            ON CONFLICT(puuid) DO UPDATE SET
-                game_name = CASE WHEN excluded.game_name != '' THEN excluded.game_name ELSE players.game_name END,
-                tag_line  = CASE WHEN excluded.tag_line  != '' THEN excluded.tag_line  ELSE players.tag_line  END,
-                last_incognito = excluded.last_incognito,
-                last_seen_at   = MAX(players.last_seen_at, excluded.last_seen_at)
-            ",
-            params![&puuid, game_name, tag_line, i32::from(incognito), seen_at],
-        )?;
+        self.observe_players(
+            &[PlayerObservation {
+                puuid,
+                game_name,
+                tag_line,
+                incognito,
+                seen_at,
+            }],
+            track_renames,
+        )
+    }
 
-        if track_renames && !game_name.is_empty() {
-            tx.execute(
-                "
-                INSERT INTO riot_id_history (puuid, game_name, tag_line, first_seen_at, last_seen_at)
-                VALUES (?1, ?2, ?3, ?4, ?4)
-                ON CONFLICT(puuid, game_name, tag_line) DO UPDATE SET
-                    last_seen_at = MAX(riot_id_history.last_seen_at, excluded.last_seen_at)
-                ",
-                params![&puuid, game_name, tag_line, seen_at],
-            )?;
+    /// Upsert a batch of player observations in a single transaction.
+    ///
+    /// Use this instead of calling [`Self::observe_player`] in a loop when resolving a lobby
+    /// or name batch; duplicate PUUIDs are folded in order exactly like sequential calls.
+    pub fn observe_players(
+        &mut self,
+        observations: &[PlayerObservation<'_>],
+        track_renames: bool,
+    ) -> Result<()> {
+        if observations.is_empty() {
+            return Ok(());
         }
-
+        let tx = self.conn.transaction()?;
+        {
+            let mut player_stmt = tx.prepare_cached(UPSERT_PLAYER_SQL)?;
+            let mut alias_stmt = if track_renames {
+                Some(tx.prepare_cached(UPSERT_ALIAS_SQL)?)
+            } else {
+                None
+            };
+            for obs in observations {
+                let puuid = obs.puuid.to_ascii_lowercase();
+                player_stmt.execute(params![
+                    &puuid,
+                    obs.game_name,
+                    obs.tag_line,
+                    i32::from(obs.incognito),
+                    obs.seen_at,
+                ])?;
+                if let Some(alias_stmt) = alias_stmt.as_mut()
+                    && !obs.game_name.is_empty()
+                {
+                    alias_stmt.execute(params![
+                        &puuid,
+                        obs.game_name,
+                        obs.tag_line,
+                        obs.seen_at
+                    ])?;
+                }
+            }
+        }
         tx.commit()?;
         Ok(())
     }
@@ -309,29 +335,29 @@ impl Storage {
     /// Flag or update a player on the local Dodge List (Yes/No + optional note).
     pub fn set_dodge(&mut self, puuid: &str, note: &str, now: i64) -> Result<DodgeEntry> {
         let tx = self.conn.transaction()?;
-        // Ensure parent player row exists even if flagged before full name resolution.
-        tx.execute(
-            "
-            INSERT OR IGNORE INTO players (puuid, game_name, tag_line, last_incognito, last_seen_at)
-            VALUES (?1, '', '', 0, ?2)
-            ",
-            params![puuid, now],
-        )?;
-        tx.execute(
-            "
-            INSERT INTO dodge_list (puuid, reason, note, created_at, updated_at)
-            VALUES (?1, '', ?2, ?3, ?3)
-            ON CONFLICT(puuid) DO UPDATE SET
-                note = excluded.note,
-                updated_at = excluded.updated_at
-            ",
-            params![puuid, note, now],
-        )?;
-        let created_at: i64 = tx.query_row(
-            "SELECT created_at FROM dodge_list WHERE puuid = ?1",
-            params![puuid],
-            |row| row.get(0),
-        )?;
+        {
+            // Ensure parent player row exists even if flagged before full name resolution.
+            let mut ensure_player = tx.prepare_cached(
+                "
+                INSERT OR IGNORE INTO players (puuid, game_name, tag_line, last_incognito, last_seen_at)
+                VALUES (?1, '', '', 0, ?2)
+                ",
+            )?;
+            ensure_player.execute(params![puuid, now])?;
+        }
+        let created_at: i64 = {
+            let mut upsert = tx.prepare_cached(
+                "
+                INSERT INTO dodge_list (puuid, reason, note, created_at, updated_at)
+                VALUES (?1, '', ?2, ?3, ?3)
+                ON CONFLICT(puuid) DO UPDATE SET
+                    note = excluded.note,
+                    updated_at = excluded.updated_at
+                RETURNING created_at
+                ",
+            )?;
+            upsert.query_row(params![puuid, note, now], |row| row.get(0))?
+        };
         tx.commit()?;
 
         Ok(DodgeEntry {
@@ -344,97 +370,100 @@ impl Storage {
 
     /// Remove a player from the local Dodge List, returning the removed entry for Undo support.
     pub fn remove_dodge(&mut self, puuid: &str) -> Result<Option<DodgeEntry>> {
-        let existing = self.get_dodge(puuid)?;
-        if existing.is_some() {
-            self.conn
-                .execute("DELETE FROM dodge_list WHERE puuid = ?1", params![puuid])?;
-        }
-        Ok(existing)
+        let mut stmt = self.conn.prepare_cached(
+            "
+            DELETE FROM dodge_list
+            WHERE puuid = ?1
+            RETURNING puuid, note, created_at, updated_at
+            ",
+        )?;
+        stmt.query_row(params![puuid], |row| {
+            Ok(DodgeEntry {
+                puuid: row.get(0)?,
+                note: row.get(1)?,
+                created_at: row.get(2)?,
+                updated_at: row.get(3)?,
+            })
+        })
+        .optional()
+        .map_err(StorageError::from)
     }
 
     pub fn get_dodge(&self, puuid: &str) -> Result<Option<DodgeEntry>> {
-        self.conn
-            .query_row(
-                "SELECT puuid, note, created_at, updated_at FROM dodge_list WHERE puuid = ?1",
-                params![puuid],
-                |row| {
-                    Ok(DodgeEntry {
-                        puuid: row.get(0)?,
-                        note: row.get(1)?,
-                        created_at: row.get(2)?,
-                        updated_at: row.get(3)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(StorageError::from)
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT puuid, note, created_at, updated_at FROM dodge_list WHERE puuid = ?1",
+        )?;
+        stmt.query_row(params![puuid], |row| {
+            Ok(DodgeEntry {
+                puuid: row.get(0)?,
+                note: row.get(1)?,
+                created_at: row.get(2)?,
+                updated_at: row.get(3)?,
+            })
+        })
+        .optional()
+        .map_err(StorageError::from)
     }
 
     /// Fetch a full player record including previous aliases (excluding the current Riot ID) and Dodge List status.
     pub fn get_player_record(&self, puuid: &str) -> Result<Option<PlayerRecord>> {
         let puuid_norm = puuid.to_ascii_lowercase();
-        let base = self
-            .conn
-            .query_row(
-                "SELECT puuid, game_name, tag_line, last_incognito, last_seen_at FROM players WHERE LOWER(puuid) = ?1",
-                params![puuid_norm],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, i32>(3)? != 0,
-                        row.get::<_, i64>(4)?,
-                    ))
-                },
-            )
-            .optional()?;
-
-        let Some((puuid, game_name, tag_line, last_incognito, last_seen_at)) = base else {
-            return Ok(None);
-        };
-
-        let previous_aliases = self.previous_aliases_for(&puuid, &game_name, &tag_line)?;
-        let dodge = self.get_dodge(&puuid)?;
-
-        Ok(Some(PlayerRecord {
-            puuid,
-            game_name,
-            tag_line,
-            last_incognito,
-            last_seen_at,
-            previous_aliases,
-            dodge,
-        }))
-    }
-
-    fn previous_aliases_for(
-        &self,
-        puuid: &str,
-        current_name: &str,
-        current_tag: &str,
-    ) -> Result<Vec<AliasObservation>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "
-            SELECT game_name, tag_line, first_seen_at, last_seen_at
-            FROM riot_id_history
-            WHERE puuid = ?1 AND NOT (game_name = ?2 AND tag_line = ?3)
-            ORDER BY last_seen_at DESC
+            SELECT p.puuid, p.game_name, p.tag_line, p.last_incognito, p.last_seen_at,
+                   h.game_name, h.tag_line, h.first_seen_at, h.last_seen_at,
+                   d.note, d.created_at, d.updated_at
+            FROM players p
+            LEFT JOIN riot_id_history h
+              ON h.puuid = p.puuid
+             AND NOT (h.game_name = p.game_name AND h.tag_line = p.tag_line)
+            LEFT JOIN dodge_list d ON d.puuid = p.puuid
+            WHERE LOWER(p.puuid) = ?1
             ",
         )?;
-        let rows = stmt.query_map(params![puuid, current_name, current_tag], |row| {
-            Ok(AliasObservation {
-                game_name: row.get(0)?,
-                tag_line: row.get(1)?,
-                first_seen_at: row.get(2)?,
-                last_seen_at: row.get(3)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for item in rows {
-            out.push(item?);
+        let mut rows = stmt.query(params![puuid_norm])?;
+        let mut record: Option<PlayerRecord> = None;
+        while let Some(row) = rows.next()? {
+            if record.is_none() {
+                let puuid: String = row.get(0)?;
+                let dodge = match row.get::<_, Option<String>>(9)? {
+                    Some(note) => Some(DodgeEntry {
+                        puuid: puuid.clone(),
+                        note,
+                        created_at: row.get(10)?,
+                        updated_at: row.get(11)?,
+                    }),
+                    None => None,
+                };
+                record = Some(PlayerRecord {
+                    puuid,
+                    game_name: row.get(1)?,
+                    tag_line: row.get(2)?,
+                    last_incognito: row.get::<_, i32>(3)? != 0,
+                    last_seen_at: row.get(4)?,
+                    previous_aliases: Vec::new(),
+                    dodge,
+                });
+            }
+            if let Some(game_name) = row.get::<_, Option<String>>(5)? {
+                record
+                    .as_mut()
+                    .expect("record initialized on first row")
+                    .previous_aliases
+                    .push(AliasObservation {
+                        game_name,
+                        tag_line: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                        first_seen_at: row.get(7)?,
+                        last_seen_at: row.get(8)?,
+                    });
+            }
         }
-        Ok(out)
+        if let Some(record) = &mut record {
+            record
+                .previous_aliases
+                .sort_by(|a, b| b.last_seen_at.cmp(&a.last_seen_at));
+        }
+        Ok(record)
     }
 
     /// List all flagged players in a single batched query (no N+1).
@@ -444,7 +473,7 @@ impl Storage {
             SELECT p.puuid, p.game_name, p.tag_line, p.last_incognito, p.last_seen_at,
                    d.note, d.created_at, d.updated_at
             FROM dodge_list d
-            JOIN players p ON p.puuid = d.puuid
+            CROSS JOIN players p ON p.puuid = d.puuid
             ORDER BY d.updated_at DESC, p.puuid ASC
             ",
         )?;
@@ -516,23 +545,26 @@ impl Storage {
                 SELECT puuid, game_name, tag_line, first_seen_at, last_seen_at
                 FROM riot_id_history
                 WHERE puuid IN (SELECT value FROM json_each(?1))
-                ORDER BY last_seen_at DESC
                 ",
             )?;
             let mut aliases_by_puuid: HashMap<String, Vec<AliasObservation>> = HashMap::new();
             let mut alias_rows = alias_stmt.query([keys_json])?;
             while let Some(row) = alias_rows.next()? {
                 let puuid: String = row.get(0)?;
-                aliases_by_puuid.entry(puuid).or_default().push(AliasObservation {
-                    game_name: row.get(1)?,
-                    tag_line: row.get(2)?,
-                    first_seen_at: row.get(3)?,
-                    last_seen_at: row.get(4)?,
-                });
+                aliases_by_puuid
+                    .entry(puuid)
+                    .or_default()
+                    .push(AliasObservation {
+                        game_name: row.get(1)?,
+                        tag_line: row.get(2)?,
+                        first_seen_at: row.get(3)?,
+                        last_seen_at: row.get(4)?,
+                    });
             }
             for rec in &mut records {
                 if let Some(mut aliases) = aliases_by_puuid.remove(&rec.puuid) {
                     aliases.retain(|a| a.game_name != rec.game_name || a.tag_line != rec.tag_line);
+                    aliases.sort_by(|a, b| b.last_seen_at.cmp(&a.last_seen_at));
                     rec.previous_aliases = aliases;
                 }
             }
@@ -580,6 +612,18 @@ impl Storage {
                 session_saved_at   = CASE WHEN excluded.session_blob_dpapi IS NOT NULL THEN excluded.last_used_at ELSE accounts.session_saved_at END,
                 rank_updated_at    = CASE WHEN excluded.current_tier IS NOT NULL THEN excluded.last_used_at ELSE accounts.rank_updated_at END,
                 last_used_at       = MAX(accounts.last_used_at, excluded.last_used_at)
+            WHERE (excluded.game_name != '' AND excluded.game_name != accounts.game_name)
+               OR (excluded.tag_line != '' AND excluded.tag_line != accounts.tag_line)
+               OR (excluded.region != '' AND excluded.region != accounts.region)
+               OR (excluded.shard != '' AND excluded.shard != accounts.shard)
+               OR (excluded.account_level IS NOT NULL AND excluded.account_level IS NOT accounts.account_level)
+               OR (excluded.current_tier IS NOT NULL AND excluded.current_tier IS NOT accounts.current_tier)
+               OR (excluded.current_rr IS NOT NULL AND excluded.current_rr IS NOT accounts.current_rr)
+               OR (excluded.peak_tier IS NOT NULL AND excluded.peak_tier IS NOT accounts.peak_tier)
+               OR (excluded.session_blob_dpapi IS NOT NULL AND excluded.session_blob_dpapi IS NOT accounts.session_blob_dpapi)
+               OR (excluded.session_blob_dpapi IS NOT NULL AND accounts.session_saved_at IS NOT excluded.last_used_at)
+               OR (excluded.current_tier IS NOT NULL AND accounts.rank_updated_at IS NOT excluded.last_used_at)
+               OR excluded.last_used_at > accounts.last_used_at
             ",
         )?;
         stmt.execute(params![
@@ -659,15 +703,26 @@ impl Storage {
         raw_json: &[u8],
         cached_at: i64,
     ) -> Result<()> {
+        let exists: Option<i64> = self
+            .conn
+            .prepare_cached("SELECT 1 FROM match_cache WHERE match_id = ?1")?
+            .query_row(params![match_id], |row| row.get(0))
+            .optional()?;
+        if exists.is_some() {
+            return Ok(());
+        }
         let compressed = zstd::bulk::compress(raw_json, 3)?;
-        self.conn.execute(
-            "
-            INSERT INTO match_cache (match_id, queue_id, started_at, payload_zstd, cached_at)
-            VALUES (?1, ?2, ?3, ?4, ?5)
-            ON CONFLICT(match_id) DO NOTHING
-            ",
-            params![match_id, queue_id, started_at, compressed, cached_at],
-        )?;
+        self.conn
+            .prepare_cached(
+                "
+                INSERT INTO match_cache (match_id, queue_id, started_at, payload_zstd, cached_at)
+                VALUES (?1, ?2, ?3, ?4, ?5)
+                ON CONFLICT(match_id) DO NOTHING
+                ",
+            )?
+            .execute(params![
+                match_id, queue_id, started_at, compressed, cached_at
+            ])?;
         Ok(())
     }
 
@@ -675,11 +730,8 @@ impl Storage {
     pub fn get_match_payload(&self, match_id: &str) -> Result<Option<Vec<u8>>> {
         let blob: Option<Vec<u8>> = self
             .conn
-            .query_row(
-                "SELECT payload_zstd FROM match_cache WHERE match_id = ?1",
-                params![match_id],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT payload_zstd FROM match_cache WHERE match_id = ?1")?
+            .query_row(params![match_id], |row| row.get(0))
             .optional()?;
         match blob {
             Some(bytes) => {
@@ -691,7 +743,7 @@ impl Storage {
         }
     }
 
-    /// Batch-fetch zstd-compressed match payloads in a single SQLite `IN (...)` query so callers
+    /// Batch-fetch zstd-compressed match payloads in a single cached `json_each` query so callers
     /// can drop the `Storage` lock before running CPU-bound zstd decompression and JSON parsing.
     pub fn get_match_payloads_compressed_batch(
         &self,
@@ -700,27 +752,24 @@ impl Storage {
         if match_ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let placeholders = vec!["?"; match_ids.len()].join(", ");
-        let sql = format!(
-            "SELECT match_id, payload_zstd FROM match_cache WHERE match_id IN ({placeholders})"
-        );
-        let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(match_ids.iter()), |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-        })?;
+        let keys_json = serde_json::to_string(match_ids)?;
+        let mut stmt = self.conn.prepare_cached(
+            "
+            SELECT match_id, payload_zstd
+            FROM match_cache
+            WHERE match_id IN (SELECT value FROM json_each(?1))
+            ",
+        )?;
+        let mut rows = stmt.query(params_from_iter([keys_json]))?;
         let mut out = HashMap::with_capacity(match_ids.len());
-        for item in rows {
-            let (id, blob) = item?;
-            out.insert(id, blob);
+        while let Some(row) = rows.next()? {
+            out.insert(row.get(0)?, row.get(1)?);
         }
         Ok(out)
     }
 
     /// Batch-fetch and decompress cached match-details JSON payloads in a single SQLite query.
-    pub fn get_match_payloads_batch(
-        &self,
-        match_ids: &[&str],
-    ) -> Result<HashMap<String, Vec<u8>>> {
+    pub fn get_match_payloads_batch(&self, match_ids: &[&str]) -> Result<HashMap<String, Vec<u8>>> {
         let compressed = self.get_match_payloads_compressed_batch(match_ids)?;
         let mut out = HashMap::with_capacity(compressed.len());
         for (id, blob) in compressed {
@@ -738,7 +787,7 @@ impl Storage {
         payload_json: &str,
         updated_at: i64,
     ) -> Result<()> {
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             "
             INSERT INTO static_cache (cache_key, manifest_id, payload_json, updated_at)
             VALUES (?1, ?2, ?3, ?4)
@@ -746,31 +795,31 @@ impl Storage {
                 manifest_id = excluded.manifest_id,
                 payload_json = excluded.payload_json,
                 updated_at = excluded.updated_at
+            WHERE static_cache.manifest_id != excluded.manifest_id
+               OR static_cache.payload_json != excluded.payload_json
+               OR static_cache.updated_at != excluded.updated_at
             ",
-            params![cache_key, manifest_id, payload_json, updated_at],
         )?;
+        stmt.execute(params![cache_key, manifest_id, payload_json, updated_at])?;
         Ok(())
     }
 
     pub fn get_static_cache(&self, cache_key: &str) -> Result<Option<(String, String, i64)>> {
-        self.conn
-            .query_row(
-                "SELECT manifest_id, payload_json, updated_at FROM static_cache WHERE cache_key = ?1",
-                params![cache_key],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()
-            .map_err(StorageError::from)
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT manifest_id, payload_json, updated_at FROM static_cache WHERE cache_key = ?1",
+        )?;
+        stmt.query_row(params![cache_key], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()
+        .map_err(StorageError::from)
     }
 
     pub fn load_settings(&self) -> Result<AppSettings> {
         let json: Option<String> = self
             .conn
-            .query_row(
-                "SELECT value_json FROM settings WHERE key = 'app_settings'",
-                [],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT value_json FROM settings WHERE key = 'app_settings'")?
+            .query_row([], |row| row.get(0))
             .optional()?;
         match json {
             Some(raw) => Ok(serde_json::from_str(&raw)?),
@@ -780,14 +829,15 @@ impl Storage {
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {
         let raw = serde_json::to_string(settings)?;
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             "
             INSERT INTO settings (key, value_json)
             VALUES ('app_settings', ?1)
             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json
+            WHERE settings.value_json != excluded.value_json
             ",
-            params![raw],
         )?;
+        stmt.execute(params![raw])?;
         Ok(())
     }
 
@@ -805,7 +855,7 @@ impl Storage {
             MatchOutcome::Draw => "Draw",
             MatchOutcome::Unknown => "Unknown",
         };
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             "
             INSERT INTO recorded_matches (
                 match_id, self_puuid, self_riot_id, map_id, queue_id, server_label,
@@ -829,28 +879,43 @@ impl Storage {
                 self_assists  = COALESCE(excluded.self_assists, recorded_matches.self_assists),
                 finalized     = MAX(recorded_matches.finalized, excluded.finalized),
                 roster_json   = CASE WHEN excluded.roster_json != '[]' THEN excluded.roster_json ELSE recorded_matches.roster_json END
+            WHERE (excluded.self_riot_id != '' AND excluded.self_riot_id != recorded_matches.self_riot_id)
+               OR (excluded.map_id != '' AND excluded.map_id != recorded_matches.map_id)
+               OR (excluded.queue_id != '' AND excluded.queue_id != recorded_matches.queue_id)
+               OR (excluded.server_label != '' AND excluded.server_label != recorded_matches.server_label)
+               OR excluded.is_ffa != recorded_matches.is_ffa
+               OR (excluded.self_team != 'Unknown' AND excluded.self_team != recorded_matches.self_team)
+               OR (excluded.self_agent_id != '' AND excluded.self_agent_id != recorded_matches.self_agent_id)
+               OR (excluded.outcome != 'Unknown' AND excluded.outcome != recorded_matches.outcome)
+               OR (excluded.ally_rounds IS NOT NULL AND excluded.ally_rounds IS NOT recorded_matches.ally_rounds)
+               OR (excluded.enemy_rounds IS NOT NULL AND excluded.enemy_rounds IS NOT recorded_matches.enemy_rounds)
+               OR (excluded.self_kills IS NOT NULL AND excluded.self_kills IS NOT recorded_matches.self_kills)
+               OR (excluded.self_deaths IS NOT NULL AND excluded.self_deaths IS NOT recorded_matches.self_deaths)
+               OR (excluded.self_assists IS NOT NULL AND excluded.self_assists IS NOT recorded_matches.self_assists)
+               OR excluded.finalized > recorded_matches.finalized
+               OR (excluded.roster_json != '[]' AND excluded.roster_json != recorded_matches.roster_json)
             ",
-            params![
-                rec.match_id,
-                self_puuid,
-                rec.self_riot_id,
-                rec.map_id,
-                rec.queue_id,
-                rec.server_label,
-                i32::from(rec.is_ffa),
-                team_str,
-                rec.self_agent_id,
-                outcome_str,
-                rec.ally_rounds.map(|v| v as i64),
-                rec.enemy_rounds.map(|v| v as i64),
-                rec.self_kills.map(|v| v as i64),
-                rec.self_deaths.map(|v| v as i64),
-                rec.self_assists.map(|v| v as i64),
-                rec.started_at,
-                i32::from(rec.finalized),
-                roster_json,
-            ],
         )?;
+        stmt.execute(params![
+            rec.match_id,
+            self_puuid,
+            rec.self_riot_id,
+            rec.map_id,
+            rec.queue_id,
+            rec.server_label,
+            i32::from(rec.is_ffa),
+            team_str,
+            rec.self_agent_id,
+            outcome_str,
+            rec.ally_rounds.map(|v| v as i64),
+            rec.enemy_rounds.map(|v| v as i64),
+            rec.self_kills.map(|v| v as i64),
+            rec.self_deaths.map(|v| v as i64),
+            rec.self_assists.map(|v| v as i64),
+            rec.started_at,
+            i32::from(rec.finalized),
+            roster_json,
+        ])?;
         Ok(())
     }
 
@@ -932,7 +997,7 @@ impl Storage {
         let keys = serde_json::to_string(&missing.keys().collect::<Vec<_>>())?;
         let mut stmt = self.conn.prepare_cached(
             "SELECT puuid, game_name, tag_line FROM players
-             WHERE puuid IN (SELECT value FROM json_each(?1))",
+             WHERE LOWER(puuid) IN (SELECT value FROM json_each(?1))",
         )?;
         let mut rows = stmt.query([keys])?;
         while let Some(row) = rows.next()? {
@@ -947,7 +1012,7 @@ impl Storage {
             } else {
                 format!("{name}#{tag}")
             };
-            if let Some(players) = missing.remove(&puuid) {
+            if let Some(players) = missing.remove(&puuid.to_ascii_lowercase()) {
                 for player in players {
                     player.riot_id = Some(id.clone());
                 }
@@ -956,6 +1021,39 @@ impl Storage {
         Ok(())
     }
 }
+
+/// A single player observation for [`Storage::observe_players`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerObservation<'a> {
+    pub puuid: &'a str,
+    pub game_name: &'a str,
+    pub tag_line: &'a str,
+    pub incognito: bool,
+    pub seen_at: i64,
+}
+
+// Conditional `WHERE` clauses keep repeated observations from rewriting unchanged rows/pages.
+const UPSERT_PLAYER_SQL: &str = "
+    INSERT INTO players (puuid, game_name, tag_line, last_incognito, last_seen_at)
+    VALUES (?1, ?2, ?3, ?4, ?5)
+    ON CONFLICT(puuid) DO UPDATE SET
+        game_name = CASE WHEN excluded.game_name != '' THEN excluded.game_name ELSE players.game_name END,
+        tag_line  = CASE WHEN excluded.tag_line  != '' THEN excluded.tag_line  ELSE players.tag_line  END,
+        last_incognito = excluded.last_incognito,
+        last_seen_at   = MAX(players.last_seen_at, excluded.last_seen_at)
+    WHERE (excluded.game_name != '' AND players.game_name != excluded.game_name)
+       OR (excluded.tag_line  != '' AND players.tag_line  != excluded.tag_line)
+       OR players.last_incognito != excluded.last_incognito
+       OR excluded.last_seen_at > players.last_seen_at
+";
+
+const UPSERT_ALIAS_SQL: &str = "
+    INSERT INTO riot_id_history (puuid, game_name, tag_line, first_seen_at, last_seen_at)
+    VALUES (?1, ?2, ?3, ?4, ?4)
+    ON CONFLICT(puuid, game_name, tag_line) DO UPDATE SET
+        last_seen_at = MAX(riot_id_history.last_seen_at, excluded.last_seen_at)
+    WHERE excluded.last_seen_at > riot_id_history.last_seen_at
+";
 
 #[cfg(test)]
 mod tests {
@@ -1013,8 +1111,14 @@ mod tests {
             .get_match_payloads_batch(&["m-123", "m-missing", "m-456"])
             .unwrap();
         assert_eq!(batch.len(), 2);
-        assert_eq!(batch.get("m-123").map(Vec::as_slice), Some(payload.as_slice()));
-        assert_eq!(batch.get("m-456").map(Vec::as_slice), Some(payload2.as_slice()));
+        assert_eq!(
+            batch.get("m-123").map(Vec::as_slice),
+            Some(payload.as_slice())
+        );
+        assert_eq!(
+            batch.get("m-456").map(Vec::as_slice),
+            Some(payload2.as_slice())
+        );
 
         let mut settings = AppSettings::default();
         assert!(settings.streamer_mode);
@@ -1022,6 +1126,9 @@ mod tests {
         settings.match_history_depth = 20;
         db.save_settings(&settings).unwrap();
         assert_eq!(db.load_settings().unwrap(), settings);
+        let before_save = db.conn.total_changes();
+        db.save_settings(&settings).unwrap();
+        assert_eq!(db.conn.total_changes(), before_save);
     }
 
     fn sample_match() -> RecordedMatch {
@@ -1044,6 +1151,25 @@ mod tests {
             started_at: 1_766_900_000,
             finalized: false,
             players: Vec::new(),
+        }
+    }
+
+    fn sample_roster_player(puuid: &str, riot_id: Option<&str>) -> RecordedMatchPlayer {
+        RecordedMatchPlayer {
+            puuid: puuid.into(),
+            riot_id: riot_id.map(str::to_string),
+            incognito: Some(true),
+            hide_account_level: Some(true),
+            account_level: None,
+            team: TeamSide::Red,
+            role: crate::models::ParticipantRole::Player,
+            is_self: false,
+            character_id: "omen".into(),
+            recorded_tier: None,
+            recorded_rr: None,
+            kills: None,
+            deaths: None,
+            assists: None,
         }
     }
 
@@ -1147,5 +1273,457 @@ mod tests {
         assert!(players[1].previous_aliases.is_empty());
 
         db.shrink_memory();
+    }
+
+    #[test]
+    fn observe_player_merges_without_redundant_writes_and_tracks_aliases() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let puuid = "ABCDEF00-1111-4111-8111-111111111111";
+        db.observe_player(puuid, "OldName", "EUW", false, 1_000, true)
+            .unwrap();
+        assert_eq!(db.conn.total_changes(), 2);
+        let before = db.conn.total_changes();
+
+        // Empty names, an older timestamp and the same incognito flag leave the row untouched.
+        db.observe_player(puuid, "", "", false, 500, true).unwrap();
+        db.observe_player(puuid, "OldName", "EUW", false, 500, true)
+            .unwrap();
+        assert_eq!(db.conn.total_changes(), before);
+
+        db.observe_player(puuid, "", "", true, 1_000, true).unwrap();
+        assert_eq!(db.conn.total_changes(), before + 1);
+
+        db.observe_player(puuid, "NewName", "EUW", true, 2_000, true)
+            .unwrap();
+        assert_eq!(db.conn.total_changes(), before + 3);
+        let after_rename = db.conn.total_changes();
+        db.observe_player(puuid, "NewName", "EUW", true, 2_000, true)
+            .unwrap();
+        assert_eq!(db.conn.total_changes(), after_rename);
+
+        let rec = db.get_player_record(&puuid.to_ascii_lowercase()).unwrap().unwrap();
+        assert_eq!(rec.puuid, puuid.to_ascii_lowercase());
+        assert_eq!(rec.riot_id(), "NewName#EUW");
+        assert!(rec.last_incognito);
+        assert_eq!(rec.last_seen_at, 2_000);
+        assert_eq!(rec.previous_aliases.len(), 1);
+        assert_eq!(rec.previous_aliases[0].riot_id(), "OldName#EUW");
+        assert_eq!(rec.previous_aliases[0].first_seen_at, 1_000);
+        assert_eq!(rec.previous_aliases[0].last_seen_at, 1_000);
+
+        db.observe_player(puuid, "NewName", "EUW", true, 3_000, true)
+            .unwrap();
+        let (first, last): (i64, i64) = db
+            .conn
+            .query_row(
+                "SELECT first_seen_at, last_seen_at FROM riot_id_history
+                 WHERE puuid = ?1 AND game_name = 'NewName' AND tag_line = 'EUW'",
+                params![puuid.to_ascii_lowercase()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(first, 2_000);
+        assert_eq!(last, 3_000);
+
+        db.observe_player("other-puuid", "Hidden", "NA1", false, 4_000, false)
+            .unwrap();
+        let history_rows: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM riot_id_history WHERE puuid = 'other-puuid'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(history_rows, 0);
+        let other = db.get_player_record("OTHER-PUUID").unwrap().unwrap();
+        assert_eq!(other.riot_id(), "Hidden#NA1");
+        assert!(other.previous_aliases.is_empty());
+    }
+
+    #[test]
+    fn observe_players_batch_matches_sequential_calls() {
+        let mut batched = Storage::open_in_memory().unwrap();
+        let mut sequential = Storage::open_in_memory().unwrap();
+        let observations = [
+            PlayerObservation {
+                puuid: "P-BATCH",
+                game_name: "OldName",
+                tag_line: "EUW",
+                incognito: false,
+                seen_at: 1_000,
+            },
+            PlayerObservation {
+                puuid: "p-second",
+                game_name: "Solo",
+                tag_line: "NA1",
+                incognito: true,
+                seen_at: 900,
+            },
+            PlayerObservation {
+                puuid: "p-batch",
+                game_name: "NewName",
+                tag_line: "EUW",
+                incognito: false,
+                seen_at: 2_000,
+            },
+            PlayerObservation {
+                puuid: "p-batch",
+                game_name: "",
+                tag_line: "",
+                incognito: false,
+                seen_at: 1_500,
+            },
+        ];
+        batched.observe_players(&observations, true).unwrap();
+        for obs in observations {
+            sequential
+                .observe_player(
+                    obs.puuid,
+                    obs.game_name,
+                    obs.tag_line,
+                    obs.incognito,
+                    obs.seen_at,
+                    true,
+                )
+                .unwrap();
+        }
+        for id in ["p-batch", "P-BATCH", "p-second", "missing"] {
+            assert_eq!(
+                batched.get_player_record(id).unwrap(),
+                sequential.get_player_record(id).unwrap()
+            );
+        }
+        assert_eq!(
+            batched.list_all_players(10).unwrap(),
+            sequential.list_all_players(10).unwrap()
+        );
+
+        let before = batched.conn.total_changes();
+        batched.observe_players(&[], true).unwrap();
+        assert_eq!(batched.conn.total_changes(), before);
+
+        let mut no_track = Storage::open_in_memory().unwrap();
+        no_track.observe_players(&observations[..1], false).unwrap();
+        assert!(
+            no_track
+                .get_player_record("p-batch")
+                .unwrap()
+                .unwrap()
+                .previous_aliases
+                .is_empty()
+        );
+        let history_rows: i64 = no_track
+            .conn
+            .query_row("SELECT COUNT(*) FROM riot_id_history", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(history_rows, 0);
+    }
+
+    #[test]
+    fn dodge_upsert_update_and_delete_returning_preserve_created_at() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let puuid = "p-dodge";
+        let created = db.set_dodge(puuid, "First note", 1_500).unwrap();
+        assert_eq!(created.created_at, 1_500);
+        assert_eq!(created.updated_at, 1_500);
+        assert_eq!(
+            db.get_player_record(puuid).unwrap().unwrap().game_name,
+            ""
+        );
+
+        let updated = db.set_dodge(puuid, "Second note", 1_800).unwrap();
+        assert_eq!(updated.created_at, 1_500);
+        assert_eq!(updated.updated_at, 1_800);
+        assert_eq!(updated.note, "Second note");
+        assert_eq!(db.get_dodge(puuid).unwrap(), Some(updated.clone()));
+
+        let removed = db.remove_dodge(puuid).unwrap().unwrap();
+        assert_eq!(removed, updated);
+        assert_eq!(db.remove_dodge(puuid).unwrap(), None);
+        assert_eq!(db.get_dodge(puuid).unwrap(), None);
+        assert!(db.get_player_record(puuid).unwrap().is_some());
+    }
+
+    #[test]
+    fn get_player_record_finds_mixed_case_puuid_and_orders_aliases() {
+        let db = Storage::open_in_memory().unwrap();
+        db.conn
+            .execute_batch(
+                "
+                INSERT INTO players (puuid, game_name, tag_line, last_incognito, last_seen_at)
+                VALUES ('MIXED-PUUID', 'Current', 'EU', 1, 5000);
+                INSERT INTO riot_id_history (puuid, game_name, tag_line, first_seen_at, last_seen_at) VALUES
+                    ('MIXED-PUUID', 'Older', 'EU', 1000, 1200),
+                    ('MIXED-PUUID', 'Recent', 'NA', 2000, 3000),
+                    ('MIXED-PUUID', 'Current', 'EU', 4000, 5000);
+                INSERT INTO dodge_list (puuid, reason, note, created_at, updated_at)
+                VALUES ('MIXED-PUUID', '', 'Legacy note', 600, 700);
+                ",
+            )
+            .unwrap();
+        for lookup in ["mixed-puuid", "MIXED-PUUID", "Mixed-Puuid"] {
+            let rec = db.get_player_record(lookup).unwrap().unwrap();
+            assert_eq!(rec.puuid, "MIXED-PUUID");
+            assert_eq!(rec.riot_id(), "Current#EU");
+            assert!(rec.last_incognito);
+            assert_eq!(rec.previous_aliases.len(), 2);
+            assert_eq!(rec.previous_aliases[0].riot_id(), "Recent#NA");
+            assert_eq!(rec.previous_aliases[1].riot_id(), "Older#EU");
+            let dodge = rec.dodge.unwrap();
+            assert_eq!(dodge.puuid, "MIXED-PUUID");
+            assert_eq!(dodge.note, "Legacy note");
+            assert_eq!(dodge.created_at, 600);
+            assert_eq!(dodge.updated_at, 700);
+        }
+    }
+
+    #[test]
+    fn match_cache_keeps_first_payload_and_batch_handles_empty_and_duplicates() {
+        let db = Storage::open_in_memory().unwrap();
+        let first = br#"{"matchInfo":{"matchId":"m-immutable"}}"#;
+        let second = br#"{"matchInfo":{"matchId":"m-replacement","different":true}}"#;
+        db.put_match_payload("m-immutable", "competitive", 100, first, 101)
+            .unwrap();
+        let before = db.conn.total_changes();
+        db.put_match_payload("m-immutable", "unrated", 200, second, 201)
+            .unwrap();
+        assert_eq!(db.conn.total_changes(), before);
+        assert_eq!(
+            db.get_match_payload("m-immutable").unwrap().as_deref(),
+            Some(first.as_slice())
+        );
+        assert!(db.get_match_payloads_compressed_batch(&[]).unwrap().is_empty());
+        let batch = db
+            .get_match_payloads_compressed_batch(&["m-immutable", "m-immutable", "missing"])
+            .unwrap();
+        assert_eq!(batch.len(), 1);
+        assert!(batch.contains_key("m-immutable"));
+        let (queue, started): (String, i64) = db
+            .conn
+            .query_row(
+                "SELECT queue_id, started_at FROM match_cache WHERE match_id = 'm-immutable'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(queue, "competitive");
+        assert_eq!(started, 100);
+    }
+
+    #[test]
+    fn static_cache_roundtrip_and_repeat_put_noop() {
+        let db = Storage::open_in_memory().unwrap();
+        db.put_static_cache("catalog_v3", "manifest-1", "{\"a\":1}", 10)
+            .unwrap();
+        let before = db.conn.total_changes();
+        db.put_static_cache("catalog_v3", "manifest-1", "{\"a\":1}", 10)
+            .unwrap();
+        assert_eq!(db.conn.total_changes(), before);
+        assert_eq!(
+            db.get_static_cache("catalog_v3").unwrap(),
+            Some(("manifest-1".into(), "{\"a\":1}".into(), 10))
+        );
+        db.put_static_cache("catalog_v3", "manifest-2", "{\"a\":2}", 20)
+            .unwrap();
+        assert_eq!(
+            db.get_static_cache("catalog_v3").unwrap(),
+            Some(("manifest-2".into(), "{\"a\":2}".into(), 20))
+        );
+    }
+
+    #[test]
+    fn recorded_match_merge_and_redundant_upsert_preserve_fields() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let mut rec = sample_match();
+        rec.outcome = MatchOutcome::Win;
+        rec.ally_rounds = Some(13);
+        rec.enemy_rounds = Some(9);
+        rec.self_kills = Some(18);
+        rec.self_deaths = Some(12);
+        rec.self_assists = Some(7);
+        rec.finalized = true;
+        rec.players = vec![sample_roster_player("P-ROSTER", Some("Captured#EU"))];
+        db.upsert_recorded_match(&rec).unwrap();
+
+        let before_identical = db.conn.total_changes();
+        db.upsert_recorded_match(&rec).unwrap();
+        assert_eq!(db.conn.total_changes(), before_identical);
+
+        let mut degraded = rec.clone();
+        degraded.self_riot_id.clear();
+        degraded.map_id.clear();
+        degraded.queue_id.clear();
+        degraded.server_label.clear();
+        degraded.self_team = TeamSide::Unknown;
+        degraded.self_agent_id.clear();
+        degraded.outcome = MatchOutcome::Unknown;
+        degraded.ally_rounds = None;
+        degraded.enemy_rounds = None;
+        degraded.self_kills = None;
+        degraded.self_deaths = None;
+        degraded.self_assists = None;
+        degraded.finalized = false;
+        degraded.players.clear();
+        degraded.started_at = 1;
+        db.upsert_recorded_match(&degraded).unwrap();
+        assert_eq!(db.conn.total_changes(), before_identical);
+
+        let list = db.list_recorded_matches(10).unwrap();
+        assert_eq!(list.len(), 1);
+        let mut expected = rec.clone();
+        expected.self_puuid = "self-puuid".into();
+        assert_eq!(list[0], expected);
+        assert_eq!(list[0].started_at, 1_766_900_000);
+
+        let mut changed = rec.clone();
+        changed.map_id = "Haven".into();
+        db.upsert_recorded_match(&changed).unwrap();
+        assert_eq!(db.conn.total_changes(), before_identical + 1);
+        assert_eq!(db.list_recorded_matches(10).unwrap()[0].map_id, "Haven");
+    }
+
+    #[test]
+    fn fill_missing_roster_names_matches_mixed_case_players_without_overriding_captured_ids() {
+        let mut db = Storage::open_in_memory().unwrap();
+        db.conn
+            .execute_batch(
+                "INSERT INTO players (puuid, game_name, tag_line, last_incognito, last_seen_at)
+                 VALUES ('MIXED-ROSTER', 'Current', 'EU', 0, 10);",
+            )
+            .unwrap();
+        let mut rec = sample_match();
+        rec.players = vec![
+            sample_roster_player("MIXED-ROSTER", None),
+            sample_roster_player("mixed-roster", None),
+            sample_roster_player("UNKNOWN-ROSTER", None),
+            sample_roster_player("KEEP-ID", Some("Captured#EU")),
+        ];
+        db.upsert_recorded_match(&rec).unwrap();
+
+        let list = db.list_recorded_matches(10).unwrap();
+        assert_eq!(list.len(), 1);
+        let players = &list[0].players;
+        assert_eq!(players[0].riot_id.as_deref(), Some("Current#EU"));
+        assert_eq!(players[0].incognito, Some(true));
+        assert_eq!(players[0].hide_account_level, Some(true));
+        assert_eq!(players[1].riot_id.as_deref(), Some("Current#EU"));
+        assert_eq!(players[2].riot_id, None);
+        assert_eq!(players[3].riot_id.as_deref(), Some("Captured#EU"));
+    }
+
+    #[test]
+    fn account_upsert_skips_noop_writes_and_preserves_session_privacy() {
+        let db = Storage::open_in_memory().unwrap();
+        let puuid = "ACCOUNT-PUUID";
+        db.upsert_account(
+            puuid,
+            "Main",
+            "EUW",
+            "eu",
+            "eu1",
+            Some(50),
+            Some(15),
+            Some(40),
+            Some(18),
+            None,
+            1_000,
+        )
+        .unwrap();
+        let before = db.conn.total_changes();
+        db.upsert_account(
+            puuid,
+            "Main",
+            "EUW",
+            "eu",
+            "eu1",
+            Some(50),
+            Some(15),
+            Some(40),
+            Some(18),
+            None,
+            1_000,
+        )
+        .unwrap();
+        assert_eq!(db.conn.total_changes(), before);
+
+        db.upsert_account(puuid, "", "", "", "", None, None, None, None, None, 1_000)
+            .unwrap();
+        assert_eq!(db.conn.total_changes(), before);
+
+        let blob = b"dpapi-encrypted-secret";
+        db.upsert_account(
+            puuid,
+            "",
+            "",
+            "",
+            "",
+            None,
+            Some(15),
+            None,
+            None,
+            Some(blob),
+            1_000,
+        )
+        .unwrap();
+        assert_eq!(db.conn.total_changes(), before + 1);
+        let after_blob = db.conn.total_changes();
+        assert_eq!(
+            db.get_account_session_blob(puuid).unwrap().as_deref(),
+            Some(blob.as_slice())
+        );
+        db.upsert_account(
+            puuid,
+            "",
+            "",
+            "",
+            "",
+            None,
+            Some(15),
+            None,
+            None,
+            Some(blob),
+            1_000,
+        )
+        .unwrap();
+        assert_eq!(db.conn.total_changes(), after_blob);
+
+        let accounts = db.list_saved_accounts().unwrap();
+        assert_eq!(accounts.len(), 1);
+        let acct = &accounts[0];
+        assert_eq!(acct.puuid, puuid);
+        assert_eq!(acct.game_name, "Main");
+        assert_eq!(acct.account_level, Some(50));
+        assert_eq!(acct.current_tier, Some(15));
+        assert_eq!(acct.current_rr, Some(40));
+        assert_eq!(acct.peak_tier, Some(18));
+        assert!(acct.has_session);
+        assert_eq!(acct.session_saved_at, Some(1_000));
+        assert_eq!(acct.rank_updated_at, Some(1_000));
+        assert_eq!(acct.last_used_at, 1_000);
+
+        db.upsert_account(
+            puuid,
+            "",
+            "",
+            "",
+            "",
+            None,
+            Some(15),
+            None,
+            None,
+            Some(blob),
+            2_000,
+        )
+        .unwrap();
+        assert_eq!(db.conn.total_changes(), after_blob + 1);
+        let acct = &db.list_saved_accounts().unwrap()[0];
+        assert_eq!(acct.session_saved_at, Some(2_000));
+        assert_eq!(acct.rank_updated_at, Some(2_000));
+        assert_eq!(acct.last_used_at, 2_000);
+
+        db.delete_saved_account(puuid).unwrap();
+        assert!(db.list_saved_accounts().unwrap().is_empty());
+        assert_eq!(db.get_account_session_blob(puuid).unwrap(), None);
     }
 }
