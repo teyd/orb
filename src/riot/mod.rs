@@ -139,7 +139,7 @@ pub fn spawn_riot_service(
     let event_queue_bg = Arc::clone(&event_queue);
 
     std::thread::Builder::new()
-        .name("spot-riot-rt".to_string())
+        .name("orb-riot-rt".to_string())
         .spawn(move || {
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -586,7 +586,7 @@ async fn run_service_loop(
                             },
                         );
                     }
-                    // Immediately hydrate active Pre-Game or In-Game match if Spot was launched mid-match!
+                    // Immediately hydrate active Pre-Game or In-Game match if Orb was launched mid-match!
                     match initial_phase {
                         GamePhase::PreGame => {
                             if let Ok(mid) = remote.get_pregame_match_id(&auth).await {

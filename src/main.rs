@@ -1,7 +1,7 @@
 use rune::{App, AppSpec, ColorScheme};
-use spot::platform::acquire_single_instance_guard;
-use spot::ui::state::{SCENES, SpotApp};
-use spot::ui::{on_key, poll, setup, view};
+use orb::platform::acquire_single_instance_guard;
+use orb::ui::state::{SCENES, AppState};
+use orb::ui::{on_key, poll, setup, view};
 
 fn main() {
     // Velopack hook must run first on Windows packaged builds.
@@ -13,9 +13,14 @@ fn main() {
         return;
     }
 
-    let _logs = (!is_headless).then(spot::diagnostics::install);
+    if !is_headless {
+        orb::migration::import_legacy_data().expect("Failed to import existing user data");
+        rune::set_app_icon_resource(1);
+    }
 
-    let mut spec = AppSpec::new("Spot", (1280.0, 800.0), SpotApp::default, view);
+    let _logs = (!is_headless).then(orb::diagnostics::install);
+
+    let mut spec = AppSpec::new(orb::APP_NAME, (1280.0, 800.0), AppState::default, view);
     spec.min_size = Some((1200.0, 680.0));
     spec.scenes = SCENES;
     spec.setup = Some(setup);

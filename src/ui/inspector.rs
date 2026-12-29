@@ -5,12 +5,12 @@ use rune_theme_opencode::icons as oc_icons;
 use crate::models::{AggregateStats, ProjectedIdentity, expand_template};
 use crate::platform;
 use crate::ui::live_match::outcome_chip;
-use crate::ui::state::{InspectorState, Route, SettingsCategory, SpotApp};
+use crate::ui::state::{InspectorState, Route, SettingsCategory, AppState};
 use crate::ui::theme::{
     DensityMetrics, agent_portrait, rank_icon, tabular_style, ui_medium_style, ui_style,
 };
 
-pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetrics) -> El {
+pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, m: DensityMetrics) -> El {
     let recorded = super::match_history::selected_recorded_match(s)
         .filter(|_| s.route == Route::MatchHistory)
         .and_then(|m| m.players.iter().find(|p| p.puuid.eq_ignore_ascii_case(&ins.puuid)));
@@ -69,7 +69,7 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
         header_actions = header_actions.child(
             Button::new("Copy")
                 .variant(ButtonVariant::Ghost)
-                .on_press(move |s: &mut SpotApp| {
+                .on_press(move |s: &mut AppState| {
                     match platform::copy_to_clipboard(&id_to_copy) {
                         Ok(()) => s.toast_message = Some(format!("Riot ID copied: {id_to_copy}")),
                         Err(e) => s.toast_message = Some(e),
@@ -82,7 +82,7 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
         header_actions = header_actions.child(
             Button::new("Open in…")
                 .variant(ButtonVariant::Neutral)
-                .on_press(|s: &mut SpotApp| {
+                .on_press(|s: &mut AppState| {
                     if let Some(ins) = &mut s.inspector {
                         ins.open_in_open = !ins.open_in_open;
                     }
@@ -93,7 +93,7 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
     header_actions = header_actions.child(
         Button::new("×")
             .variant(ButtonVariant::Ghost)
-            .on_press(|s: &mut SpotApp| s.inspector = None)
+            .on_press(|s: &mut AppState| s.inspector = None)
             .build(k),
     );
 
@@ -149,7 +149,7 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
             menu = menu.child(
                 Button::new("Configure External Links in Settings…")
                     .variant(ButtonVariant::Ghost)
-                    .on_press(|s: &mut SpotApp| {
+                    .on_press(|s: &mut AppState| {
                         s.route = Route::Settings;
                         s.settings_category = SettingsCategory::ExternalLinks;
                         s.inspector = None;
@@ -172,7 +172,7 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
                 menu = menu.child(
                     Button::new(label)
                         .variant(ButtonVariant::Ghost)
-                        .on_press(move |s: &mut SpotApp| {
+                        .on_press(move |s: &mut AppState| {
                             match expand_template(&tmpl, &p_c, &n_c, &t_c) {
                                 Ok(url) => {
                                     if let Err(e) = platform::open_external_url(&url) {
@@ -290,7 +290,7 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
                 .child(
                     Button::new("Watch")
                         .variant(ButtonVariant::Neutral)
-                        .on_press(move |s: &mut SpotApp| {
+                        .on_press(move |s: &mut AppState| {
                             if let Err(e) = platform::open_external_url(&stream_url) {
                                 s.toast_message = Some(e);
                             }
@@ -545,7 +545,7 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
                             .web()
                             .label("Dodge List")
                             .hide_label()
-                            .on_toggle(|s: &mut SpotApp| s.toggle_dodge_for_inspector())
+                            .on_toggle(|s: &mut AppState| s.toggle_dodge_for_inspector())
                             .build(k),
                     ),
             );
@@ -559,7 +559,7 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
                         el().grow(1.0).child(
                             TextInput::new(&ins.note_draft)
                                 .placeholder("Optional note (e.g., Left early)…")
-                                .on_edit(|s: &mut SpotApp| {
+                                .on_edit(|s: &mut AppState| {
                                     &mut s
                                         .inspector
                                         .as_mut()
@@ -572,7 +572,7 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
                     .child(
                         Button::new("Save")
                             .variant(ButtonVariant::Contrast)
-                            .on_press(|s: &mut SpotApp| s.save_dodge_for_inspector())
+                            .on_press(|s: &mut AppState| s.save_dodge_for_inspector())
                             .build(k),
                     ),
             );

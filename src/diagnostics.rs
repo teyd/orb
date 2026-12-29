@@ -1,4 +1,4 @@
-//! Local diagnostics. Only fixed messages from the Spot service are admitted.
+//! Local diagnostics. Only fixed messages from the Orb service are admitted.
 use std::io::Write;
 use std::sync::Mutex;
 use tracing_appender::non_blocking::{NonBlocking, NonBlockingBuilder, WorkerGuard};
@@ -17,7 +17,7 @@ impl Drop for LogGuard {
 pub fn install() -> LogGuard {
     tracing_subscriber::fmt()
         .with_ansi(false)
-        .with_env_filter("off,spot::riot=debug,spot::diagnostics=info")
+        .with_env_filter("off,orb::riot=debug,orb::diagnostics=info")
         .with_writer(|| -> Box<dyn Write> {
             match OUTPUT.lock().unwrap().as_ref() {
                 Some((writer, _)) => Box::new(writer.clone()),
@@ -31,7 +31,7 @@ pub fn install() -> LogGuard {
 fn open(dir: &std::path::Path) -> Option<(NonBlocking, WorkerGuard)> {
     let file = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
-        .filename_prefix("spot")
+        .filename_prefix("orb")
         .filename_suffix("log")
         .max_log_files(7)
         .build(dir)
@@ -58,11 +58,11 @@ pub fn configure(enabled: bool) -> bool {
     let Some(base) = std::env::var_os("LOCALAPPDATA") else {
         return false;
     };
-    *output = open(&std::path::PathBuf::from(base).join("Spot/logs"));
+    *output = open(&std::path::PathBuf::from(base).join("Orb/logs"));
     let ok = output.is_some();
     drop(output);
     if ok {
-        tracing::info!("diagnostics enabled, Spot {}", env!("CARGO_PKG_VERSION"));
+        tracing::info!("diagnostics enabled, Orb {}", env!("CARGO_PKG_VERSION"));
     }
     ok
 }
@@ -79,7 +79,7 @@ mod tests {
         let saved = toml::to_string(&settings).unwrap();
         let restored: crate::models::AppSettings = toml::from_str(&saved).unwrap();
         assert_eq!(restored.logging_enabled(), !cfg!(debug_assertions));
-        let dir = std::env::temp_dir().join(format!("spot-log-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("orb-log-{}", std::process::id()));
         let (mut writer, guard) = open(&dir).unwrap();
         writeln!(writer, "session ended").unwrap();
         drop(writer);

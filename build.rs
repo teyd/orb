@@ -11,16 +11,25 @@ fn main() {
         return;
     }
 
+    println!("cargo:rerun-if-changed=assets/windows/orb.ico");
+    winresource::WindowsResource::new()
+        .set_icon("assets/windows/orb.ico")
+        .set("ProductName", "Orb")
+        .set("FileDescription", "Orb")
+        .set("OriginalFilename", "orb.exe")
+        .compile()
+        .expect("Failed to embed Windows icon and version resources");
+
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let manifest_path = manifest_dir.join("assets").join("windows").join("app.manifest");
 
     // 8 MiB main thread stack (Windows defaults to 1 MiB; Rune layout recursion expects 8 MiB).
-    println!("cargo:rustc-link-arg-bin=spot=/STACK:8388608");
+    println!("cargo:rustc-link-arg-bin=orb=/STACK:8388608");
 
     // Embed SegmentHeap + PerMonitorV2 manifest directly into the PE image.
-    println!("cargo:rustc-link-arg-bin=spot=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg-bin=orb=/MANIFEST:EMBED");
     println!(
-        "cargo:rustc-link-arg-bin=spot=/MANIFESTINPUT:{}",
+        "cargo:rustc-link-arg-bin=orb=/MANIFESTINPUT:{}",
         manifest_path.display()
     );
 
@@ -46,13 +55,13 @@ fn main() {
     ];
     println!("cargo:rustc-link-lib=delayimp");
     for dll in delay_loaded_dlls {
-        println!("cargo:rustc-link-arg-bin=spot=/DELAYLOAD:{dll}");
+        println!("cargo:rustc-link-arg-bin=orb=/DELAYLOAD:{dll}");
     }
 
     // Release builds suppress the Windows console host (~17 ms faster launch).
     let profile = env::var("PROFILE").unwrap_or_default();
     if profile == "release" {
-        println!("cargo:rustc-link-arg-bin=spot=/SUBSYSTEM:WINDOWS");
-        println!("cargo:rustc-link-arg-bin=spot=/ENTRY:mainCRTStartup");
+        println!("cargo:rustc-link-arg-bin=orb=/SUBSYSTEM:WINDOWS");
+        println!("cargo:rustc-link-arg-bin=orb=/ENTRY:mainCRTStartup");
     }
 }

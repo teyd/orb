@@ -7,10 +7,10 @@ use crate::config::build_ai_agent_prompt;
 use crate::models::{ExternalTool, UiDensity, WindowMaterial, validate_url_template};
 use crate::platform;
 use crate::riot::RiotCommand;
-use crate::ui::state::{Route, SettingsCategory, SpotApp, ToolEditorState};
+use crate::ui::state::{Route, SettingsCategory, AppState, ToolEditorState};
 use crate::ui::theme::{DensityMetrics, mono_style, ui_medium_style, ui_style};
 
-pub fn view_settings(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+pub fn view_settings(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let mut cat_list = col().w(172.0).gap(2.0);
     for cat in SettingsCategory::ALL {
         let active = s.settings_category == cat;
@@ -25,7 +25,7 @@ pub fn view_settings(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
             } else {
                 Color::TRANSPARENT
             })
-            .on_press(move |s: &mut SpotApp| s.settings_category = cat)
+            .on_press(move |s: &mut AppState| s.settings_category = cat)
             .child(
                 text(cat.label())
                     .font(if active {
@@ -70,7 +70,7 @@ fn setting_toggle_row(
     title: &str,
     description: &str,
     checked: bool,
-    on_toggle: impl Fn(&mut SpotApp) + 'static,
+    on_toggle: impl Fn(&mut AppState) + 'static,
     k: &Kit,
 ) -> El {
     row()
@@ -105,7 +105,7 @@ fn setting_toggle_row(
         )
 }
 
-fn view_general(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     settings_card(
         "General",
         k,
@@ -113,9 +113,9 @@ fn view_general(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         vec![
             setting_toggle_row(
                 "Diagnostic Logging",
-                "Keep up to 7 daily logs in %LOCALAPPDATA%\\Spot\\logs.",
+                "Keep up to 7 daily logs in %LOCALAPPDATA%\\Orb\\logs.",
                 s.settings.logging_enabled(),
-                |s: &mut SpotApp| {
+                |s: &mut AppState| {
                     s.settings.diagnostic_logging = Some(!s.settings.logging_enabled());
                     s.apply_logging();
                     s.persist_settings();
@@ -126,7 +126,7 @@ fn view_general(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 "Launch VALORANT after switching accounts",
                 "Turn off to open only the Riot Client.",
                 s.settings.launch_valorant_on_switch,
-                |s: &mut SpotApp| {
+                |s: &mut AppState| {
                     s.settings.launch_valorant_on_switch = !s.settings.launch_valorant_on_switch;
                     s.persist_settings();
                 },
@@ -134,9 +134,9 @@ fn view_general(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
             ),
             setting_toggle_row(
                 "Windows Autostart",
-                "Launch Spot automatically when signing into Windows.",
+                "Launch Orb automatically when signing into Windows.",
                 s.settings.autostart,
-                |s: &mut SpotApp| {
+                |s: &mut AppState| {
                     let target = !s.settings.autostart;
                     s.settings.autostart = target;
                     let _ = rune::set_login_item(target);
@@ -146,9 +146,9 @@ fn view_general(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
             ),
             setting_toggle_row(
                 "Start Minimized to Tray",
-                "Keep Spot in the Windows system tray on launch.",
+                "Keep Orb in the Windows system tray on launch.",
                 s.settings.start_minimized,
-                |s: &mut SpotApp| {
+                |s: &mut AppState| {
                     s.settings.start_minimized = !s.settings.start_minimized;
                     s.persist_settings();
                 },
@@ -158,7 +158,7 @@ fn view_general(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 "Automatic Updates (Velopack)",
                 "Check for and stage delta updates from GitHub Releases automatically.",
                 s.settings.auto_updates,
-                |s: &mut SpotApp| {
+                |s: &mut AppState| {
                     s.settings.auto_updates = !s.settings.auto_updates;
                     s.persist_settings();
                 },
@@ -168,7 +168,7 @@ fn view_general(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     )
 }
 
-fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+fn view_appearance(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let mat_row = row()
         .py(4.0)
         .gap(20.0)
@@ -201,7 +201,7 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         } else {
                             ButtonVariant::Ghost
                         })
-                        .on_press(|s: &mut SpotApp, tx: &mut rune::Tx| {
+                        .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
                             s.settings.window_material = WindowMaterial::SolidDark;
                             s.applied_backdrop = Some(WindowMaterial::SolidDark);
                             tx.set_window_backdrop(WindowBackdrop::None);
@@ -216,7 +216,7 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         } else {
                             ButtonVariant::Ghost
                         })
-                        .on_press(|s: &mut SpotApp, tx: &mut rune::Tx| {
+                        .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
                             s.settings.window_material = WindowMaterial::Mica;
                             s.applied_backdrop = Some(WindowMaterial::Mica);
                             tx.set_window_backdrop(WindowBackdrop::Mica);
@@ -258,7 +258,7 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         } else {
                             ButtonVariant::Ghost
                         })
-                        .on_press(|s: &mut SpotApp| {
+                        .on_press(|s: &mut AppState| {
                             s.settings.ui_density = UiDensity::Compact;
                             s.persist_settings();
                         })
@@ -271,7 +271,7 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         } else {
                             ButtonVariant::Ghost
                         })
-                        .on_press(|s: &mut SpotApp| {
+                        .on_press(|s: &mut AppState| {
                             s.settings.ui_density = UiDensity::Comfortable;
                             s.persist_settings();
                         })
@@ -288,7 +288,7 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 "Respect Streamer Mode",
                 "Masks Incognito players as their Agent name across Live Match, directories, search, and links. Turn Off to reveal real Riot IDs.",
                 s.settings.streamer_mode,
-                |s: &mut SpotApp| {
+                |s: &mut AppState| {
                     s.settings.streamer_mode = !s.settings.streamer_mode;
                     if s.settings.streamer_mode {
                         s.search_edit = TextEdit::default();
@@ -306,7 +306,7 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     )
 }
 
-fn view_features(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+fn view_features(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let depth_row = row()
         .py(4.0)
         .gap(20.0)
@@ -346,7 +346,7 @@ fn view_features(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 "Dodge List",
                 "Flag players locally with notes across all accounts. Disabling hides the UI while preserving saved records.",
                 s.settings.dodge_list_enabled,
-                |s: &mut SpotApp| {
+                |s: &mut AppState| {
                     s.settings.dodge_list_enabled = !s.settings.dodge_list_enabled;
                     if !s.settings.dodge_list_enabled && s.route == Route::DodgeList {
                         s.route = Route::LiveMatch;
@@ -359,7 +359,7 @@ fn view_features(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 "Rename History Tracking",
                 "Track Riot ID changes by immutable PUUID across all local accounts. Disabling stops recording while preserving saved records.",
                 s.settings.rename_history_enabled,
-                |s: &mut SpotApp| {
+                |s: &mut AppState| {
                     s.settings.rename_history_enabled = !s.settings.rename_history_enabled;
                     if let Some(tx) = &s.cmd_tx {
                         let _ = tx.send(RiotCommand::SetTrackRenames(
@@ -374,7 +374,7 @@ fn view_features(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 "Dodge List Windows Notifications",
                 "Post a count-only Windows toast when a flagged player enters your match.",
                 s.settings.dodge_toast_enabled && s.settings.dodge_list_enabled,
-                |s: &mut SpotApp| {
+                |s: &mut AppState| {
                     if s.settings.dodge_list_enabled {
                         s.settings.dodge_toast_enabled = !s.settings.dodge_toast_enabled;
                         s.persist_settings();
@@ -386,7 +386,7 @@ fn view_features(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 "Live Twitch Detection",
                 "Check if players in your match are currently streaming VALORANT live on Twitch (respects Streamer Mode).",
                 s.settings.twitch_live_enabled,
-                |s: &mut SpotApp| {
+                |s: &mut AppState| {
                     s.settings.twitch_live_enabled = !s.settings.twitch_live_enabled;
                     s.persist_settings();
                     if s.settings.twitch_live_enabled {
@@ -400,7 +400,7 @@ fn view_features(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     )
 }
 
-fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let mut rows: Vec<El> = Vec::new();
     rows.push(
         row()
@@ -417,7 +417,7 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                     .child(
                         Button::new("Restore Defaults")
                             .variant(ButtonVariant::Ghost)
-                            .on_press(|s: &mut SpotApp| {
+                            .on_press(|s: &mut AppState| {
                                 for def in ExternalTool::defaults() {
                                     if !s.settings.external_tools.iter().any(|t| t.id == def.id) {
                                         s.settings.external_tools.push(def);
@@ -431,7 +431,7 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                     .child(
                         Button::new("Add tool")
                             .variant(ButtonVariant::Contrast)
-                            .on_press(|s: &mut SpotApp| {
+                            .on_press(|s: &mut AppState| {
                                 s.tool_editor = Some(ToolEditorState {
                                     editing_id: None,
                                     name_edit: TextEdit::default(),
@@ -486,7 +486,7 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                                 .web()
                                 .label(format!("Enable {}", tool.name))
                                 .hide_label()
-                                .on_toggle(move |s: &mut SpotApp| {
+                                .on_toggle(move |s: &mut AppState| {
                                     if let Some(t) = s.settings.external_tools.get_mut(idx) {
                                         t.enabled = !t.enabled;
                                         s.persist_settings();
@@ -497,7 +497,7 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         .child(
                             Button::new("Edit")
                                 .variant(ButtonVariant::Ghost)
-                                .on_press(move |s: &mut SpotApp| {
+                                .on_press(move |s: &mut AppState| {
                                     s.tool_editor = Some(ToolEditorState {
                                         editing_id: Some(tool_clone.id.clone()),
                                         name_edit: TextEdit::new(tool_clone.name.clone()),
@@ -510,7 +510,7 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         .child(
                             Button::new("Delete")
                                 .variant(ButtonVariant::Ghost)
-                                .on_press(move |s: &mut SpotApp| {
+                                .on_press(move |s: &mut AppState| {
                                     if idx < s.settings.external_tools.len() {
                                         s.settings.external_tools.remove(idx);
                                         s.persist_settings();
@@ -572,7 +572,7 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     TextInput::new(&editor.name_edit)
                         .placeholder("Display name (e.g., Tracker.gg)")
-                        .on_edit(|s: &mut SpotApp| {
+                        .on_edit(|s: &mut AppState| {
                             &mut s.tool_editor.as_mut().expect("editor active").name_edit
                         })
                         .build(k),
@@ -580,7 +580,7 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     TextInput::new(&editor.url_edit)
                         .placeholder("https://example.com/player/{puuid}")
-                        .on_edit(|s: &mut SpotApp| {
+                        .on_edit(|s: &mut AppState| {
                             &mut s.tool_editor.as_mut().expect("editor active").url_edit
                         })
                         .build(k),
@@ -592,7 +592,7 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         .child(
                             Button::new("Save Tool")
                                 .variant(ButtonVariant::Contrast)
-                                .on_press(move |s: &mut SpotApp| {
+                                .on_press(move |s: &mut AppState| {
                                     if !can_save {
                                         return;
                                     }
@@ -629,7 +629,7 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         .child(
                             Button::new("Cancel")
                                 .variant(ButtonVariant::Ghost)
-                                .on_press(|s: &mut SpotApp| s.tool_editor = None)
+                                .on_press(|s: &mut AppState| s.tool_editor = None)
                                 .build(k),
                         ),
                 ),
@@ -639,7 +639,7 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     settings_card("External Links", k, m, rows)
 }
 
-fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let manifest = if s.catalog.manifest_id.is_empty() {
         "Not cached yet".to_string()
     } else {
@@ -666,7 +666,7 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                     col()
                         .gap(2.0)
                         .child(
-                            text(format!("Spot v{}", env!("CARGO_PKG_VERSION")))
+                            text(format!("Orb v{}", env!("CARGO_PKG_VERSION")))
                                 .font(ui_medium_style(k, 14.0))
                                 .color(k.c.text_base),
                         )
@@ -679,7 +679,7 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     Button::new("Check for Updates")
                         .variant(ButtonVariant::Contrast)
-                        .on_press(|s: &mut SpotApp| {
+                        .on_press(|s: &mut AppState| {
                             s.update_status = "Checking for updates…".to_string();
                             if let Some(tx) = &s.cmd_tx {
                                 let _ = tx.send(RiotCommand::CheckUpdates);
@@ -712,7 +712,7 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     Button::new("Refresh Static Data")
                         .variant(ButtonVariant::Neutral)
-                        .on_press(|s: &mut SpotApp| {
+                        .on_press(|s: &mut AppState| {
                             if let Some(tx) = &s.cmd_tx {
                                 let _ = tx.send(RiotCommand::RefreshStaticData);
                                 s.toast_message =
@@ -741,7 +741,7 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     Button::new("Open Folder")
                         .variant(ButtonVariant::Ghost)
-                        .on_press(move |s: &mut SpotApp| {
+                        .on_press(move |s: &mut AppState| {
                             if let Err(e) = platform::open_folder_in_explorer(&db_path_open) {
                                 s.toast_message = Some(e);
                             }
@@ -779,7 +779,7 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         .child(
                             Button::new("Copy Path")
                                 .variant(ButtonVariant::Neutral)
-                                .on_press(move |s: &mut SpotApp| {
+                                .on_press(move |s: &mut AppState| {
                                     match platform::copy_to_clipboard(&cfg_path_copy) {
                                         Ok(()) => {
                                             s.toast_message = Some("Config path copied".to_string())
@@ -792,7 +792,7 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         .child(
                             Button::new("Open Folder")
                                 .variant(ButtonVariant::Ghost)
-                                .on_press(move |s: &mut SpotApp| {
+                                .on_press(move |s: &mut AppState| {
                                     if let Err(e) = platform::open_folder_in_explorer(&cfg_path_open)
                                     {
                                         s.toast_message = Some(e);
@@ -816,7 +816,7 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                                         .color(k.c.text_base),
                                 )
                                 .child(
-                                    text("Paste into any AI agent to edit or optimize your Spot config.toml automatically.")
+                                    text("Paste into any AI agent to edit or optimize your Orb config.toml automatically.")
                                         .font(ui_style(k, 12.0))
                                         .color(k.c.text_muted),
                                 ),
@@ -824,7 +824,7 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         .child(
                             Button::new("Copy AI Prompt")
                                 .variant(ButtonVariant::Neutral)
-                                .on_press(move |s: &mut SpotApp| {
+                                .on_press(move |s: &mut AppState| {
                                     match platform::copy_to_clipboard(&ai_prompt_copy) {
                                         Ok(()) => {
                                             s.toast_message =
@@ -844,7 +844,7 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         .padding(10.0)
                         .child(
                             text(
-                                "I use Spot (a native Windows Valorant companion app) and want to update its configuration. The central config file lives at config.toml (hot-reloaded automatically). Top-level keys: autostart, streamer_mode, window_material, ui_density, dodge_list_enabled, rename_history_enabled, match_history_depth, [[external_tools]]… What I want:",
+                                "I use Orb (a native Windows Valorant companion app) and want to update its configuration. The central config file lives at config.toml (hot-reloaded automatically). Top-level keys: autostart, streamer_mode, window_material, ui_density, dodge_list_enabled, rename_history_enabled, match_history_depth, [[external_tools]]… What I want:",
                             )
                             .wrap()
                             .font(mono_style(k, 11.0))
@@ -864,7 +864,7 @@ fn depth_btn(depth: usize, active: bool, k: &Kit) -> El {
         } else {
             ButtonVariant::Ghost
         })
-        .on_press(move |s: &mut SpotApp| {
+        .on_press(move |s: &mut AppState| {
             s.settings.match_history_depth = depth;
             s.persist_settings();
         })

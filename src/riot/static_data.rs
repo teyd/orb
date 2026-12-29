@@ -99,7 +99,7 @@ impl StaticCatalog {
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        base.join("Spot").join("assets")
+        base.join("Orb").join("assets")
     }
 
     pub fn agent_name(&self, character_id: &str) -> Option<&str> {
@@ -523,7 +523,7 @@ pub async fn download_missing_icons(http: &Client, catalog: &StaticCatalog) {
         .await;
 }
 
-/// Download a few on-demand shop skin/bundle PNGs into `%LOCALAPPDATA%\Spot\assets\{manifest}\shop\`.
+/// Download a few on-demand shop skin/bundle PNGs into `%LOCALAPPDATA%\Orb\assets\{manifest}\shop\`.
 pub async fn download_shop_icons(http: &Client, manifest_id: &str, items: Vec<(String, String)>) {
     let manifest = if manifest_id.is_empty() {
         "default"

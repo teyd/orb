@@ -1075,6 +1075,38 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
+name = "orb"
+version = "0.4.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "http",
+ "notify",
+ "reqwest",
+ "rune",
+ "rune-kit",
+ "rune-notify",
+ "rune-theme-opencode",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+ "toml",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "url",
+ "velopack",
+ "windows-sys 0.59.0",
+ "winresource",
+ "zstd 0.13.6",
+]
+
+[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2398,37 +2430,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "spot"
-version = "0.3.0"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "futures-util",
- "http",
- "notify",
- "reqwest",
- "rune",
- "rune-kit",
- "rune-notify",
- "rune-theme-opencode",
- "rusqlite",
- "rustls",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tokio-tungstenite",
- "toml",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
- "url",
- "velopack",
- "windows-sys 0.59.0",
- "zstd 0.13.6",
-]
-
-[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3362,6 +3363,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "version_check",
 ]
 
 [[package]]

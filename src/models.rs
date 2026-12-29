@@ -876,7 +876,7 @@ pub struct RecordedMatchPlayer {
     pub assists: Option<u32>,
 }
 
-/// A match observed while Spot was running, persisted cross-account in `data.db`.
+/// A match observed while Orb was running, persisted cross-account in `data.db`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordedMatch {
     pub match_id: String,

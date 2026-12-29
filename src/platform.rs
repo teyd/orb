@@ -54,7 +54,7 @@ pub fn send_dodge_match_toast(flagged_count: usize) {
     } else {
         format!("{flagged_count} flagged players in this match")
     };
-    let notif = rune_notify::Notification::new("spot-dodge-match", "Spot").body(&body);
+    let notif = rune_notify::Notification::new("orb-dodge-match", "Orb").body(&body);
     let _ = rune_notify::post(&notif);
 }
 
@@ -360,7 +360,7 @@ pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8], launch_valorant: bo
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to prepare Riot Client Data directory: {e}"))?;
     }
-    let tmp = target.with_extension("yaml.spot.tmp");
+    let tmp = target.with_extension("yaml.orb.tmp");
     std::fs::write(&tmp, decrypted_yaml)
         .map_err(|e| format!("Failed to write temporary session file: {e}"))?;
     if std::fs::rename(&tmp, &target).is_err() {
@@ -384,7 +384,7 @@ pub fn acquire_single_instance_guard() -> bool {
         use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
         use windows_sys::Win32::System::Threading::CreateMutexW;
 
-        let name: Vec<u16> = "Local\\SpotValorantCompanionSingleInstance\0"
+        let name: Vec<u16> = "Local\\OrbValorantCompanionSingleInstance\0"
             .encode_utf16()
             .collect();
         // SAFETY: Null-terminated UTF-16 string passed to Win32 CreateMutexW; handle is intentionally

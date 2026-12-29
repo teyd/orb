@@ -30,13 +30,13 @@ use crate::ui::match_history::{
 };
 use crate::ui::settings::view_settings;
 use crate::ui::shop::view_shop;
-use crate::ui::state::{Route, SpotApp};
+use crate::ui::state::{Route, AppState};
 use crate::ui::theme::{
     DensityMetrics, ICON_ACCOUNTS, ICON_FLAG, ICON_FRIENDS, ICON_HISTORY, ICON_LIVE, ICON_SHOP,
-    ICON_USERS, spot_kit, tabular_style, ui_medium_style, ui_style,
+    ICON_USERS, app_kit, tabular_style, ui_medium_style, ui_style,
 };
 
-pub fn setup(s: &mut SpotApp, waker: Waker) {
+pub fn setup(s: &mut AppState, waker: Waker) {
     // Initialize Rune's off-thread ImageCache once and pre-hydrate cached Agent/Rank PNGs.
     s.image_cache = Some(ImageCache::new(waker.clone()));
     s.hydrate_icon_images(s.is_fixture_scene);
@@ -48,7 +48,7 @@ pub fn setup(s: &mut SpotApp, waker: Waker) {
     s.apply_logging();
 
     // Register Windows notification identity for optional Dodge List toasts.
-    let _ = rune_notify::register(&rune_notify::Identity::new("Spot.App", "Spot"));
+    let _ = rune_notify::register(&rune_notify::Identity::new("Orb.App", "Orb"));
 
     if let Some(storage) = &s.storage {
         let (tx, events) = spawn_riot_service(
@@ -61,7 +61,7 @@ pub fn setup(s: &mut SpotApp, waker: Waker) {
     }
 }
 
-pub fn poll(s: &mut SpotApp, _now: f64, tx: &mut Tx) -> bool {
+pub fn poll(s: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     // Apply window backdrop ONLY when preference actually changes (idle windows draw nothing).
     if s.applied_backdrop != Some(s.settings.window_material) {
@@ -79,7 +79,7 @@ pub fn poll(s: &mut SpotApp, _now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-pub fn on_key(s: &mut SpotApp, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+pub fn on_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     if ev.mods.ctrl
         && let Key::Text(ref ch) = ev.key
     {
@@ -136,8 +136,8 @@ pub fn on_key(s: &mut SpotApp, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     false
 }
 
-pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
-    let k = spot_kit();
+pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let k = app_kit();
     let m = DensityMetrics::for_density(s.settings.ui_density);
 
     let shell_bg = if cx.window_backdrop().is_active() {
@@ -170,7 +170,7 @@ pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
 
     // Hex Two-Tone Shell: raised rounded content panel over deep window canvas.
     let mut panel = col()
-        .key("spot-panel")
+        .key("orb-panel")
         .grow(1.0)
         .min_h(0.0)
         .mt(8.0)
@@ -215,14 +215,14 @@ pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
             actions = actions.child(
                 Button::new("Undo")
                     .variant(ButtonVariant::Neutral)
-                    .on_press(|s: &mut SpotApp| s.undo_last_dodge_removal())
+                    .on_press(|s: &mut AppState| s.undo_last_dodge_removal())
                     .build(&k),
             );
         }
         actions = actions.child(
             Button::new("Dismiss")
                 .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut SpotApp| {
+                .on_press(|s: &mut AppState| {
                     s.toast_message = None;
                     s.undo_dodge = None;
                 })
@@ -234,7 +234,7 @@ pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
     }
 
     let window = row()
-        .key("spot-window")
+        .key("orb-window")
         .fill(shell_bg)
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
         .child(sidebar)
@@ -244,7 +244,7 @@ pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
 }
 
 /// Minimal, calm Hex-style panel header — supports native icon-only chevron drill-in on Match History.
-fn view_panel_header(s: &SpotApp, k: &Kit) -> El {
+fn view_panel_header(s: &AppState, k: &Kit) -> El {
     if s.route == Route::MatchHistory
         && let Some(rec) = selected_recorded_match(s)
     {
@@ -268,7 +268,7 @@ fn view_panel_header(s: &SpotApp, k: &Kit) -> El {
                 IconButton::new(&oc_icons::CHEVRON_LEFT)
                     .variant(IconButtonVariant::GhostMuted)
                     .label("Back to Match History")
-                    .on_press(|s: &mut SpotApp| {
+                    .on_press(|s: &mut AppState| {
                         s.selected_recorded_match = None;
                         s.inspector = None;
                     })
@@ -313,7 +313,7 @@ fn view_panel_header(s: &SpotApp, k: &Kit) -> El {
         }
 
         return row()
-            .key("spot-header")
+            .key("orb-header")
             .h(46.0)
             .px(12.0)
             .justify_between()
@@ -363,7 +363,7 @@ fn view_panel_header(s: &SpotApp, k: &Kit) -> El {
     }
 
     row()
-        .key("spot-header")
+        .key("orb-header")
         .h(46.0)
         .px(16.0)
         .justify_between()
@@ -371,14 +371,16 @@ fn view_panel_header(s: &SpotApp, k: &Kit) -> El {
         .child(left)
 }
 
-fn view_sidebar(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let mut top = col()
         .gap(2.0)
         .child(
-            el().h(48.0)
+            row().h(48.0)
+                .gap(8.0)
                 .px(10.0)
                 .center_y()
-                .child(text("Spot").font(ui_medium_style(k, 15.0)).color(k.c.text_base)),
+                .child(icon(&theme::BRAND_MARK, 21.0).color(k.c.text_base))
+                .child(text(crate::APP_NAME).font(ui_medium_style(k, 15.0)).color(k.c.text_base)),
         )
         .child(nav_item(
             "Live Match",
@@ -441,7 +443,7 @@ fn view_sidebar(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         ));
 
     col()
-        .key("spot-sidebar")
+        .key("orb-sidebar")
         .w(188.0)
         .padding(8.0)
         .justify_between()
@@ -456,7 +458,7 @@ fn view_sidebar(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         ))
 }
 
-fn navigate_to(s: &mut SpotApp, target: Route) {
+fn navigate_to(s: &mut AppState, target: Route) {
     if s.route != target {
         s.inspector = None;
     }
@@ -506,7 +508,7 @@ fn nav_item(
         } else {
             Color::TRANSPARENT
         })
-        .on_press(move |s: &mut SpotApp| navigate_to(s, target))
+        .on_press(move |s: &mut AppState| navigate_to(s, target))
         .child(icon(glyph, 15.0).color(fg))
         .child(
             text(label)

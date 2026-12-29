@@ -3,10 +3,10 @@ use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit};
 
 use crate::models::{GamePhase, SavedAccount, tier_short_name};
 use crate::riot::RiotCommand;
-use crate::ui::state::SpotApp;
+use crate::ui::state::AppState;
 use crate::ui::theme::{DensityMetrics, rank_icon, tabular_style, ui_medium_style, ui_style};
 
-pub fn view_accounts(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+pub fn view_accounts(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     col()
         .key("accounts-view")
         .grow(1.0)
@@ -17,7 +17,7 @@ pub fn view_accounts(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         .child(view_accounts_section(s, k, m))
 }
 
-fn view_accounts_section(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let is_connected = s.self_puuid.is_some() && !matches!(s.phase, GamePhase::WaitingForRiot);
     let mut header = row()
         .justify_between()
@@ -31,7 +31,7 @@ fn view_accounts_section(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         .color(k.c.text_base),
                 )
                 .child(
-                    text("Local Riot Client sessions encrypted with Windows DPAPI. Spot never stores passwords.")
+                    text("Local Riot Client sessions encrypted with Windows DPAPI. Orb never stores passwords.")
                         .font(ui_style(k, 12.0))
                         .color(k.c.text_faint),
                 ),
@@ -41,7 +41,7 @@ fn view_accounts_section(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         header = header.child(
             Button::new("Save Current Account")
                 .variant(ButtonVariant::Contrast)
-                .on_press(|s: &mut SpotApp| {
+                .on_press(|s: &mut AppState| {
                     if let Some(tx) = &s.cmd_tx {
                         let _ = tx.send(RiotCommand::SaveCurrentAccount);
                     }
@@ -97,7 +97,7 @@ fn view_accounts_section(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     section.child(list)
 }
 
-fn account_row(s: &SpotApp, acct: &SavedAccount, k: &Kit, m: DensityMetrics) -> El {
+fn account_row(s: &AppState, acct: &SavedAccount, k: &Kit, m: DensityMetrics) -> El {
     let is_current = !matches!(s.phase, GamePhase::WaitingForRiot) && s
         .self_puuid
         .as_deref()
@@ -161,7 +161,7 @@ fn account_row(s: &SpotApp, acct: &SavedAccount, k: &Kit, m: DensityMetrics) -> 
             "Switch & Open Riot Client"
         })
             .variant(ButtonVariant::Neutral)
-            .on_press(move |s: &mut SpotApp| {
+            .on_press(move |s: &mut AppState| {
                 if let Some(tx) = &s.cmd_tx {
                     let _ = tx.send(RiotCommand::SwitchAccount {
                         target_puuid: puuid_switch.clone(),

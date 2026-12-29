@@ -3,10 +3,10 @@ use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, TextInput};
 
 use crate::models::{FriendEntry, FriendStatus};
 use crate::riot::RiotCommand;
-use crate::ui::state::SpotApp;
+use crate::ui::state::AppState;
 use crate::ui::theme::{DensityMetrics, selected_row_bg, ui_medium_style, ui_style};
 
-pub fn view_friends(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let query = s.friends_search_edit.text.trim().to_ascii_lowercase();
     let filtered: Vec<&FriendEntry> = s
         .friends
@@ -55,13 +55,13 @@ pub fn view_friends(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                     TextInput::new(&s.friends_search_edit)
                         .width(Some(280.0))
                         .placeholder("Search friends…")
-                        .on_edit(|s: &mut SpotApp| &mut s.friends_search_edit)
+                        .on_edit(|s: &mut AppState| &mut s.friends_search_edit)
                         .build(k),
                 )
                 .child(
                     Button::new("Refresh")
                         .variant(ButtonVariant::Ghost)
-                        .on_press(|s: &mut SpotApp| {
+                        .on_press(|s: &mut AppState| {
                             if let Some(tx) = &s.cmd_tx {
                                 let _ = tx.send(RiotCommand::LoadFriends);
                             }
@@ -116,7 +116,7 @@ pub fn view_friends(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
             .justify_between()
             .center_y()
             .hover(k.c.hover)
-            .on_press(|s: &mut SpotApp| s.friends_offline_open = !s.friends_offline_open)
+            .on_press(|s: &mut AppState| s.friends_offline_open = !s.friends_offline_open)
             .child(
                 text(format!("Offline ({})", offline.len()))
                     .font(ui_medium_style(k, 12.0))
@@ -142,7 +142,7 @@ pub fn view_friends(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
 fn friend_group(
     title: &str,
     items: &[&FriendEntry],
-    s: &SpotApp,
+    s: &AppState,
     k: &Kit,
     m: DensityMetrics,
 ) -> El {
@@ -156,7 +156,7 @@ fn friend_group(
         .child(friend_rows_card(items, s, k, m))
 }
 
-fn friend_rows_card(items: &[&FriendEntry], s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+fn friend_rows_card(items: &[&FriendEntry], s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let mut card = col()
         .fill(k.c.layer_01)
         .border(0.5, k.c.border_muted)
@@ -208,7 +208,7 @@ fn friend_rows_card(items: &[&FriendEntry], s: &SpotApp, k: &Kit, m: DensityMetr
                     Color::TRANSPARENT
                 })
                 .hover(k.c.hover)
-                .on_press(move |s: &mut SpotApp| s.open_inspector(puuid.clone()))
+                .on_press(move |s: &mut AppState| s.open_inspector(puuid.clone()))
                 .child(
                     row()
                         .gap(10.0)

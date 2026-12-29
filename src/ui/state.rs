@@ -100,7 +100,7 @@ pub struct ToolEditorState {
     pub enabled: bool,
 }
 
-pub struct SpotApp {
+pub struct AppState {
     pub storage: Option<Arc<Mutex<Storage>>>,
     pub cmd_tx: Option<mpsc::UnboundedSender<RiotCommand>>,
     pub events: Option<Arc<Mutex<Vec<RiotEvent>>>>,
@@ -161,7 +161,7 @@ pub struct SpotApp {
     pub is_fixture_scene: bool,
 }
 
-impl Default for SpotApp {
+impl Default for AppState {
     fn default() -> Self {
         let cfg_file = ConfigFile::default_file();
         let config_path_display = cfg_file.path().display().to_string();
@@ -256,7 +256,7 @@ impl Default for SpotApp {
     }
 }
 
-impl SpotApp {
+impl AppState {
     /// Preload cached Agent & Rank PNGs into `ImageCache` off the frame loop.
     /// In headless fixture scenes (`wait_sync = true`), awaits decode so `--snap` renders real PNGs.
     pub fn hydrate_icon_images(&mut self, wait_sync: bool) {
@@ -998,7 +998,7 @@ impl SpotApp {
 }
 
 /// Deterministic synthetic scenes for headless `--scene <name> --snap <file.png>` verification.
-pub static SCENES: &[(&str, fn(&mut SpotApp))] = &[
+pub static SCENES: &[(&str, fn(&mut AppState))] = &[
     ("waiting", scene_waiting),
     ("menu", scene_menu),
     ("in_queue", scene_in_queue),
@@ -1215,23 +1215,23 @@ fn make_fixture_player(
     }
 }
 
-fn init_fixture_base(s: &mut SpotApp) {
+fn init_fixture_base(s: &mut AppState) {
     s.is_fixture_scene = true;
     s.storage = None;
     s.settings = AppSettings::default();
     s.catalog.manifest_id = "1559405B13B67E2B".into();
     s.catalog.riot_client_version = "release-13.11-shipping-8-6022148".into();
-    s.config_path_display = r"C:\Users\Admin\AppData\Roaming\Spot\config.toml".into();
-    s.db_path_display = r"C:\Users\Admin\AppData\Local\Spot\data.db".into();
+    s.config_path_display = r"C:\Users\Admin\AppData\Roaming\Orb\config.toml".into();
+    s.db_path_display = r"C:\Users\Admin\AppData\Local\Orb\data.db".into();
 }
 
-fn scene_waiting(s: &mut SpotApp) {
+fn scene_waiting(s: &mut AppState) {
     scene_accounts(s);
     s.phase = GamePhase::WaitingForRiot;
     s.route = Route::LiveMatch;
 }
 
-fn scene_menu(s: &mut SpotApp) {
+fn scene_menu(s: &mut AppState) {
     init_fixture_base(s);
     s.phase = GamePhase::Menu;
     s.self_puuid = Some("self-1".into());
@@ -1254,7 +1254,7 @@ fn scene_menu(s: &mut SpotApp) {
     s.self_recent_matches = synthetic_matches();
 }
 
-fn scene_in_queue(s: &mut SpotApp) {
+fn scene_in_queue(s: &mut AppState) {
     scene_menu(s);
     s.phase = GamePhase::InQueue {
         queue_id: "competitive".into(),
@@ -1262,7 +1262,7 @@ fn scene_in_queue(s: &mut SpotApp) {
     };
 }
 
-fn scene_pregame(s: &mut SpotApp) {
+fn scene_pregame(s: &mut AppState) {
     scene_menu(s);
     s.phase = GamePhase::PreGame;
     s.live_match = Some(LiveMatchSnapshot {
@@ -1285,7 +1285,7 @@ fn scene_pregame(s: &mut SpotApp) {
     });
 }
 
-fn scene_ingame(s: &mut SpotApp) {
+fn scene_ingame(s: &mut AppState) {
     scene_menu(s);
     s.phase = GamePhase::InGame;
     let players = vec![
@@ -1346,7 +1346,7 @@ fn scene_ingame(s: &mut SpotApp) {
     );
 }
 
-fn scene_dodge_list(s: &mut SpotApp) {
+fn scene_dodge_list(s: &mut AppState) {
     scene_ingame(s);
     s.inspector = None;
     s.route = Route::DodgeList;
@@ -1361,32 +1361,32 @@ fn scene_dodge_list(s: &mut SpotApp) {
         .collect();
 }
 
-fn scene_settings_general(s: &mut SpotApp) {
+fn scene_settings_general(s: &mut AppState) {
     scene_menu(s);
     s.route = Route::Settings;
     s.settings_category = SettingsCategory::General;
 }
 
-fn scene_settings_features(s: &mut SpotApp) {
+fn scene_settings_features(s: &mut AppState) {
     scene_menu(s);
     s.route = Route::Settings;
     s.settings_category = SettingsCategory::Features;
 }
 
-fn scene_settings_links(s: &mut SpotApp) {
+fn scene_settings_links(s: &mut AppState) {
     scene_menu(s);
     s.route = Route::Settings;
     s.settings_category = SettingsCategory::ExternalLinks;
     s.settings.external_tools = ExternalTool::defaults();
 }
 
-fn scene_settings_about(s: &mut SpotApp) {
+fn scene_settings_about(s: &mut AppState) {
     scene_menu(s);
     s.route = Route::Settings;
     s.settings_category = SettingsCategory::AboutUpdates;
 }
 
-fn scene_custom_2v2(s: &mut SpotApp) {
+fn scene_custom_2v2(s: &mut AppState) {
     scene_menu(s);
     s.phase = GamePhase::InGame;
     let mut coach = make_fixture_player("c-1", "Tactician", "COACH", TeamSide::Red, false, "", SelectionState::Locked, 24, Some(120), 26, 210, false, false, None, None);
@@ -1415,7 +1415,7 @@ fn scene_custom_2v2(s: &mut SpotApp) {
     });
 }
 
-fn scene_deathmatch(s: &mut SpotApp) {
+fn scene_deathmatch(s: &mut AppState) {
     scene_menu(s);
     s.phase = GamePhase::InGame;
     s.live_match = Some(LiveMatchSnapshot {
@@ -1439,7 +1439,7 @@ fn scene_deathmatch(s: &mut SpotApp) {
     });
 }
 
-fn scene_missing_names(s: &mut SpotApp) {
+fn scene_missing_names(s: &mut AppState) {
     scene_deathmatch(s);
     s.settings.streamer_mode = false;
     let players = &mut s.live_match.as_mut().unwrap().players;
@@ -1455,7 +1455,7 @@ fn scene_missing_names(s: &mut SpotApp) {
     s.inspector = Some(ins);
 }
 
-fn scene_missing_history(s: &mut SpotApp) {
+fn scene_missing_history(s: &mut AppState) {
     scene_match_history_detail(s);
     s.settings.streamer_mode = false;
     s.recorded_matches[0].players[1].riot_id = Some(String::new());
@@ -1464,7 +1464,7 @@ fn scene_missing_history(s: &mut SpotApp) {
     s.inspector = Some(ins);
 }
 
-fn scene_shop(s: &mut SpotApp) {
+fn scene_shop(s: &mut AppState) {
     scene_menu(s);
     s.route = Route::Shop;
     s.shop = Some(ShopSnapshot {
@@ -1541,7 +1541,7 @@ fn scene_shop(s: &mut SpotApp) {
     });
 }
 
-fn scene_friends(s: &mut SpotApp) {
+fn scene_friends(s: &mut AppState) {
     scene_menu(s);
     s.route = Route::Friends;
     s.friends = vec![
@@ -1588,7 +1588,7 @@ fn scene_friends(s: &mut SpotApp) {
     ];
 }
 
-fn scene_accounts_logout(s: &mut SpotApp) {
+fn scene_accounts_logout(s: &mut AppState) {
     scene_accounts(s);
     s.phase = GamePhase::InGame;
     s.self_puuid = Some("acc-1".into());
@@ -1603,7 +1603,7 @@ fn scene_accounts_logout(s: &mut SpotApp) {
     assert_eq!(s.saved_accounts.len(), 3);
 }
 
-fn scene_accounts(s: &mut SpotApp) {
+fn scene_accounts(s: &mut AppState) {
     init_fixture_base(s);
     s.phase = GamePhase::WaitingForRiot;
     s.route = Route::Accounts;
@@ -1755,14 +1755,14 @@ fn synthetic_recorded_matches() -> Vec<RecordedMatch> {
     ]
 }
 
-fn scene_match_history(s: &mut SpotApp) {
+fn scene_match_history(s: &mut AppState) {
     scene_menu(s);
     s.route = Route::MatchHistory;
     s.recorded_matches = synthetic_recorded_matches();
     s.selected_recorded_match = None;
 }
 
-fn scene_match_history_detail(s: &mut SpotApp) {
+fn scene_match_history_detail(s: &mut AppState) {
     scene_match_history(s);
     s.selected_recorded_match = Some("rec-1:self-1".into());
 }

@@ -28,12 +28,12 @@ pub struct Storage {
 }
 
 impl Storage {
-    /// Default Windows shared database path: `%LOCALAPPDATA%\Spot\data.db`.
+    /// Default Windows shared database path: `%LOCALAPPDATA%\Orb\data.db`.
     pub fn default_db_path() -> PathBuf {
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        base.join("Spot").join("data.db")
+        base.join("Orb").join("data.db")
     }
 
     pub fn open_default() -> Result<Self> {
@@ -933,7 +933,7 @@ mod tests {
     #[test]
     fn history_recovers_older_names_after_reopen_without_replacing_recorded_ids() {
         let path = std::env::temp_dir().join(format!(
-            "spot-history-{}-{}.db",
+            "orb-history-{}-{}.db",
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap()
         ));

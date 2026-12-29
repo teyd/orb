@@ -4,18 +4,18 @@ use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{GamePhase, MatchOutcome, ParticipantRole, ProjectedIdentity, TeamSide};
 use crate::riot::RosterPlayer;
-use crate::ui::state::SpotApp;
+use crate::ui::state::AppState;
 use crate::ui::theme::{
     DensityMetrics, ICON_FLAG, agent_portrait, agent_portrait_pregame, blue_team, rank_icon,
     red_team, selected_row_bg, tabular_style, ui_medium_style, ui_style,
 };
 
-pub fn view_live_match(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+pub fn view_live_match(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let content = match &s.phase {
         GamePhase::WaitingForRiot => view_waiting(
             k,
             "Waiting for Riot Client",
-            "Sign in to Riot Client. Spot connects automatically.",
+            "Sign in to Riot Client. Orb connects automatically.",
         ),
         GamePhase::WaitingForValorant { local_alias } => {
             let hint = local_alias.as_ref().map_or_else(
@@ -47,7 +47,7 @@ fn view_waiting(k: &Kit, title: &str, subtitle: &str) -> El {
         .child(text(subtitle).wrap().font(ui_style(k, 13.0)).color(k.c.text_muted))
 }
 
-fn view_menu(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let is_postgame = s.phase == GamePhase::PostGame;
     let alias = s.self_riot_id.as_deref().unwrap_or("Connected Account");
 
@@ -180,7 +180,7 @@ fn view_menu(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
             .child(
                 Button::new("Open")
                     .variant(ButtonVariant::Ghost)
-                    .on_press(move |s: &mut SpotApp| {
+                    .on_press(move |s: &mut AppState| {
                         if let Some(puuid) = open_puuid.clone() {
                             s.open_inspector(puuid);
                         }
@@ -248,7 +248,7 @@ fn view_menu(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
 }
 
 fn view_map_banner(
-    s: &SpotApp,
+    s: &AppState,
     map_id: &str,
     queue_label: &str,
     server: &str,
@@ -308,7 +308,7 @@ fn view_map_banner(
     banner
 }
 
-fn view_pregame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+fn view_pregame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let Some(lm) = &s.live_match else {
         return view_menu(s, k, m);
     };
@@ -359,7 +359,7 @@ fn view_pregame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         )
 }
 
-fn view_ingame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+fn view_ingame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let Some(lm) = &s.live_match else {
         return view_menu(s, k, m);
     };
@@ -503,7 +503,7 @@ fn plain_section_header(title: &str, k: &Kit, m: DensityMetrics) -> El {
         .child(text(title).font(ui_medium_style(k, 12.0)).color(k.c.text_muted))
 }
 
-fn coach_observer_row(s: &SpotApp, p: &RosterPlayer, k: &Kit, m: DensityMetrics) -> El {
+fn coach_observer_row(s: &AppState, p: &RosterPlayer, k: &Kit, m: DensityMetrics) -> El {
     let riot_id = s.player_name(&p.puuid, p.record.as_ref().map(|r| r.riot_id()));
     let proj = ProjectedIdentity::project(
         riot_id.as_deref(),
@@ -527,7 +527,7 @@ fn coach_observer_row(s: &SpotApp, p: &RosterPlayer, k: &Kit, m: DensityMetrics)
         .justify_between()
         .center_y()
         .hover(k.c.hover)
-        .on_press(move |s: &mut SpotApp| s.open_inspector(puuid.clone()))
+        .on_press(move |s: &mut AppState| s.open_inspector(puuid.clone()))
         .child(
             text(&proj.display_name)
                 .font(ui_style(k, 13.0))
@@ -589,7 +589,7 @@ fn roster_header_row(k: &Kit, m: DensityMetrics) -> El {
 }
 
 fn roster_player_row(
-    s: &SpotApp,
+    s: &AppState,
     p: &RosterPlayer,
     is_pregame: bool,
     k: &Kit,
@@ -802,7 +802,7 @@ fn roster_player_row(
         .gap(6.0)
         .center_y()
         .fill(row_bg)
-        .on_press(move |s: &mut SpotApp| {
+        .on_press(move |s: &mut AppState| {
             s.open_inspector(puuid.clone());
         })
         .child(agent_cell)

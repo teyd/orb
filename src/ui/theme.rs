@@ -3,9 +3,9 @@ use rune_kit::Kit;
 
 use crate::models::UiDensity;
 
-/// Build Spot's high-contrast Solid Dark `Kit` (grounded in `rune-theme-opencode` + `anomalyco/hex`
+/// Build Orb's high-contrast Solid Dark `Kit` (grounded in `rune-theme-opencode` + `anomalyco/hex`
 /// deep neutral surfaces: `#080808` shell, `#121212` panel, `#161616` cards, `#FAFAFA` / `#AEAEAE` text).
-pub fn spot_kit() -> Kit {
+pub fn app_kit() -> Kit {
     let mut k = rune_theme_opencode::kit(true).clone();
     k.c.page = Color::srgb(0x080808);
     k.c.bg_deep = Color::srgb(0x080808);
@@ -79,49 +79,49 @@ pub fn mono_style(k: &Kit, size: f32) -> TextStyle {
 
 /// Custom 16-unit outline icons matching `rune-theme-opencode`'s stroke grid.
 pub static ICON_FLAG: Icon = Icon {
-    name: "spot-flag",
+    name: "orb-flag",
     view: 16.0,
     body: r#"<path d="M3.25 14V2.5M3.25 2.5h8.75l-1.6 3.1 1.6 3.1H3.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
 
 pub static ICON_UNLOCK: Icon = Icon {
-    name: "spot-unlock",
+    name: "orb-unlock",
     view: 16.0,
     body: r#"<rect x="3" y="7.25" width="10" height="6.75" rx="1.75" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M5.5 7.25V5a2.5 2.5 0 0 1 4.85-.85" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>"#,
 };
 
 pub static ICON_LIVE: Icon = Icon {
-    name: "spot-live",
+    name: "orb-live",
     view: 16.0,
     body: r#"<circle cx="8" cy="8" r="2.25" fill="currentColor"/><path d="M4.6 11.4a4.8 4.8 0 0 1 0-6.8M11.4 4.6a4.8 4.8 0 0 1 0 6.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>"#,
 };
 
 pub static ICON_USERS: Icon = Icon {
-    name: "spot-users",
+    name: "orb-users",
     view: 16.0,
     body: r#"<circle cx="6.25" cy="5.5" r="2.25" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M2.25 13c.4-2.1 2-3.25 4-3.25s3.6 1.15 4 3.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/><path d="M10.75 4.2a2 2 0 0 1 0 3.6M11.75 9.9c1.2.35 2.1 1.35 2.35 3.1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>"#,
 };
 
 pub static ICON_SHOP: Icon = Icon {
-    name: "spot-shop",
+    name: "orb-shop",
     view: 16.0,
     body: r#"<path d="M2.5 5.5h11l-.9 7.25a1.25 1.25 0 0 1-1.24 1.1H4.64a1.25 1.25 0 0 1-1.24-1.1L2.5 5.5Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" fill="none"/><path d="M5.5 5.5V4.25a2.5 2.5 0 0 1 5 0V5.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>"#,
 };
 
 pub static ICON_FRIENDS: Icon = Icon {
-    name: "spot-friends",
+    name: "orb-friends",
     view: 16.0,
     body: r#"<circle cx="8" cy="5.25" r="2.35" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M3.25 13.25c.55-2.35 2.35-3.6 4.75-3.6s4.2 1.25 4.75 3.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>"#,
 };
 
 pub static ICON_ACCOUNTS: Icon = Icon {
-    name: "spot-accounts",
+    name: "orb-accounts",
     view: 16.0,
     body: r#"<rect x="2.25" y="3.25" width="11.5" height="9.5" rx="1.75" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M5 7h6M5 9.75h3.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
 };
 
 pub static ICON_HISTORY: Icon = Icon {
-    name: "spot-history",
+    name: "orb-history",
     view: 16.0,
     body: r#"<circle cx="8" cy="8" r="5.75" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M8 4.75V8l2.25 1.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
@@ -250,3 +250,9 @@ impl DensityMetrics {
         }
     }
 }
+
+pub static BRAND_MARK: Icon = Icon {
+    name: "orbit",
+    view: 100.0,
+    body: include_str!("../../assets/mark.svg"),
+};

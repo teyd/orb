@@ -3,10 +3,10 @@ use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit};
 
 use crate::models::{NightMarketOffer, ShopOfferItem};
 use crate::riot::RiotCommand;
-use crate::ui::state::SpotApp;
+use crate::ui::state::AppState;
 use crate::ui::theme::{DensityMetrics, tabular_style, ui_medium_style, ui_style};
 
-pub fn view_shop(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let mut page = col()
         .key("shop-view")
         .grow(1.0)
@@ -32,7 +32,7 @@ pub fn view_shop(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     Button::new("Load Shop")
                         .variant(ButtonVariant::Neutral)
-                        .on_press(|s: &mut SpotApp| {
+                        .on_press(|s: &mut AppState| {
                             s.shop_loading = true;
                             if let Some(tx) = &s.cmd_tx {
                                 let _ = tx.send(RiotCommand::LoadShop);
@@ -80,7 +80,7 @@ pub fn view_shop(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     Button::new("Refresh")
                         .variant(ButtonVariant::Ghost)
-                        .on_press(|s: &mut SpotApp| {
+                        .on_press(|s: &mut AppState| {
                             s.shop_loading = true;
                             if let Some(tx) = &s.cmd_tx {
                                 let _ = tx.send(RiotCommand::LoadShop);
@@ -218,7 +218,7 @@ fn wallet_item(label: &str, amount: i64, color: Color, k: &Kit) -> El {
         .child(text(label).font(ui_style(k, 12.0)).color(k.c.text_faint))
 }
 
-fn daily_offer_card(s: &SpotApp, offer: &ShopOfferItem, k: &Kit) -> El {
+fn daily_offer_card(s: &AppState, offer: &ShopOfferItem, k: &Kit) -> El {
     let accent = Color::srgb(offer.tier_color_rgb);
     let art = if let Some(img) = s.shop_image(&offer.offer_id) {
         el().w(220.0)
@@ -267,7 +267,7 @@ fn daily_offer_card(s: &SpotApp, offer: &ShopOfferItem, k: &Kit) -> El {
         )
 }
 
-fn night_market_card(s: &SpotApp, offer: &NightMarketOffer, k: &Kit) -> El {
+fn night_market_card(s: &AppState, offer: &NightMarketOffer, k: &Kit) -> El {
     let accent = Color::srgb(offer.tier_color_rgb);
     let art = if let Some(img) = s.shop_image(&offer.offer_id) {
         el().h(84.0).pixels_fit(img.pixels(), SurfaceFit::Fit)

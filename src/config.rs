@@ -16,20 +16,20 @@ pub enum ConfigError {
 
 pub type Result<T> = std::result::Result<T, ConfigError>;
 
-/// Central TOML configuration file (`%APPDATA%\Spot\config.toml`) designed for
+/// Central TOML configuration file (`%APPDATA%\Orb\config.toml`) designed for
 /// both human editing and AI-agent optimization.
 pub struct ConfigFile {
     path: PathBuf,
 }
 
 impl ConfigFile {
-    /// Default Windows config path: `%APPDATA%\Spot\config.toml`.
+    /// Default Windows config path: `%APPDATA%\Orb\config.toml`.
     pub fn default_path() -> PathBuf {
         let base = std::env::var_os("APPDATA")
             .or_else(|| std::env::var_os("LOCALAPPDATA"))
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        base.join("Spot").join("config.toml")
+        base.join("Orb").join("config.toml")
     }
 
     pub fn new(path: PathBuf) -> Self {
@@ -67,7 +67,7 @@ impl ConfigFile {
         }
         let body = toml::to_string_pretty(settings)?;
         let content = format!(
-            "# Spot configuration (auto-reloaded on save)\n\
+            "# Orb configuration (auto-reloaded on save)\n\
              # Safe to edit manually or with an AI agent.\n\n\
              {body}"
         );
@@ -86,12 +86,12 @@ impl ConfigFile {
 /// referencing this machine's exact `config.toml` path and schema.
 pub fn build_ai_agent_prompt(config_path: &str) -> String {
     format!(
-        "I use Spot (a native Windows Valorant companion app) and want to update its configuration.\n\
-         The central config file lives at `{config_path}` (TOML format). Spot watches this file and hot-reloads changes automatically.\n\
+        "I use Orb (a native Windows Valorant companion app) and want to update its configuration.\n\
+         The central config file lives at `{config_path}` (TOML format). Orb watches this file and hot-reloads changes automatically.\n\
          \n\
          Top-level keys:\n\
          - `launch_valorant_on_switch`: bool (default true, false opens only Riot Client)\n\
-         - `autostart`: bool (launch Spot on Windows sign-in)\n\
+         - `autostart`: bool (launch Orb on Windows sign-in)\n\
          - `start_minimized`: bool (start minimized to system tray)\n\
          - `diagnostic_logging`: optional bool (defaults on in debug builds only)\n\
          - `auto_updates`: bool (Velopack automatic updates)\n\
@@ -121,7 +121,7 @@ mod tests {
     #[test]
     fn config_toml_roundtrips_and_creates_default() {
         let dir = std::env::temp_dir().join(format!(
-            "spot_config_test_{}",
+            "orb_config_test_{}",
             std::process::id()
         ));
         let path = dir.join("config.toml");
@@ -146,8 +146,8 @@ mod tests {
 
     #[test]
     fn ai_prompt_contains_resolved_path_and_schema() {
-        let prompt = build_ai_agent_prompt(r"C:\Users\Admin\AppData\Roaming\Spot\config.toml");
-        assert!(prompt.contains(r"C:\Users\Admin\AppData\Roaming\Spot\config.toml"));
+        let prompt = build_ai_agent_prompt(r"C:\Users\Admin\AppData\Roaming\Orb\config.toml");
+        assert!(prompt.contains(r"C:\Users\Admin\AppData\Roaming\Orb\config.toml"));
         assert!(prompt.contains("[[external_tools]]"));
         assert!(prompt.contains("streamer_mode"));
         assert!(prompt.ends_with("What I want:"));

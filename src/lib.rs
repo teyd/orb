@@ -1,4 +1,4 @@
-//! Spot — Native Windows Valorant companion application.
+//! Orb — Native Windows Valorant companion application.
 
 pub mod config;
 pub mod diagnostics;
@@ -7,3 +7,6 @@ pub mod platform;
 pub mod riot;
 pub mod storage;
 pub mod ui;
+
+pub mod migration;
+pub const APP_NAME: &str = "Orb";

@@ -3,12 +3,12 @@ use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{PlayerRecord, ProjectedIdentity};
-use crate::ui::state::SpotApp;
+use crate::ui::state::AppState;
 use crate::ui::theme::{
     DensityMetrics, ICON_FLAG, selected_row_bg, ui_medium_style, ui_style,
 };
 
-pub fn view_dodge_list(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+pub fn view_dodge_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let query = s.search_edit.text.trim().to_ascii_lowercase();
     let filtered: Vec<&PlayerRecord> = s
         .dodged_players
@@ -81,14 +81,14 @@ pub fn view_dodge_list(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                     TextInput::new(&s.search_edit)
                         .width(Some(260.0))
                         .placeholder("Search players or notes…")
-                        .on_edit(|s: &mut SpotApp| &mut s.search_edit)
+                        .on_edit(|s: &mut AppState| &mut s.search_edit)
                         .build(k),
                 ),
         )
         .child(list)
 }
 
-pub fn view_players_history(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+pub fn view_players_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let query = s.search_edit.text.trim().to_ascii_lowercase();
     let filtered: Vec<&PlayerRecord> = s
         .all_players
@@ -111,7 +111,7 @@ pub fn view_players_history(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                     } else {
                         ButtonVariant::Ghost
                     })
-                    .on_press(|s: &mut SpotApp| s.players_renamed_only = false)
+                    .on_press(|s: &mut AppState| s.players_renamed_only = false)
                     .build(k),
             )
             .child(
@@ -121,7 +121,7 @@ pub fn view_players_history(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                     } else {
                         ButtonVariant::Ghost
                     })
-                    .on_press(|s: &mut SpotApp| s.players_renamed_only = true)
+                    .on_press(|s: &mut AppState| s.players_renamed_only = true)
                     .build(k),
             );
     }
@@ -190,14 +190,14 @@ pub fn view_players_history(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                     TextInput::new(&s.search_edit)
                         .width(Some(260.0))
                         .placeholder("Search current or previous Riot IDs…")
-                        .on_edit(|s: &mut SpotApp| &mut s.search_edit)
+                        .on_edit(|s: &mut AppState| &mut s.search_edit)
                         .build(k),
                 ),
         )
         .child(list)
 }
 
-fn dodge_row(s: &SpotApp, rec: &PlayerRecord, k: &Kit, m: DensityMetrics) -> El {
+fn dodge_row(s: &AppState, rec: &PlayerRecord, k: &Kit, m: DensityMetrics) -> El {
     let selected = s
         .inspector
         .as_ref()
@@ -250,7 +250,7 @@ fn dodge_row(s: &SpotApp, rec: &PlayerRecord, k: &Kit, m: DensityMetrics) -> El 
             Color::TRANSPARENT
         })
         .hover(k.c.hover)
-        .on_press(move |s: &mut SpotApp| s.open_inspector(puuid_open.clone()))
+        .on_press(move |s: &mut AppState| s.open_inspector(puuid_open.clone()))
         .child(el().w(220.0).child(name_el))
         .child(
             el().grow(1.0)
@@ -260,13 +260,13 @@ fn dodge_row(s: &SpotApp, rec: &PlayerRecord, k: &Kit, m: DensityMetrics) -> El 
             el().w(72.0).child(
                 Button::new("Remove")
                     .variant(ButtonVariant::Ghost)
-                    .on_press(move |s: &mut SpotApp| s.remove_dodge_for_puuid(&puuid_del))
+                    .on_press(move |s: &mut AppState| s.remove_dodge_for_puuid(&puuid_del))
                     .build(k),
             ),
         )
 }
 
-fn history_row(s: &SpotApp, rec: &PlayerRecord, k: &Kit, m: DensityMetrics) -> El {
+fn history_row(s: &AppState, rec: &PlayerRecord, k: &Kit, m: DensityMetrics) -> El {
     let selected = s
         .inspector
         .as_ref()
@@ -304,7 +304,7 @@ fn history_row(s: &SpotApp, rec: &PlayerRecord, k: &Kit, m: DensityMetrics) -> E
             Color::TRANSPARENT
         })
         .hover(k.c.hover)
-        .on_press(move |s: &mut SpotApp| s.open_inspector(puuid.clone()))
+        .on_press(move |s: &mut AppState| s.open_inspector(puuid.clone()))
         .child(
             el().grow(1.0)
                 .child(text(&proj.display_name).font(ui_medium_style(k, 13.0)).color(k.c.text_base)),

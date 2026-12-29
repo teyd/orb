@@ -6,20 +6,20 @@ use rune_theme_opencode::icons as oc_icons;
 use crate::models::{
     MatchOutcome, ParticipantRole, ProjectedIdentity, RecordedMatch, RecordedMatchPlayer, TeamSide,
 };
-use crate::ui::state::SpotApp;
+use crate::ui::state::AppState;
 use crate::ui::theme::{
     DensityMetrics, agent_portrait, blue_team, rank_icon, red_team, selected_row_bg, tabular_style,
     ui_medium_style, ui_style,
 };
 
-pub fn view_match_history(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+pub fn view_match_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     if let Some(rec) = selected_recorded_match(s) {
         return view_match_detail(s, rec, k, m);
     }
     view_match_list(s, k, m)
 }
 
-pub fn selected_recorded_match(s: &SpotApp) -> Option<&RecordedMatch> {
+pub fn selected_recorded_match(s: &AppState) -> Option<&RecordedMatch> {
     let key = s.selected_recorded_match.as_deref()?;
     s.recorded_matches.iter().find(|r| match_key(r) == key)
 }
@@ -46,7 +46,7 @@ pub fn outcome_accent_color(outcome: MatchOutcome, finalized: bool, k: &Kit) -> 
     }
 }
 
-fn view_match_list(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
+fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let query = s.history_search_edit.text.trim().to_ascii_lowercase();
 
     let mut accounts: Vec<String> = Vec::new();
@@ -152,13 +152,13 @@ fn view_match_list(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                     TextInput::new(&s.history_search_edit)
                         .width(Some(240.0))
                         .placeholder("Search map or player…")
-                        .on_edit(|s: &mut SpotApp| &mut s.history_search_edit)
+                        .on_edit(|s: &mut AppState| &mut s.history_search_edit)
                         .build(k),
                 )
                 .child(
                     Button::new(acc_btn_label)
                         .variant(ButtonVariant::Neutral)
-                        .on_press(move |s: &mut SpotApp| {
+                        .on_press(move |s: &mut AppState| {
                             s.history_account_filter =
                                 cycle_filter(s.history_account_filter.as_deref(), &accounts_cycle);
                         })
@@ -167,7 +167,7 @@ fn view_match_list(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     Button::new(queue_btn_label)
                         .variant(ButtonVariant::Neutral)
-                        .on_press(move |s: &mut SpotApp| {
+                        .on_press(move |s: &mut AppState| {
                             s.history_queue_filter =
                                 cycle_filter(s.history_queue_filter.as_deref(), &queues_cycle);
                         })
@@ -187,7 +187,7 @@ fn view_match_list(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
             .radius(k.radius.lg)
             .padding(m.page_inset)
             .child(
-                text("No matches recorded yet. Keep Spot open while you play.")
+                text("No matches recorded yet. Keep Orb open while you play.")
                     .font(ui_style(k, 13.0))
                     .color(k.c.text_muted),
             )
@@ -207,7 +207,7 @@ fn view_match_list(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
             .child(
                 Button::new("Clear filters")
                     .variant(ButtonVariant::Ghost)
-                    .on_press(|s: &mut SpotApp| {
+                    .on_press(|s: &mut AppState| {
                         s.history_account_filter = None;
                         s.history_queue_filter = None;
                         s.history_search_edit = TextEdit::default();
@@ -248,7 +248,7 @@ fn view_match_list(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
 
 /// Stats-first full-width Match History row:
 /// `[3px Outcome Bar] [Agent 32] [K/D/A 100] [Score 64] [Map + Queue/Time 196] ... [Account 132]`
-fn recorded_match_row(s: &SpotApp, rec: &RecordedMatch, k: &Kit) -> El {
+fn recorded_match_row(s: &AppState, rec: &RecordedMatch, k: &Kit) -> El {
     let map_name = s
         .resolve_map_name(&rec.map_id)
         .unwrap_or_else(|| "Unknown".to_string());
@@ -343,7 +343,7 @@ fn recorded_match_row(s: &SpotApp, rec: &RecordedMatch, k: &Kit) -> El {
         .justify_between()
         .center_y()
         .hover(k.c.hover)
-        .on_press(move |s: &mut SpotApp| {
+        .on_press(move |s: &mut AppState| {
             s.selected_recorded_match = Some(key_press.clone());
         })
         .child(leading)
@@ -359,7 +359,7 @@ fn recorded_match_row(s: &SpotApp, rec: &RecordedMatch, k: &Kit) -> El {
         )
 }
 
-fn view_match_detail(s: &SpotApp, rec: &RecordedMatch, k: &Kit, m: DensityMetrics) -> El {
+fn view_match_detail(s: &AppState, rec: &RecordedMatch, k: &Kit, m: DensityMetrics) -> El {
     let active_players: Vec<&RecordedMatchPlayer> = rec
         .players
         .iter()
@@ -486,7 +486,7 @@ fn detail_columns_header(k: &Kit, m: DensityMetrics) -> El {
         .child(el().w(100.0).child(text("K/D/A").font(ui_style(k, 11.0)).color(k.c.text_faint)))
 }
 
-fn detail_player_row(s: &SpotApp, p: &RecordedMatchPlayer, k: &Kit, m: DensityMetrics) -> El {
+fn detail_player_row(s: &AppState, p: &RecordedMatchPlayer, k: &Kit, m: DensityMetrics) -> El {
     let selected = s
         .inspector
         .as_ref()
@@ -601,7 +601,7 @@ fn detail_player_row(s: &SpotApp, p: &RecordedMatchPlayer, k: &Kit, m: DensityMe
         } else {
             Color::TRANSPARENT
         })
-        .on_press(move |s: &mut SpotApp| s.open_inspector(puuid.clone()))
+        .on_press(move |s: &mut AppState| s.open_inspector(puuid.clone()))
         .child(
             el().w(36.0)
                 .center_y()
@@ -619,7 +619,7 @@ fn detail_player_row(s: &SpotApp, p: &RecordedMatchPlayer, k: &Kit, m: DensityMe
     row_el
 }
 
-pub(super) fn queue_label(s: &SpotApp, rec: &RecordedMatch) -> String {
+pub(super) fn queue_label(s: &AppState, rec: &RecordedMatch) -> String {
     let resolved = s.catalog.queue_display_name(&rec.queue_id, "", false);
     if !resolved.is_empty() {
         resolved
