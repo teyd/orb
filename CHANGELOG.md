@@ -1,3 +1,19 @@
+## Orb 0.4.2
+
+### new
+
+- Toggle Account Manager under Settings > Features. Turning it off hides Accounts and its shortcut, pauses account updates and preserves saved sessions.
+
+### improvements
+
+- Replace result badges with directional marks for wins and losses and a neutral line for draws.
+- Load the shop automatically when VALORANT connects. Keep offers visible during refresh and show a retry action only after failures.
+
+### fixes
+
+- Keep copy, profile links and close controls visible for long Riot IDs.
+- Prevent duplicate shop requests and stuck loading states. Respect Riot cooldowns and avoid showing a failed wallet request as a zero balance.
+
 ## Orb 0.4.1
 
 ### new
