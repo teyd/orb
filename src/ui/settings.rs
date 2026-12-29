@@ -648,8 +648,7 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let cfg_path = s.config_path_display.clone();
     let cfg_path_copy = cfg_path.clone();
     let cfg_path_open = PathBuf::from(&cfg_path);
-    let ai_prompt = build_ai_agent_prompt(&cfg_path);
-    let ai_prompt_copy = ai_prompt.clone();
+    let ai_prompt_copy = build_ai_agent_prompt(&cfg_path);
 
     let db_path = s.db_path_display.clone();
     let db_path_open = PathBuf::from(&db_path);
@@ -801,60 +800,38 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                                 .build(k),
                         ),
                 ),
-            col()
-                .gap(8.0)
-                .child(
-                    row()
-                        .justify_between()
-                        .center_y()
-                        .child(
-                            col()
-                                .gap(2.0)
-                                .child(
-                                    text("AI Agent Prompt")
-                                        .font(ui_medium_style(k, 13.0))
-                                        .color(k.c.text_base),
-                                )
-                                .child(
-                                    text("Paste into any AI agent to edit or optimize your Orb config.toml automatically.")
-                                        .font(ui_style(k, 12.0))
-                                        .color(k.c.text_muted),
-                                ),
-                        )
-                        .child(
-                            Button::new("Copy AI Prompt")
-                                .variant(ButtonVariant::Neutral)
-                                .on_press(move |s: &mut AppState| {
-                                    match platform::copy_to_clipboard(&ai_prompt_copy) {
-                                        Ok(()) => {
-                                            s.toast_message =
-                                                Some("AI agent prompt copied to clipboard".to_string())
-                                        }
-                                        Err(e) => s.toast_message = Some(e),
-                                    }
-                                })
-                                .build(k),
-                        ),
-                )
-                .child(
-                    col()
-                        .fill(k.c.layer_02)
-                        .border(0.5, k.c.border_muted)
-                        .radius(k.radius.md)
-                        .padding(10.0)
-                        .child(
-                            text(
-                                "I use Orb (a native Windows Valorant companion app) and want to update its configuration. The central config file lives at config.toml (hot-reloaded automatically). Top-level keys: autostart, streamer_mode, window_material, ui_density, dodge_list_enabled, rename_history_enabled, match_history_depth, [[external_tools]]… What I want:",
-                            )
-                            .wrap()
-                            .font(mono_style(k, 11.0))
-                            .color(k.c.text_muted),
-                        ),
-                ),
+            prompt_row(
+                "Diagnose a problem",
+                "Ask a local AI agent to review Orb logs and draft a GitHub issue. Only instructions are copied. Publishing requires your approval.",
+                "Copy diagnostics prompt",
+                crate::config::log_triage_prompt,
+                k,
+            ),
+            prompt_row(
+                "Edit configuration",
+                "Ask an AI agent to update your config.toml. The prompt includes the file path and available settings.",
+                "Copy config prompt",
+                move || ai_prompt_copy.clone(),
+                k,
+            ),
         ],
     );
 
     col().gap(16.0).child(about_card).child(config_card)
+}
+
+fn prompt_row(title: &str, description: &str, label: &'static str, prompt: impl Fn() -> String + 'static, k: &Kit) -> El {
+    row().center_y().gap(16.0)
+        .child(col().grow(1.0).min_w(0.0).gap(3.0)
+            .child(text(title).font(ui_medium_style(k, 13.0)).color(k.c.text_base))
+            .child(text(description).wrap().font(ui_style(k, 12.0)).color(k.c.text_muted)))
+        .child(Button::new(label).variant(ButtonVariant::Neutral)
+            .on_press(move |s: &mut AppState| {
+                s.toast_message = Some(match platform::copy_to_clipboard(&prompt()) {
+                    Ok(()) => "Prompt copied to clipboard".to_string(),
+                    Err(e) => e,
+                });
+            }).build(k))
 }
 
 fn depth_btn(depth: usize, active: bool, k: &Kit) -> El {
