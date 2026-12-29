@@ -1,0 +1,26 @@
+# Spot — Agent & Engineering Guidelines
+
+## Project Overview
+**Spot** is a 100% native Windows desktop Valorant companion application written in **Rust (Edition 2024, Rust 1.99.1)** using the **`anomalyco/rune`** GPU UI framework (`dx12-backend`, `rune-kit`, `rune-notify`).
+
+## Hard Rules
+1. **English Only in Git:** All code, comments, documentation, `AGENTS.md`, UI strings (unless localized later), and git commit messages MUST be written in English.
+2. **Small, Meaningful Commits:** Keep commits focused, atomic, and descriptive (Conventional Commits style preferred, e.g. `docs: ...`, `feat: ...`, `chore: ...`).
+3. **Visual Verification with Screenshots:** Every UI test or visual verification MUST capture and return screenshots (using Rune's headless `--snap` tooling or rendered captures).
+4. **No Logo (for now):** Do not add placeholder logos or brand icons unless explicitly requested.
+5. **Keep `README.md` Empty (for now):** Leave `README.md` blank until explicitly asked to populate it.
+
+## Model Routing Policy
+- **UI/UX Design & Architecture:** GPT Astra 6.3 (`gpt-6.3-astra`, Medium reasoning effort).
+- **Logic & Implementation:** Gemini Neon (Medium).
+- **Research, API Verification & Code Review:** Gemini Hydrogen (High).
+
+## Technical Architecture
+- **Target OS:** Windows 10/11 `x86_64-pc-windows-msvc` only.
+- **UI Stack:** `anomalyco/rune` (native D3D12 + Win32 + `CpuFirst::Auto`) + `rune-kit` + `rune-notify`.
+- **Windows Optimizations:** `rust-lld`, Hybrid MSVC CRT (`+crt-static` + dynamic `ucrt.lib`), `/SUBSYSTEM:WINDOWS`, `/STACK:8388608` (8 MiB stack), `/DELAYLOAD` for non-frame-1 DLLs, `SegmentHeap` + `PerMonitorV2` manifest, `std::alloc::System`.
+- **Data & Persistence:** Shared cross-account SQLite (`rusqlite` bundled, WAL mode) keyed by immutable Riot `puuid`, storing Riot ID rename history, Dodge List entries/notes, immutable match detail cache, `valorant-api.com` static cache (keyed by `manifestId`), and user settings.
+- **Auto-Updates:** Velopack (`velopack` crate + `vpk` packaging).
+
+## Documentation
+See [`docs/`](docs/) for verified API specifications, UI/UX architecture, and subsystem design notes.
