@@ -508,8 +508,16 @@ fn detail_player_row(s: &SpotApp, p: &RecordedMatchPlayer, k: &Kit, m: DensityMe
         .is_some_and(|ins| ins.puuid.eq_ignore_ascii_case(&p.puuid));
 
     let agent_name = s.resolve_agent_name(&p.character_id);
+    // Fall back to in-memory `all_players` directory (zero DB I/O in `view()`) for older snapshots
+    // recorded before `NamesResolved` arrived.
+    let resolved_riot_id = p.riot_id.clone().or_else(|| {
+        s.all_players
+            .iter()
+            .find(|r| r.puuid.eq_ignore_ascii_case(&p.puuid))
+            .map(|r| r.riot_id())
+    });
     let proj = ProjectedIdentity::project(
-        p.riot_id.as_deref(),
+        resolved_riot_id.as_deref(),
         agent_name.as_deref(),
         p.incognito,
         p.account_level,

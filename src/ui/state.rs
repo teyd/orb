@@ -794,6 +794,7 @@ impl SpotApp {
                             }
                         }
                     }
+                    self.record_live_match_snapshot();
                     self.trigger_twitch_check_for_live_match();
                 }
                 RiotEvent::MatchUpdated(snap) => {
