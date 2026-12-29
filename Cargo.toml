@@ -1,0 +1,74 @@
+[package]
+name = "spot"
+version = "0.1.0"
+edition = "2024"
+description = "Native Windows Valorant companion application built with Rune"
+
+[dependencies]
+# Rune UI ecosystem (pinned to anomalyco/rune dev)
+rune = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab", features = ["windows-system-material", "tooling"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab", default-features = false, features = ["shell-layout", "table", "menu"] }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab" }
+
+# Async runtime & networking
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json", "gzip", "zstd"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
+futures-util = "0.3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+http = "1"
+
+# Shared cross-account SQLite & compression
+rusqlite = { version = "0.35", features = ["bundled"] }
+zstd = "0.13"
+
+# Local file watching
+notify = "8"
+notify-debouncer-mini = "0.6"
+
+# Serialization, errors, logging, utilities
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono = { version = "0.4", features = ["serde"] }
+url = "2"
+
+# Windows-native auto-updates & OS bindings
+velopack = "1.2"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_UI_Shell",
+] }
+
+# Anomaly Co dev memory & incremental discipline
+[profile.dev]
+debug = "line-tables-only"
+codegen-units = 32
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 2
+
+[profile.dev.package.rune-paint]
+opt-level = 3
+
+[profile.dev.package.rune-text]
+opt-level = 3
+
+[profile.dev.package.rune-image]
+opt-level = 3
+
+[profile.dev.build-override]
+opt-level = 0
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
