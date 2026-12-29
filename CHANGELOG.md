@@ -1,3 +1,19 @@
+## Orb 0.5.4
+
+### ui & ux
+
+- Upgrade dark theme contrast and surface hierarchy (`text_faint` WCAG AA, clearer card elevation, crisp high-contrast primary buttons).
+- Replace dead offline toolbars and stretched text strips with centered disconnected states across `Friends`, `Shop`, and `Live Match`, including an `Open Riot Client` action.
+- Add a sidebar connection status footer (`Riot Client offline` / `Riot Client ready` / `VALORANT connected`), dimmed offline indicators on unavailable tabs, and a header `Streamer Mode` indicator.
+- Move copy buttons directly next to their values (Riot ID in the inspector, `config.toml`, `data.db`, and `manifestId` in Settings) with inline 2-second checkmark feedback.
+- Replace `Open in…` with a dynamic split-button using the first enabled External Link as 1-click default plus a dropdown for additional tools, and add reorder controls in Settings.
+- Replace the layout-shifting footer toast bar with a floating bottom-right toast overlay that auto-dismisses transient notifications.
+- Add a visual download progress bar to Settings › About & Updates and separate `Idle` from `Up to date`.
+
+### fixes
+
+- Keep the Friends list working when only Riot Client is open (`WaitingForValorant`), auto-load Friends on connect, and report local chat fetch failures instead of silently doing nothing.
+
 ## Orb 0.5.3
 
 ### fixes
