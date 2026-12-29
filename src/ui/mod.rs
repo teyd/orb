@@ -15,23 +15,25 @@ use rune::{
     Anim, Color, Cx, El, Icon, ImageCache, Key, KeyEvent, Tx, Waker, WindowBackdrop, col, el, icon,
     row, text,
 };
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit};
 use rune_theme_opencode::icons as oc_icons;
 
-use crate::models::{GamePhase, WindowMaterial};
+use crate::models::{GamePhase, MatchOutcome, WindowMaterial};
 use crate::riot::{RiotCommand, spawn_riot_service};
 use crate::ui::accounts::view_accounts;
 use crate::ui::directories::{view_dodge_list, view_players_history};
 use crate::ui::friends::view_friends;
 use crate::ui::inspector::view_inspector;
 use crate::ui::live_match::view_live_match;
-use crate::ui::match_history::view_match_history;
+use crate::ui::match_history::{
+    format_detail_time, outcome_accent_color, selected_recorded_match, view_match_history,
+};
 use crate::ui::settings::view_settings;
 use crate::ui::shop::view_shop;
 use crate::ui::state::{Route, SpotApp};
 use crate::ui::theme::{
     DensityMetrics, ICON_ACCOUNTS, ICON_FLAG, ICON_FRIENDS, ICON_HISTORY, ICON_LIVE, ICON_SHOP,
-    ICON_USERS, spot_kit, ui_medium_style, ui_style,
+    ICON_USERS, spot_kit, tabular_style, ui_medium_style, ui_style,
 };
 
 pub fn setup(s: &mut SpotApp, waker: Waker) {
@@ -239,8 +241,82 @@ pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
     rune_kit::root(window, Vec::new())
 }
 
-/// Minimal, calm Hex-style panel header — no green "Connected" pills or Streamer Mode slop.
+/// Minimal, calm Hex-style panel header — supports native icon-only chevron drill-in on Match History.
 fn view_panel_header(s: &SpotApp, k: &Kit) -> El {
+    if s.route == Route::MatchHistory
+        && let Some(rec) = selected_recorded_match(s)
+    {
+        let map_name = s
+            .resolve_map_name(&rec.map_id)
+            .unwrap_or_else(|| "Unknown Map".to_string());
+        let q_label = s.catalog.queue_display_name(&rec.queue_id, "", false);
+        let time_str = format_detail_time(rec.started_at);
+        let meta = if q_label.is_empty() {
+            format!("·  {time_str}")
+        } else {
+            format!("·  {q_label}  ·  {time_str}")
+        };
+
+        let left = row()
+            .gap(8.0)
+            .center_y()
+            .min_w(0.0)
+            .shrink()
+            .child(
+                IconButton::new(&oc_icons::CHEVRON_LEFT)
+                    .variant(IconButtonVariant::GhostMuted)
+                    .label("Back to Match History")
+                    .on_press(|s: &mut SpotApp| s.selected_recorded_match = None)
+                    .build(k),
+            )
+            .child(
+                text(map_name)
+                    .font(ui_medium_style(k, 15.0))
+                    .color(k.c.text_base),
+            )
+            .child(
+                text(meta)
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
+                    .font(ui_style(k, 12.0))
+                    .color(k.c.text_muted),
+            );
+
+        let mut right = row().gap(10.0).center_y();
+        if rec.finalized && rec.outcome != MatchOutcome::Unknown {
+            let outcome_word = match rec.outcome {
+                MatchOutcome::Win => "Win",
+                MatchOutcome::Loss => "Loss",
+                MatchOutcome::Draw => "Draw",
+                MatchOutcome::Unknown => "",
+            };
+            right = right.child(
+                text(outcome_word)
+                    .font(ui_medium_style(k, 13.0))
+                    .color(outcome_accent_color(rec.outcome, rec.finalized, k)),
+            );
+        }
+        if !rec.is_ffa
+            && let (Some(a), Some(e)) = (rec.ally_rounds, rec.enemy_rounds)
+        {
+            right = right.child(
+                text(format!("{a}–{e}"))
+                    .font(tabular_style(k, 14.0))
+                    .color(k.c.text_base),
+            );
+        }
+
+        return row()
+            .key("spot-header")
+            .h(46.0)
+            .px(12.0)
+            .justify_between()
+            .center_y()
+            .child(left)
+            .child(right);
+    }
+
     let route_title = match s.route {
         Route::LiveMatch => "Live Match",
         Route::MatchHistory => "Match History",

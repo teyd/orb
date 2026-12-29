@@ -383,7 +383,6 @@ fn view_pregame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     }
 
     col()
-        .max_w(648.0)
         .gap(m.group_gap)
         .child(banner)
         .child(table)
@@ -524,7 +523,6 @@ fn view_ingame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     }
 
     col()
-        .max_w(648.0)
         .gap(m.group_gap)
         .child(banner)
         .child(container)
@@ -596,31 +594,30 @@ fn roster_header_row(k: &Kit, m: DensityMetrics) -> El {
     row()
         .h(28.0)
         .px(m.cell_inset)
-        .gap(8.0)
+        .gap(6.0)
         .center_y()
         .child(
             el().w(36.0)
                 .child(text("Agent").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
         .child(
-            el().grow(1.0)
-                .min_w(0.0)
+            el().w(220.0)
                 .child(text("Player").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
         .child(
-            el().w(126.0)
+            el().w(110.0)
                 .child(text("Current rank").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
         .child(
-            el().w(40.0)
+            el().w(32.0)
                 .child(text("RR").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
         .child(
-            el().w(112.0)
+            el().w(106.0)
                 .child(text("Peak rank").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
         .child(
-            el().w(34.0)
+            el().w(32.0)
                 .child(text("Lvl").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
 }
@@ -662,12 +659,15 @@ fn roster_player_row(
     };
     let agent_cell = el().w(36.0).center_y().child(portrait);
 
-    // Player identity: Name in medium, #Tag in muted; Streamer Mode uses subtle eye-slash icon (no pill).
-    let mut name_row = row().gap(6.0).center_y();
+    // Fixed 220px Player cell with native `.truncate()` ellipsis on long names.
+    let mut name_row = row().w(220.0).gap(5.0).center_y().clip_soft(0.0);
     if proj.is_masked {
         name_row = name_row
             .child(
                 text(&proj.display_name)
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
                     .font(ui_style(k, 13.0))
                     .color(k.c.text_muted),
             )
@@ -675,9 +675,14 @@ fn roster_player_row(
     } else if let Some((name_part, tag_part)) = proj.display_name.split_once('#') {
         name_row = name_row.child(
             row()
+                .min_w(0.0)
+                .shrink()
                 .center_y()
                 .child(
                     text(name_part)
+                        .min_w(0.0)
+                        .shrink()
+                        .truncate()
                         .font(ui_medium_style(k, 13.0))
                         .color(k.c.text_base),
                 )
@@ -690,6 +695,9 @@ fn roster_player_row(
     } else {
         name_row = name_row.child(
             text(&proj.display_name)
+                .min_w(0.0)
+                .shrink()
+                .truncate()
                 .font(ui_medium_style(k, 13.0))
                 .color(k.c.text_base),
         );
@@ -703,48 +711,51 @@ fn roster_player_row(
         );
     }
 
-    // Simplified Dodge List indicator: crisp 14px amber FLAG icon + optional inline note (no reason/pills)
-    if let Some(d) = dodge {
+    // Compact amber FLAG icon inside Player cell; optional note trails cleanly after Lvl.
+    if dodge.is_some() {
         name_row = name_row.child(icon(&ICON_FLAG, 14.0).color(k.c.warning.fg));
-        if proj.can_show_note && !d.note.is_empty() {
-            name_row = name_row.child(
-                text(&d.note)
-                    .font(ui_style(k, 12.0))
-                    .color(k.c.warning.fg),
-            );
-        }
     }
 
-    // Current Rank PNG icon + full rank tier name (Astra 6.3 table layout)
+    // Current Rank PNG icon + tier name (110px fixed, immediately after Player).
     let current_cell = if p.mmr_loading && p.current_rank.is_none() {
-        el().w(126.0)
+        el().w(110.0)
             .child(text("…").font(ui_style(k, 12.0)).color(k.c.text_faint))
     } else if let Some(r) = &p.current_rank {
         if r.is_unranked() {
             row()
-                .w(126.0)
-                .gap(6.0)
+                .w(110.0)
+                .gap(4.0)
                 .center_y()
                 .child(rank_icon(k, s.tier_image(0), m.tier_size, "—"))
-                .child(text("Unranked").font(ui_style(k, 12.0)).color(k.c.text_faint))
+                .child(
+                    text("Unranked")
+                        .min_w(0.0)
+                        .shrink()
+                        .truncate()
+                        .font(ui_style(k, 12.0))
+                        .color(k.c.text_faint),
+                )
         } else {
             row()
-                .w(126.0)
-                .gap(6.0)
+                .w(110.0)
+                .gap(4.0)
                 .center_y()
                 .child(rank_icon(k, s.tier_image(r.tier), m.tier_size, r.short_name()))
                 .child(
                     text(r.tier_name())
+                        .min_w(0.0)
+                        .shrink()
+                        .truncate()
                         .font(ui_style(k, 12.0))
                         .color(k.c.text_base),
                 )
         }
     } else {
-        el().w(126.0)
+        el().w(110.0)
             .child(text("—").font(ui_style(k, 12.0)).color(k.c.text_faint))
     };
 
-    // Dedicated RR column (tabular numerals)
+    // Dedicated RR column (32px fixed, tabular numerals)
     let rr_text = p
         .current_rank
         .as_ref()
@@ -752,26 +763,29 @@ fn roster_player_row(
         .and_then(|r| r.rr)
         .map(|rr| rr.to_string())
         .unwrap_or_else(|| "—".to_string());
-    let rr_cell = el().w(40.0).child(
+    let rr_cell = el().w(32.0).child(
         text(rr_text)
             .font(tabular_style(k, 12.0))
             .color(k.c.text_base),
     );
 
-    // Peak Rank PNG icon + tier name
+    // Peak Rank PNG icon + tier name (106px fixed)
     let peak_cell = if let Some(pk) = &p.peak_rank {
         row()
-            .w(112.0)
-            .gap(6.0)
+            .w(106.0)
+            .gap(4.0)
             .center_y()
             .child(rank_icon(k, s.tier_image(pk.tier), m.tier_size, pk.short_name()))
             .child(
                 text(pk.tier_name())
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
                     .font(ui_style(k, 11.5))
                     .color(k.c.text_muted),
             )
     } else {
-        el().w(112.0)
+        el().w(106.0)
             .child(text("—").font(ui_style(k, 12.0)).color(k.c.text_faint))
     };
 
@@ -787,30 +801,51 @@ fn roster_player_row(
         Color::TRANSPARENT
     };
 
-    row()
+    let mut row_el = row()
         .key(format!("roster-{}", p.puuid))
         .min_h(m.roster_row_h)
         .px(m.cell_inset)
         .py(5.0)
-        .gap(8.0)
+        .gap(6.0)
         .center_y()
         .fill(row_bg)
-        .hover(k.c.hover)
         .on_press(move |s: &mut SpotApp| {
             s.open_inspector(puuid.clone());
         })
         .child(agent_cell)
-        .child(el().grow(1.0).min_w(0.0).child(name_row))
+        .child(name_row)
         .child(current_cell)
         .child(rr_cell)
         .child(peak_cell)
         .child(
-            el().w(34.0).child(
+            el().w(32.0).child(
                 text(level_text)
                     .font(tabular_style(k, 12.0))
                     .color(k.c.text_muted),
             ),
-        )
+        );
+
+    if s.inspector.is_none()
+        && let Some(d) = dodge
+        && proj.can_show_note
+        && !d.note.is_empty()
+    {
+        row_el = row_el.child(
+            el().grow(1.0).min_w(0.0).pl(8.0).child(
+                text(&d.note)
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
+                    .font(ui_style(k, 12.0))
+                    .color(k.c.warning.fg),
+            ),
+        );
+    }
+
+    if !selected {
+        row_el = row_el.hover(k.c.hover);
+    }
+    row_el
 }
 
 pub fn outcome_chip(outcome: MatchOutcome, k: &Kit) -> El {

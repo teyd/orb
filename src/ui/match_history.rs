@@ -1,12 +1,11 @@
 use chrono::{DateTime, Local, Utc};
 use rune::{Color, El, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{
     MatchOutcome, ParticipantRole, ProjectedIdentity, RecordedMatch, RecordedMatchPlayer, TeamSide,
 };
-use crate::ui::live_match::outcome_chip;
 use crate::ui::state::SpotApp;
 use crate::ui::theme::{
     DensityMetrics, agent_portrait, blue_team, rank_icon, red_team, selected_row_bg, tabular_style,
@@ -14,25 +13,42 @@ use crate::ui::theme::{
 };
 
 pub fn view_match_history(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
-    if let Some(selected_key) = &s.selected_recorded_match
-        && let Some(rec) = s
-            .recorded_matches
-            .iter()
-            .find(|r| match_key(r) == *selected_key)
-    {
+    if let Some(rec) = selected_recorded_match(s) {
         return view_match_detail(s, rec, k, m);
     }
     view_match_list(s, k, m)
+}
+
+pub fn selected_recorded_match(s: &SpotApp) -> Option<&RecordedMatch> {
+    let key = s.selected_recorded_match.as_deref()?;
+    s.recorded_matches.iter().find(|r| match_key(r) == key)
 }
 
 pub fn match_key(rec: &RecordedMatch) -> String {
     format!("{}:{}", rec.match_id, rec.self_puuid)
 }
 
+pub fn format_detail_time(ts: i64) -> String {
+    DateTime::<Utc>::from_timestamp(ts, 0)
+        .map(|dt| dt.with_timezone(&Local).format("%b %d, %H:%M").to_string())
+        .unwrap_or_else(|| "—".to_string())
+}
+
+pub fn outcome_accent_color(outcome: MatchOutcome, finalized: bool, k: &Kit) -> Color {
+    if !finalized {
+        return k.c.text_faint;
+    }
+    match outcome {
+        MatchOutcome::Win => k.c.success.fg,
+        MatchOutcome::Loss => k.c.danger.fg,
+        MatchOutcome::Draw => Color::srgb(0x819BC0),
+        MatchOutcome::Unknown => k.c.text_faint,
+    }
+}
+
 fn view_match_list(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     let query = s.history_search_edit.text.trim().to_ascii_lowercase();
 
-    // Collect distinct accounts & queues for cycling filters.
     let mut accounts: Vec<String> = Vec::new();
     let mut queues: Vec<String> = Vec::new();
     for rec in &s.recorded_matches {
@@ -84,7 +100,6 @@ fn view_match_list(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         })
         .collect();
 
-    // Summary over up to 10 most recent filtered finalized matches.
     let mut wins = 0usize;
     let mut losses = 0usize;
     let mut draws = 0usize;
@@ -221,24 +236,19 @@ fn view_match_list(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         .min_h(0.0)
         .padding(m.page_inset)
         .gap(m.group_gap)
+        .child(toolbar)
         .child(
             col()
-                .max_w(820.0)
+                .key("match-history-scroll")
                 .grow(1.0)
                 .min_h(0.0)
-                .gap(m.group_gap)
-                .child(toolbar)
-                .child(
-                    col()
-                        .key("match-history-scroll")
-                        .grow(1.0)
-                        .min_h(0.0)
-                        .scroll(ScrollSpec::default())
-                        .child(list_body),
-                ),
+                .scroll(ScrollSpec::default())
+                .child(list_body),
         )
 }
 
+/// Stats-first full-width Match History row:
+/// `[3px Outcome Bar] [Agent 32] [K/D/A 100] [Score 64] [Map + Queue/Time 196] ... [Account 132]`
 fn recorded_match_row(s: &SpotApp, rec: &RecordedMatch, k: &Kit) -> El {
     let map_name = s
         .resolve_map_name(&rec.map_id)
@@ -251,33 +261,10 @@ fn recorded_match_row(s: &SpotApp, rec: &RecordedMatch, k: &Kit) -> El {
         format!("{q_label} · {rel_time}")
     };
 
-    // 48×32 map cover thumbnail or subtle abbreviation badge.
-    let map_cell = if let Some(img) = s.map_image(&rec.map_id) {
-        el().w(48.0)
-            .h(32.0)
-            .radius(k.radius.sm)
-            .clip_rounded(k.radius.sm)
-            .fill(k.c.layer_02)
-            .border(0.5, k.c.border_muted)
-            .pixels_fit(img.pixels(), SurfaceFit::Fill)
-    } else {
-        let abbr: String = map_name.chars().take(3).collect::<String>().to_uppercase();
-        el().w(48.0)
-            .h(32.0)
-            .center_y()
-            .child(Badge::new(abbr).variant(BadgeVariant::Subtle).build(k))
-    };
-
-    let result_cell = if rec.finalized && rec.outcome != MatchOutcome::Unknown {
-        el().w(22.0).center_y().child(outcome_chip(rec.outcome, k))
-    } else {
-        el().w(22.0)
-            .center_y()
-            .child(text("—").font(tabular_style(k, 12.0)).color(k.c.text_faint))
-    };
+    let bar_color = outcome_accent_color(rec.outcome, rec.finalized, k);
 
     let score_str = if rec.is_ffa {
-        "—".to_string()
+        String::new()
     } else {
         match (rec.ally_rounds, rec.enemy_rounds) {
             (Some(a), Some(e)) => format!("{a}–{e}"),
@@ -297,36 +284,25 @@ fn recorded_match_row(s: &SpotApp, rec: &RecordedMatch, k: &Kit) -> El {
         rec.self_riot_id.clone()
     };
 
-    let key = match_key(rec);
-    let key_press = key.clone();
-
-    row()
-        .key(format!("rec-match-{key}"))
-        .h(52.0)
-        .px(10.0)
+    let leading = row()
         .gap(8.0)
         .center_y()
-        .hover(k.c.hover)
-        .on_press(move |s: &mut SpotApp| {
-            s.selected_recorded_match = Some(key_press.clone());
-        })
-        .child(map_cell)
-        .child(result_cell)
+        .child(el().w(3.0).h(36.0).fill(bar_color))
         .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .child(
-                    text(map_name)
-                        .font(ui_medium_style(k, 13.0))
-                        .color(k.c.text_base),
-                )
-                .child(
-                    text(subline)
-                        .font(ui_style(k, 11.0))
-                        .color(k.c.text_muted),
-                ),
+            el().w(32.0)
+                .center_y()
+                .child(agent_portrait(k, s.agent_image(&rec.self_agent_id), 30.0)),
+        )
+        .child(
+            el().w(100.0).child(
+                text(kda_str)
+                    .font(tabular_style(k, 13.0))
+                    .color(if rec.finalized {
+                        k.c.text_base
+                    } else {
+                        k.c.text_faint
+                    }),
+            ),
         )
         .child(
             el().w(64.0).child(
@@ -336,24 +312,48 @@ fn recorded_match_row(s: &SpotApp, rec: &RecordedMatch, k: &Kit) -> El {
             ),
         )
         .child(
-            el().w(30.0)
-                .center_y()
-                .child(agent_portrait(k, s.agent_image(&rec.self_agent_id), 28.0)),
-        )
-        .child(
-            el().w(88.0).child(
-                text(kda_str)
-                    .font(tabular_style(k, 12.0))
-                    .color(if rec.finalized {
-                        k.c.text_base
-                    } else {
-                        k.c.text_faint
-                    }),
-            ),
-        )
+            col()
+                .w(196.0)
+                .gap(1.0)
+                .child(
+                    text(map_name)
+                        .min_w(0.0)
+                        .shrink()
+                        .truncate()
+                        .font(ui_medium_style(k, 13.0))
+                        .color(k.c.text_base),
+                )
+                .child(
+                    text(subline)
+                        .min_w(0.0)
+                        .shrink()
+                        .truncate()
+                        .font(ui_style(k, 11.0))
+                        .color(k.c.text_muted),
+                ),
+        );
+
+    let key = match_key(rec);
+    let key_press = key.clone();
+
+    row()
+        .key(format!("rec-match-{key}"))
+        .h(52.0)
+        .pr(12.0)
+        .gap(8.0)
+        .justify_between()
+        .center_y()
+        .hover(k.c.hover)
+        .on_press(move |s: &mut SpotApp| {
+            s.selected_recorded_match = Some(key_press.clone());
+        })
+        .child(leading)
         .child(
             el().w(132.0).child(
                 text(account_str)
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
                     .font(ui_style(k, 12.0))
                     .color(k.c.text_muted),
             ),
@@ -361,67 +361,6 @@ fn recorded_match_row(s: &SpotApp, rec: &RecordedMatch, k: &Kit) -> El {
 }
 
 fn view_match_detail(s: &SpotApp, rec: &RecordedMatch, k: &Kit, m: DensityMetrics) -> El {
-    let map_name = s
-        .resolve_map_name(&rec.map_id)
-        .unwrap_or_else(|| "Unknown Map".to_string());
-    let q_label = queue_label(s, rec);
-    let local_time = format_local_time(rec.started_at);
-    let score_str = if rec.is_ffa {
-        None
-    } else {
-        match (rec.ally_rounds, rec.enemy_rounds) {
-            (Some(a), Some(e)) => Some(format!("{a}–{e}")),
-            _ => None,
-        }
-    };
-
-    let mut header_left = row()
-        .gap(10.0)
-        .center_y()
-        .child(
-            Button::new("← Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut SpotApp| {
-                    s.selected_recorded_match = None;
-                })
-                .build(k),
-        )
-        .child(
-            text(map_name)
-                .font(ui_medium_style(k, 15.0))
-                .color(k.c.text_base),
-        );
-    if !q_label.is_empty() {
-        header_left = header_left.child(
-            text(format!("·  {q_label}"))
-                .font(ui_style(k, 12.5))
-                .color(k.c.text_muted),
-        );
-    }
-    header_left = header_left.child(
-        text(format!("·  {local_time}"))
-            .font(ui_style(k, 12.0))
-            .color(k.c.text_faint),
-    );
-
-    let mut header_right = row().gap(8.0).center_y();
-    if rec.finalized && rec.outcome != MatchOutcome::Unknown {
-        header_right = header_right.child(outcome_chip(rec.outcome, k));
-    }
-    if let Some(sc) = score_str {
-        header_right = header_right.child(
-            text(sc)
-                .font(tabular_style(k, 14.0))
-                .color(k.c.text_base),
-        );
-    }
-
-    let header_bar = row()
-        .justify_between()
-        .center_y()
-        .child(header_left)
-        .child(header_right);
-
     let active_players: Vec<&RecordedMatchPlayer> = rec
         .players
         .iter()
@@ -502,19 +441,28 @@ fn view_match_detail(s: &SpotApp, rec: &RecordedMatch, k: &Kit, m: DensityMetric
         }
     }
 
-    col()
+    let mut content = col()
         .key("match-detail-scroll")
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .padding(m.page_inset)
-        .child(
-            col()
-                .max_w(648.0)
-                .gap(m.group_gap)
-                .child(header_bar)
-                .child(roster_card),
-        )
+        .gap(m.group_gap);
+
+    // Subtle full-width decorative map banner strip when map art is cached (title lives in panel header).
+    if let Some(img) = s.map_image(&rec.map_id) {
+        content = content.child(
+            el().key("detail-map-strip")
+                .h(64.0)
+                .radius(k.radius.lg)
+                .clip_rounded(k.radius.lg)
+                .border(0.5, k.c.border_base)
+                .pixels_fit(img.pixels(), SurfaceFit::Fill)
+                .child(el().grow(1.0).h(64.0).fill(Color::srgb(0x09090B).alpha(0.68))),
+        );
+    }
+
+    content.child(roster_card)
 }
 
 fn plain_header(title: &str, k: &Kit, m: DensityMetrics) -> El {
@@ -546,15 +494,11 @@ fn detail_columns_header(k: &Kit, m: DensityMetrics) -> El {
     row()
         .h(28.0)
         .px(m.cell_inset)
-        .gap(8.0)
+        .gap(6.0)
         .center_y()
         .child(el().w(36.0).child(text("Agent").font(ui_style(k, 11.0)).color(k.c.text_faint)))
-        .child(
-            el().grow(1.0)
-                .min_w(0.0)
-                .child(text("Player").font(ui_style(k, 11.0)).color(k.c.text_faint)),
-        )
-        .child(el().w(126.0).child(text("Rank").font(ui_style(k, 11.0)).color(k.c.text_faint)))
+        .child(el().w(220.0).child(text("Player").font(ui_style(k, 11.0)).color(k.c.text_faint)))
+        .child(el().w(110.0).child(text("Rank").font(ui_style(k, 11.0)).color(k.c.text_faint)))
         .child(el().w(100.0).child(text("K/D/A").font(ui_style(k, 11.0)).color(k.c.text_faint)))
 }
 
@@ -574,11 +518,14 @@ fn detail_player_row(s: &SpotApp, p: &RecordedMatchPlayer, k: &Kit, m: DensityMe
         s.settings.streamer_mode,
     );
 
-    let mut name_row = row().gap(6.0).center_y();
+    let mut name_row = row().w(220.0).gap(5.0).center_y().clip_soft(0.0);
     if proj.is_masked {
         name_row = name_row
             .child(
                 text(&proj.display_name)
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
                     .font(ui_style(k, 13.0))
                     .color(k.c.text_muted),
             )
@@ -586,13 +533,25 @@ fn detail_player_row(s: &SpotApp, p: &RecordedMatchPlayer, k: &Kit, m: DensityMe
     } else if let Some((name, tag)) = proj.display_name.split_once('#') {
         name_row = name_row.child(
             row()
+                .min_w(0.0)
+                .shrink()
                 .center_y()
-                .child(text(name).font(ui_medium_style(k, 13.0)).color(k.c.text_base))
+                .child(
+                    text(name)
+                        .min_w(0.0)
+                        .shrink()
+                        .truncate()
+                        .font(ui_medium_style(k, 13.0))
+                        .color(k.c.text_base),
+                )
                 .child(text(format!("#{tag}")).font(ui_style(k, 12.0)).color(k.c.text_faint)),
         );
     } else {
         name_row = name_row.child(
             text(&proj.display_name)
+                .min_w(0.0)
+                .shrink()
+                .truncate()
                 .font(ui_medium_style(k, 13.0))
                 .color(k.c.text_base),
         );
@@ -606,20 +565,34 @@ fn detail_player_row(s: &SpotApp, p: &RecordedMatchPlayer, k: &Kit, m: DensityMe
             let name = crate::models::tier_full_name(t);
             let short = crate::models::tier_short_name(t);
             row()
-                .w(126.0)
-                .gap(6.0)
+                .w(110.0)
+                .gap(4.0)
                 .center_y()
                 .child(rank_icon(k, s.tier_image(t), m.tier_size, short))
-                .child(text(name).font(ui_style(k, 12.0)).color(k.c.text_base))
+                .child(
+                    text(name)
+                        .min_w(0.0)
+                        .shrink()
+                        .truncate()
+                        .font(ui_style(k, 12.0))
+                        .color(k.c.text_base),
+                )
         }
         Some(_) => row()
-            .w(126.0)
-            .gap(6.0)
+            .w(110.0)
+            .gap(4.0)
             .center_y()
             .child(rank_icon(k, s.tier_image(0), m.tier_size, "—"))
-            .child(text("Unranked").font(ui_style(k, 12.0)).color(k.c.text_faint)),
+            .child(
+                text("Unranked")
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
+                    .font(ui_style(k, 12.0))
+                    .color(k.c.text_faint),
+            ),
         None => el()
-            .w(126.0)
+            .w(110.0)
             .child(text("—").font(ui_style(k, 12.0)).color(k.c.text_faint)),
     };
 
@@ -634,7 +607,7 @@ fn detail_player_row(s: &SpotApp, p: &RecordedMatchPlayer, k: &Kit, m: DensityMe
         .min_h(m.roster_row_h)
         .px(m.cell_inset)
         .py(5.0)
-        .gap(8.0)
+        .gap(6.0)
         .center_y()
         .fill(if selected {
             selected_row_bg(k)
@@ -647,7 +620,7 @@ fn detail_player_row(s: &SpotApp, p: &RecordedMatchPlayer, k: &Kit, m: DensityMe
                 .center_y()
                 .child(agent_portrait(k, s.agent_image(&p.character_id), m.portrait_size)),
         )
-        .child(el().grow(1.0).min_w(0.0).child(name_row))
+        .child(name_row)
         .child(rank_cell)
         .child(
             el().w(100.0)
@@ -695,10 +668,4 @@ fn format_relative_time(ts: i64) -> String {
     } else {
         format!("{}d ago", diff / 86_400)
     }
-}
-
-fn format_local_time(ts: i64) -> String {
-    DateTime::<Utc>::from_timestamp(ts, 0)
-        .map(|dt| dt.with_timezone(&Local).format("%b %d, %H:%M").to_string())
-        .unwrap_or_else(|| "—".to_string())
 }

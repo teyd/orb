@@ -1,127 +1,132 @@
 # Spot | Live roster and recorded match history
 
-All dimensions are logical pixels. Compact is the reference density.
-Keep the 188 sidebar, 8 top/right/bottom panel margins, 46 panel header and 0.5 divider.
-Keep the 440 Player Inspector and its 0.5 divider in the existing panel body.
+All sizes are logical pixels. Compact is the reference density.
+Keep the 188 sidebar, 8 top/right/bottom margins, 46 panel header and 0.5 divider.
+The 440 Player Inspector and its 0.5 divider share the body beneath the header.
+Live Match, history list and detail fill the route between its page insets.
 
 ## Live Match
 
-In view_pregame and view_ingame, left-align one col().max_w(648.0).gap(m.group_gap).
-Stretch the banner and roster to that same width inside the padded route scroll view.
-Keep waiting and menu layouts unchanged. Leave spare room after the group on the panel.
-Use the same cell builder in roster_header_row and roster_player_row for both teams.
+In `src/ui/live_match.rs`, remove `.max_w(648.0)` from `view_pregame` and `view_ingame`.
+Use `col().gap(m.group_gap)` inside the existing padded scroll view. Stretch the 76 banner,
+team headers, roster backgrounds, dividers and row hit targets to the same full width.
+Keep waiting and menu layouts unchanged. Allow vertical scrolling for extra participants.
 
-| Compact cell | Width | Left edge from group origin |
-| --- | ---: | ---: |
-| Agent | 36 | 10 |
-| Player | 240 maximum | 54 |
-| Current rank | 126 | 62 + Player |
-| RR | 40 | 196 + Player |
-| Peak | 112 | 244 + Player |
-| Lvl | 34 | 364 + Player |
+Share these fixed widths between `roster_header_row` and `roster_player_row` for every team.
+Use `row().px(m.cell_inset).gap(6.0).center_y()` and `.w(...)` on each cell.
+Measure x from the row's left edge. Comfortable adds 2 to each Compact x.
 
-Use row().px(m.cell_inset).gap(8.0).center_y() with five gaps and no spacer.
-Fixed cells total 348. Compact adds 20 padding and 40 gaps, leaving width minus 408.
-Only Player uses el().grow(1.0).min_w(0.0) inside the capped group.
-Reserve 1 px for both panel borders in the following conservative sizing calculations.
+| Column | Width | Compact x | Content |
+| --- | ---: | ---: | --- |
+| Agent | 36 | 10 | 30 portrait, 32 Comfortable, retain pregame lock state |
+| Player | 220 | 52 | Projected Riot ID and identity markers |
+| Current rank | 110 | 278 | Tier icon, 4 gap, 12 tier name |
+| RR | 32 | 394 | 12 tabular |
+| Peak rank | 106 | 432 | Tier icon, 4 gap, 11.5 muted tier name |
+| Lvl | 32 | 544 | 12 tabular, projected level |
 
-- Closed at 1280, available = 1280 - 188 - 8 - 1 - 32 = 1051. Use 648.
-- Open at 1280, available = 1051 - 440.5 = 610.5. Use 610.5 with Player 202.5.
-- Current rank starts at x302 closed and x264.5 open, relative to the group.
-- Comfortable uses 24 page and 12 cell insets. Open width 594.5 leaves Player 182.5.
-- If the remaining padded route would be under 580, replace the route body with the
-  Inspector while open. Keep the route mounted or save its scroll position for return.
+Keep tier icons at 22 or 24 by density. Truncate tier text within the remaining cell.
+Keep 28 section and column headers, minimum `m.roster_row_h` (44 Compact) and 0.5 rules.
+Leave surplus after Lvl. Never distribute it between columns or grow the Player cell.
+If a Dodge note is allowed, use only the trailing space after an 8 gap. Omit it when tight.
 
-~~~text
-1280 x 800, compact, closed (schematic)
-| sidebar | [ Ascent / Competitive                                                  ]   panel space   |
-|         | [ Allies (5)                                                            ]                 |
-|         | [ A    Player                Current rank  RR  Peak         Lvl         ]                 |
-|         | [ J    Nova#EUW              Diamond 2     62  Ascendant 1   98         ]                 |
+Inside Player, reserve the muted 12 tag, You, eye slash and 14 flag when applicable.
+Join name and tag without a gap. Use `text(name).min_w(0.0).shrink().truncate()`
+on the 13 medium name inside a width-constrained row. Keep short names next to their tag.
+Apply the same ellipsis to untagged and masked names. Show the full permitted ID in Inspector.
+Project identities before layout, filtering, tooltips and accessibility labels on both routes.
 
-1280 x 800, compact, open
-| sidebar | [ Ascent / Competitive                                              ] | Inspector 440 |
-|         | [ Allies (5)                                                        ] |                |
-|         | [ A    Player            Current rank  RR  Peak         Lvl         ] |                |
-|         | [ J    Nova#EUW          Diamond 2     62  Ascendant 1   98         ] |                |
-~~~
+### Width checks
 
-Keep banner 76, group gap 12, team and column headers 28 each, rows 44 minimum.
-Ten compact rows plus nine 0.5 rules and page padding use 676.5 of about 736.5.
-Allow vertical scrolling for observers, warnings, Comfortable and shorter windows.
-Retain 30 portraits, pregame lock treatment, 22 tier icons and tabular_style numbers.
-Keep 13 medium name joined to 12 muted tag. Measure the projected ID, up to 16 + # + 5.
-Drop inline note first, then ellipsize the name before the tag. Reserve You and flag.
-Expose the full allowed ID and note in the Inspector. Never wrap into the next row.
-Apply Streamer Mode projection before measuring, searching or exposing accessible text.
+- Fixed cells total 536. Five gaps add 30. Side insets add 20 Compact or 24 Comfortable.
+- At 1280, reserve 1 for panel borders. Compact has 1280 − 188 − 8 − 1 − 32 = 1051.
+- Opening Inspector leaves 610.5 Compact or 594.5 Comfortable. Rows need 586 or 590.
+- Reserve another 1 for roster borders. Current rank stays at x278 Compact in both states.
+- If the padded route would fall below 587 Compact or 591 Comfortable with Inspector,
+  show Inspector alone in the body until dismissed. Preserve the underlying route and scroll.
 
 ## Hex selection
 
-Keep bg_deep #080808, bg_base #121212, layer_01 #161616 and layer_02 #1C1C1F.
-Use text_base #FAFAFA for active labels and text_muted #AEAEAE for inactive labels.
-
-| Target | Resting fill | Active or selected fill |
-| --- | --- | --- |
-| Sidebar nav_item | transparent | k.c.pressed |
-| Settings category | transparent | k.c.pressed |
-| Inspector target in any table | transparent over layer_01 | selected_row_bg(k) = k.c.layer_03 (#242429) |
-
-Remove #1A253A from the helper. Apply the inherited OpenCode pressed overlay directly.
-Use k.c.hover only on inactive items. Preserve selection under hover and border_focus on focus.
-Keep nav height 34, radius k.radius.lg and medium active label. No accent rail or logo.
-Match row selection by Inspector PUUID. Closing it clears selection and preserves route.
+Keep `bg_deep` #080808, `bg_base` #121212, `layer_01` #161616 and `layer_02` #1C1C1F.
+Use `text_base` for active labels and `text_muted` for inactive labels.
+Sidebar and Settings selections use `k.c.pressed` over a transparent resting fill.
+Keep 34 Compact navigation height, `k.radius.lg` and medium active labels. No rail or logo.
+Match Inspector selection by PUUID. Use `selected_row_bg(k)` from `k.c.layer_03` (#242429).
+Apply `k.c.hover` only to inactive rows. Retain focus indication. Closing clears selection.
 
 ## Match History
 
-Add Route::MatchHistory immediately below Live Match, before optional Dodge List.
-Rename Players / History to Players in navigation, header and waiting actions.
-Keep PlayersHistory for encounters and rename history. Preserve existing shortcuts.
-Use the single panel title Match History throughout list and detail.
+Keep `Route::MatchHistory` below Live Match. Preserve Players for encounters and rename history.
+Record games observed in progress, including mid-match joins. Exclude unrelated cache lookups.
+Persist pending references by `(match_id, self_puuid)` in `data.db`. Reuse them on reconnect,
+retry on restart and finalize from immutable `match_cache`. Retain all accounts across sign-outs
+and history depth changes. Read summaries off-thread, newest start first, breaking ties by key.
+Load full payloads on demand. Pending matches remain selectable.
 
-Record each game observed in progress while Spot ran, including games joined mid-match.
-Persist a pending reference in data.db keyed by (match_id, self_puuid). Retry after restart.
-Finalize from the immutable match_cache payload. Reconnects update the same reference.
-Exclude unrelated cache lookups. Keep all accounts across sign-outs and history depth changes.
-Read summaries off-thread, newest started_at first with stable match and account tie-breaks.
-Open full payloads on demand. Keep pending entries visible as Pending with unknown stats.
+### List and filters
 
-### List
+In `src/ui/match_history.rs`, remove `.max_w(820.0)` from `view_match_list`.
+Keep the toolbar above `match-history-scroll` with `m.page_inset` and `m.group_gap`.
+Use 32 high controls with 8 gaps. Reserve 148 for the latest ten filtered known results,
+144 for All accounts and 112 for All queues. Use Neutral buttons with single-select menus.
+Give remaining space to `TextInput::new(&s.history_search_edit)` with its own `on_edit`.
+Start empty. Match map or visible Riot ID case-insensitively. Combine filters with AND.
+Reset scroll on filter changes. Keep filters and scroll when returning from detail.
 
-Use col().grow(1.0).min_h(0.0).padding(m.page_inset).gap(m.group_gap).
-Cap the inner column at 820. Keep the toolbar fixed above the scrolling list.
-Use row().center_y().gap(8.0) with 32 controls in the following order.
+Use one full-width `layer_01` card with `k.radius.lg` and muted 0.5 rules.
+Inside the scroll viewport use `El::virtual_rows` with `match_key(rec)` and a 52 row estimate.
+Build `recorded_match_row` as a full-width press target including its rule. Center vertically.
+Use five 8 gaps and 10 right padding. The first child touches the left edge.
 
-- 148 tabular summary, e.g. Last 10 · 6W 3L 1D. Count up to ten filtered final results.
-- 144 account and 112 queue Button controls, Neutral variant, opening single-select menus.
-- TextInput::new(&s.history_search_edit) with its own on_edit binding and remaining width.
-- Default to All accounts, All queues and empty search. Match map or visible Riot ID
-  case-insensitively. Combine filters with AND. Reset list scroll on filter changes.
-
-Use one layer_01 list with k.radius.lg, border_muted rules and keyed, virtualized rows.
-Each 52 row includes its rule. Use 10 side insets, 8 gaps and these seven cells.
-
-| Cell | Width | Content |
+| Reading order | Width | Content |
 | --- | ---: | --- |
-| Map | 48 | 48 x 32 cover crop or Badge::new(abbreviation) with Subtle variant |
-| Result | 22 | Existing outcome_chip for W/L/D, dash while pending |
-| Match | flexible | 13 medium map above 11 muted queue and relative time |
-| Score | 64 | Own side first, e.g. 13–9, tabular |
-| Self | 30 | agent_portrait with accessible agent name |
-| K/D/A | 88 | 21 / 14 / 7, tabular |
-| Account | 132 | Recorded account Riot ID, preserve tag on truncation |
+| Outcome | 3 | Square-ended vertical bar, 36 high |
+| Agent | 32 | 30 self portrait with accessible agent name |
+| K/D/A | 100 | 13 tabular, primary text, e.g. 21 / 14 / 7 |
+| Score | 64 | 13 tabular, own side first, e.g. 13–9 |
+| Match | 196 | 13 medium map above 11 muted queue · relative time |
+| Account | 132 | 12 muted recorded Riot ID, truncate name before tag |
 
-Show exact local time on time hover. Use a dash for missing values. Hide score for FFA.
-Use full-row on_press or Enter to replace the list with detail. Preserve filters and scroll.
+The row needs 577. Use `.justify_between()` only between the fixed leading group through
+Match and Account, with at least 8 between them. Keep all other gaps constant.
+Truncate queue before time. Show exact local time on hover. Keep map art exclusive to detail.
+Use `el().w(3.0).h(36.0).fill(color)` with `k.c.success.fg` for wins, `k.c.danger.fg`
+for losses, `Color::srgb(0x819BC0)` for draws and `k.c.text_faint` for pending or unknown.
+Include the outcome in the accessible row label. Remove history chips, thumbnails and badges.
+Show Pending in K/D/A until finalized. Use — for missing values and leave FFA score space empty.
+Press or Enter sets `s.selected_recorded_match = Some(match_key(rec))`.
+
 With no recordings show “No matches recorded yet. Keep Spot open while you play.”
-With no results show “No matches fit these filters.” and a Ghost Button labeled Clear filters.
+With no results show “No matches fit these filters.” and a Ghost Clear filters button.
 On read failure show “Couldn’t load match history.” and a Neutral Retry button.
 
-### Detail
+### Detail navigation
 
-Use a Ghost Back button, map, queue, local date/time, outcome and score in one compact row.
-Reuse the 648 roster group, section headers, rules and projected identities from Live Match.
-Use Agent 36, Player flexible, Rank 126 and K/D/A 100 with the same insets and gaps.
-Group Allies then Enemies by recorded self team. Use one Players section for FFA.
-Show recorded rank or a dash. Never substitute current rank. Mark recorded self as You.
-Each player row calls s.open_inspector(puuid.clone()) and keeps detail underneath.
-Escape dismisses Inspector edits first, then Inspector, then detail. Back restores list position.
+Follow Hex's `pane_header` in `anomalyco/hex/src/rune_ui/sidebar.rs`.
+In `src/ui/mod.rs`, let `view_panel_header` and `view_match_history` share one lookup by
+`selected_recorded_match` and `match_key` on the history route. A missing record shows the
+list and its normal Match History title. Leave other routes unchanged.
+
+For detail, replace the route title and phase context inside the existing fixed `spot-header`.
+Import `IconButton` and `IconButtonVariant` from `rune_kit`. Put this first in the left group.
+
+```rust
+IconButton::new(&oc_icons::CHEVRON_LEFT)
+    .variant(IconButtonVariant::GhostMuted)
+    .label("Back to Match History")
+    .on_press(|s: &mut SpotApp| s.selected_recorded_match = None)
+    .build(k)
+```
+
+After an 8 gap show “Ascent · Competitive · Dec 29, 14:10” using local start time.
+Use 15 medium map and muted 12 metadata. Truncate the title before the right group.
+Right-align plain outcome text and 14 tabular score. Omit score for FFA or missing rounds.
+
+In `src/ui/match_history.rs`, remove `header_bar`, the body Back button and the width cap
+from `view_match_detail`. Start `match-detail-scroll` with a full-width 64 decorative strip
+only when map art exists. Use `.pixels_fit(img.pixels(), SurfaceFit::Fill)`, rounded clipping
+and a full-size child filled with `Color::srgb(0x09090B).alpha(0.68)`. Never repeat the title.
+Follow with the full-width roster using Live insets and gaps. Fix Agent at 36, Player at 220,
+recorded Rank at 110 and K/D/A at 100. Show — for unavailable rank. Mark recorded self as You.
+Group Allies then Enemies by recorded team, or Players for FFA. Retain the empty roster message.
+Player presses open Inspector over detail. Escape dismisses edits, then Inspector, then detail.
