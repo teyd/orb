@@ -1,4 +1,4 @@
-# Spot | Live roster and recorded match history
+# Orb | Live roster and recorded match history
 
 All sizes are logical pixels. Compact is the reference density.
 Keep the 188 sidebar, 8 top/right/bottom margins, 46 panel header and 0.5 divider.
@@ -96,7 +96,7 @@ Include the outcome in the accessible row label. Remove history chips, thumbnail
 Show Pending in K/D/A until finalized. Use — for missing values and leave FFA score space empty.
 Press or Enter sets `s.selected_recorded_match = Some(match_key(rec))`.
 
-With no recordings show “No matches recorded yet. Keep Spot open while you play.”
+With no recordings show “No matches recorded yet. Keep Orb open while you play.”
 With no results show “No matches fit these filters.” and a Ghost Clear filters button.
 On read failure show “Couldn’t load match history.” and a Neutral Retry button.
 
@@ -107,14 +107,14 @@ In `src/ui/mod.rs`, let `view_panel_header` and `view_match_history` share one l
 `selected_recorded_match` and `match_key` on the history route. A missing record shows the
 list and its normal Match History title. Leave other routes unchanged.
 
-For detail, replace the route title and phase context inside the existing fixed `spot-header`.
+For detail, replace the route title and phase context inside the existing fixed `orb-header`.
 Import `IconButton` and `IconButtonVariant` from `rune_kit`. Put this first in the left group.
 
 ```rust
 IconButton::new(&oc_icons::CHEVRON_LEFT)
     .variant(IconButtonVariant::GhostMuted)
     .label("Back to Match History")
-    .on_press(|s: &mut SpotApp| s.selected_recorded_match = None)
+    .on_press(|s: &mut AppState| s.selected_recorded_match = None)
     .build(k)
 ```
 

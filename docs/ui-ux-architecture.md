@@ -1,7 +1,7 @@
-# Spot UI architecture
+# Orb UI architecture
 
-Spot keeps match phase visible, the roster easy to scan and player history one action away.
-Use the **Spot** wordmark alone. Never take focus when the match changes phase.
+Orb keeps match phase visible, the roster easy to scan and player history one action away.
+Pair the Orbit mark with the **Orb** wordmark in the sidebar. Never take focus when the match changes phase.
 The [Riot contract](valorant-api.md) governs data availability and request timing. Examples use synthetic players.
 
 ## 1. Hex two-tone shell
@@ -29,7 +29,7 @@ Pin a 48px header inside the panel on every route. Keep phase and Streamer Mode 
 Phase opens Live Match. Streamer Mode opens its setting. Restore each route's scroll, query, sort and focus.
 
 ```text
- Spot               .----------------------------------------------------------.
+ Orb               .----------------------------------------------------------.
                     | Live Match    Agent Select / Ascent / Competitive    [On] |
  > [~] Live Match   |                                                          |
    [f] Dodge List   | Allies                                   Enemy locks 3/5 |
@@ -67,7 +67,7 @@ The header's abbreviated `[On]` stands for “Streamer Mode On”. The full dire
 
 ## 2. Live Match
 
-- **Waiting for Riot Client** shows “Spot connects automatically when Riot Client and VALORANT start.” Offer Players / History and, if enabled, Dodge List. No credentials or setup form. During startup token 400/500 show “Connecting…” with bounded exponential backoff. If only Riot Client is ready show “Waiting for VALORANT” and the active local alias when available.
+- **Waiting for Riot Client** shows “Orb connects automatically when Riot Client and VALORANT start.” Offer Players / History and, if enabled, Dodge List. No credentials or setup form. During startup token 400/500 show “Connecting…” with bounded exponential backoff. If only Riot Client is ready show “Waiting for VALORANT” and the active local alias when available.
 - **Connected (Menu)** requires a confirmed menu state. Show a single self summary using the latest known self MMR, level and cached competitive results, newest first. Show age on cached data. With a cold cache use “Open profile to load recent games” and unavailable metrics. Do not fetch history on landing. Last match uses the most recent known completed detail, labeled by queue if known. Open selects self and expands that match.
 - **Post-Game** is a transient menu variant on `INGAME → MENUS` with stored core match ID. Replace last match with “Finalizing match…” while caching that detail and refreshing self MMR once. Show outcome and updated rank as each arrives. Return to menu when settled, retaining any “Result pending” status. A canceled select goes straight to menu. A new match takes priority.
 - On disconnect clear live rosters and pending external actions, keep local views usable and reconnect automatically. On account switch invalidate session state before showing the next alias. Never join cached self data by display name.
@@ -192,11 +192,11 @@ Use a 172-wide category list and one scrolling detail column capped at 760. Belo
 
 | Category | Controls and behavior |
 |---|---|
-| General | Windows Autostart off, Start Minimized to Tray off, Auto-Updates on. Startup and tray choices are independent. If tray registration fails, show the window. Tray provides Show Spot and Quit. Close exits. Automatic checks may stage downloads, restart requires user action. |
+| General | Windows Autostart off, Start Minimized to Tray off, Auto-Updates on. Startup and tray choices are independent. If tray registration fails, show the window. Tray provides Show Orb and Quit. Close exits. Automatic checks may stage downloads, restart requires user action. |
 | Appearance & Privacy | Streamer Mode on with masking scope and tracking explanation. Window Material Solid Dark or Mica. UI Density Compact or Comfortable. Apply without restarting or losing focus. |
 | Features | Dodge List on, Rename History tracking on, Dodge List Toast Notifications off and dependent on Dodge List. Match History depth 5 / 10 (default) / 20. Changing depth reuses cache and applies to the next profile request. |
 | External Links | Reorder via Move up/down, enable, edit or delete tools. Confirm deletion. Restore defaults recreates missing built-ins without erasing custom entries. |
-| About & Updates | Installed Spot version, Velopack status, last check, static manifestId and last successful lookup, Refresh Static Data, resolved shared SQLite file path and Open Folder. Wrap long paths and offer copy for the manifest. |
+| About & Updates | Installed Orb version, Velopack status, last check, static manifestId and last successful lookup, Refresh Static Data, resolved shared SQLite file path and Open Folder. Wrap long paths and offer copy for the manifest. |
 
 The tool editor uses a Dialog with display name, enabled Switch, URL template, clickable variable reference and read-only live preview using synthetic data. Validate on edit and disable Save for blank or duplicate names, unknown variables, malformed escapes, unresolved braces or invalid URLs. Permit absolute HTTPS with fixed host, no credentials or host substitutions. Show the final host before launch. Revalidate expanded URLs and refuse control characters or a changed authority. Never preview by sending network requests.
 

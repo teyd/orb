@@ -1,13 +1,13 @@
-# Spot — Agent & Engineering Guidelines
+# Orb — Agent & Engineering Guidelines
 
 ## Project Overview
-**Spot** is a 100% native Windows desktop Valorant companion application written in **Rust (Edition 2024, Rust 1.99.1)** using the **`anomalyco/rune`** GPU UI framework (`dx12-backend`, `rune-kit`, `rune-notify`).
+**Orb** is a 100% native Windows desktop Valorant companion application written in **Rust (Edition 2024, Rust 1.99.1)** using the **`anomalyco/rune`** GPU UI framework (`dx12-backend`, `rune-kit`, `rune-notify`).
 
 ## Hard Rules
 1. **English Only in Git:** All code, comments, documentation, `AGENTS.md`, UI strings (unless localized later), and git commit messages MUST be written in English.
 2. **Small, Meaningful Commits:** Keep commits focused, atomic, and descriptive (Conventional Commits style preferred, e.g. `docs: ...`, `feat: ...`, `chore: ...`).
 3. **Visual Verification with Screenshots:** Every UI test or visual verification MUST capture and return screenshots (using Rune's headless `--snap` tooling or rendered captures).
-4. **No Logo (for now):** Do not add placeholder logos or brand icons unless explicitly requested.
+4. **Branding:** Use the approved Orbit mark for Orb. Do not add placeholder logos.
 5. **Keep `README.md` Empty (for now):** Leave `README.md` blank until explicitly asked to populate it.
 
 ## Model Routing Policy

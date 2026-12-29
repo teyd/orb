@@ -73,7 +73,7 @@ All `glz`, `pd`, and `shared` endpoints require:
 - `GET https://shared.{shard}.a.pvp.net/content-service/v3/content` -> `Seasons[]` (`ID`, `Name`, `Type: "episode"|"act"`, `StartTime`, `EndTime`, `IsActive`).
 - `PUT https://pd.{shard}.a.pvp.net/name-service/v2/players`
   - Body: `["puuid1", "puuid2", ...]` -> Response: `[{ DisplayName, Subject, GameName, TagLine }]`.
-  - Resolves real Riot IDs even when `Incognito == true` (Spot masks `Incognito` names in UI when Streamer Mode is enabled, while still tracking PUUID rename history locally).
+  - Resolves real Riot IDs even when `Incognito == true` (Orb masks `Incognito` names in UI when Streamer Mode is enabled, while still tracking PUUID rename history locally).
 - `GET https://pd.{shard}.a.pvp.net/mmr/v1/players/{puuid}`
   - `QueueSkills.competitive.SeasonalInfoBySeasonID[seasonId]`: `CompetitiveTier`, `RankedRating`, `LeaderboardRank`, `NumberOfWins`, `NumberOfGames`, `WinsByTier`.
   - Treat `QueueSkills.competitive`, `SeasonalInfoBySeasonID`, `WinsByTier`, and `LatestCompetitiveUpdate` as optional/nullable.

@@ -1,4 +1,4 @@
-# Spot UI expansion
+# Orb UI expansion
 
 Extend the [UI architecture](ui-ux-architecture.md) and its privacy, input and recovery rules.
 This spec replaces the old lock glyphs, fixed team examples and corresponding screenshot expectations.
@@ -110,8 +110,8 @@ At expiry mark prices pending and refresh once. Show an em dash for missing valu
 
 Reuse one saved-account list on Accounts and below the waiting message, before local history links.
 When empty, show “Sign in through Riot Client with Stay signed in enabled to save an account.”
-Explain beside the list that Spot stores local Riot Client sessions encrypted with Windows DPAPI.
-Spot never requests or stores passwords. Keep session contents out of UI, diagnostics and notifications.
+Explain beside the list that Orb stores local Riot Client sessions encrypted with Windows DPAPI.
+Orb never requests or stores passwords. Keep session contents out of UI, diagnostics and notifications.
 
 - Use 64px minimum rows on `k.c.layer_01` with aligned Riot ID, region badge, Current, Peak, Level,
   session status and a neutral “Switch & Launch” button. Mark the connected account “Current”.
