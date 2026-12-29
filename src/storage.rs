@@ -788,7 +788,55 @@ impl Storage {
         for row in rows {
             out.push(row?);
         }
+        self.fill_missing_roster_names(&mut out)?;
         Ok(out)
+    }
+
+    // The UI's recent player directory is capped. Resolve older entries in one local query
+    // without replacing the name captured at match time or changing privacy flags.
+    fn fill_missing_roster_names(&self, matches: &mut [RecordedMatch]) -> Result<()> {
+        let mut missing = HashMap::<String, Vec<&mut RecordedMatchPlayer>>::new();
+        for player in matches.iter_mut().flat_map(|m| &mut m.players) {
+            if !player.puuid.is_empty()
+                && player
+                    .riot_id
+                    .as_deref()
+                    .is_none_or(|id| id.trim().is_empty())
+            {
+                missing
+                    .entry(player.puuid.to_ascii_lowercase())
+                    .or_default()
+                    .push(player);
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let keys = serde_json::to_string(&missing.keys().collect::<Vec<_>>())?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT puuid, game_name, tag_line FROM players
+             WHERE puuid IN (SELECT value FROM json_each(?1))",
+        )?;
+        let mut rows = stmt.query([keys])?;
+        while let Some(row) = rows.next()? {
+            let puuid: String = row.get(0)?;
+            let name: String = row.get(1)?;
+            let tag: String = row.get(2)?;
+            if name.trim().is_empty() {
+                continue;
+            }
+            let id = if tag.is_empty() {
+                name
+            } else {
+                format!("{name}#{tag}")
+            };
+            if let Some(players) = missing.remove(&puuid) {
+                for player in players {
+                    player.riot_id = Some(id.clone());
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -859,10 +907,8 @@ mod tests {
         assert_eq!(db.load_settings().unwrap(), settings);
     }
 
-    #[test]
-    fn recorded_matches_upsert_and_finalize_roundtrip() {
-        let mut db = Storage::open_in_memory().unwrap();
-        let mut rec = RecordedMatch {
+    fn sample_match() -> RecordedMatch {
+        RecordedMatch {
             match_id: "match-1".into(),
             self_puuid: "SELF-PUUID".into(),
             self_riot_id: "Nova#EUW".into(),
@@ -881,7 +927,67 @@ mod tests {
             started_at: 1_766_900_000,
             finalized: false,
             players: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn history_recovers_older_names_after_reopen_without_replacing_recorded_ids() {
+        let path = std::env::temp_dir().join(format!(
+            "spot-history-{}-{}.db",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let mut db = Storage::open(&path).unwrap();
+        let mut rec = sample_match();
+        let mut player = RecordedMatchPlayer {
+            puuid: "Older-ID".into(),
+            riot_id: None,
+            incognito: Some(true),
+            hide_account_level: Some(true),
+            account_level: None,
+            team: TeamSide::Red,
+            role: crate::models::ParticipantRole::Player,
+            is_self: false,
+            character_id: "omen".into(),
+            recorded_tier: None,
+            recorded_rr: None,
+            kills: None,
+            deaths: None,
+            assists: None,
         };
+        rec.players.push(player.clone());
+        db.upsert_recorded_match(&rec).unwrap();
+        rec.match_id = "match-2".into();
+        player.riot_id = Some("Original#EU".into());
+        rec.players = vec![player];
+        db.upsert_recorded_match(&rec).unwrap();
+        db.observe_player("older-id", "Current", "EU", false, 1, true)
+            .unwrap();
+        db.conn
+            .execute_batch(
+                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<500)
+             INSERT INTO players (puuid, game_name, tag_line, last_incognito, last_seen_at)
+             SELECT 'recent-' || i, 'Recent', 'EU', 0, 2 FROM n;",
+            )
+            .unwrap();
+        drop(db);
+
+        let db = Storage::open(&path).unwrap();
+        let history = db.list_recorded_matches(2).unwrap();
+        assert_eq!(history[0].players[0].riot_id.as_deref(), Some("Current#EU"));
+        assert_eq!(history[0].players[0].incognito, Some(true));
+        assert_eq!(
+            history[1].players[0].riot_id.as_deref(),
+            Some("Original#EU")
+        );
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn recorded_matches_upsert_and_finalize_roundtrip() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let mut rec = sample_match();
         db.upsert_recorded_match(&rec).unwrap();
         rec.outcome = MatchOutcome::Win;
         rec.ally_rounds = Some(13);
