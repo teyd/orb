@@ -129,7 +129,7 @@ fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 |s: &mut AppState| {
                     let target = !s.settings.autostart;
                     s.settings.autostart = target;
-                    let _ = rune::set_login_item(target);
+                    let _ = crate::platform::set_autostart(target);
                     s.persist_settings();
                 },
                 k,

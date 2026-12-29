@@ -45,10 +45,15 @@ pub fn open_folder_in_explorer(path: &Path) -> Result<(), String> {
 }
 
 /// Send an optional count-only Windows desktop toast via `rune-notify` (never includes names/notes).
+/// Lazily registers Windows notification identity on first toast to avoid loading WinRT/Shell COM DLLs on launch.
 pub fn send_dodge_match_toast(flagged_count: usize) {
     if flagged_count == 0 {
         return;
     }
+    static REGISTERED: std::sync::Once = std::sync::Once::new();
+    REGISTERED.call_once(|| {
+        let _ = rune_notify::register(&rune_notify::Identity::new("Orb.App", "Orb"));
+    });
     let body = if flagged_count == 1 {
         "1 flagged player in this match".to_string()
     } else {
@@ -201,8 +206,9 @@ pub fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Lightweight Win32 ToolHelp check for whether a process with the given `.exe` name is running.
-pub fn is_process_running(exe_name: &str) -> bool {
+/// Lightweight Win32 ToolHelp check for whether any process matching one of the given ASCII `.exe`
+/// names is running, using a single snapshot and zero per-process heap allocations.
+pub fn is_any_process_running(exe_names: &[&str]) -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -210,6 +216,17 @@ pub fn is_process_running(exe_name: &str) -> bool {
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
             TH32CS_SNAPPROCESS,
         };
+
+        #[inline]
+        fn utf16_eq_ascii_ignore_case(wide: &[u16], ascii: &str) -> bool {
+            let bytes = ascii.as_bytes();
+            if wide.len() != bytes.len() {
+                return false;
+            }
+            wide.iter().zip(bytes.iter()).all(|(&w, &b)| {
+                w <= 0x7F && (w as u8).eq_ignore_ascii_case(&b)
+            })
+        }
 
         // SAFETY: Standard Win32 ToolHelp process enumeration; snapshot handle is always closed.
         unsafe {
@@ -227,8 +244,8 @@ pub fn is_process_running(exe_name: &str) -> bool {
                         .iter()
                         .position(|&c| c == 0)
                         .unwrap_or(entry.szExeFile.len());
-                    let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-                    if name.eq_ignore_ascii_case(exe_name) {
+                    let wide = &entry.szExeFile[..len];
+                    if exe_names.iter().any(|&name| utf16_eq_ascii_ignore_case(wide, name)) {
                         found = true;
                         break;
                     }
@@ -243,13 +260,17 @@ pub fn is_process_running(exe_name: &str) -> bool {
     }
     #[cfg(not(windows))]
     {
-        let _ = exe_name;
+        let _ = exe_names;
         false
     }
 }
 
+pub fn is_process_running(exe_name: &str) -> bool {
+    is_any_process_running(&[exe_name])
+}
+
 pub fn is_valorant_running() -> bool {
-    is_process_running("VALORANT-Win64-Shipping.exe") || is_process_running("VALORANT.exe")
+    is_any_process_running(&["VALORANT-Win64-Shipping.exe", "VALORANT.exe"])
 }
 
 pub fn riot_private_settings_path() -> std::path::PathBuf {
@@ -375,6 +396,184 @@ pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8], launch_valorant: bo
         .spawn()
         .map_err(|e| format!("Failed to launch Riot Client ({}): {e}", exe.display()))?;
     Ok(())
+}
+
+/// Configure Windows sign-in autostart via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+        use windows_sys::Win32::System::Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
+            RegOpenKeyExW, RegSetValueExW,
+        };
+
+        let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0"
+            .encode_utf16()
+            .collect();
+        let value_name: Vec<u16> = "Orb\0".encode_utf16().collect();
+        let mut hkey: HKEY = std::ptr::null_mut();
+
+        // SAFETY: Null-terminated UTF-16 registry key and value names; hkey closed before return.
+        unsafe {
+            let status = RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_SET_VALUE,
+                &mut hkey,
+            );
+            if status != ERROR_SUCCESS {
+                return Err(format!("Failed to open Run registry key (code {status})"));
+            }
+            let res = if enabled {
+                let exe = std::env::current_exe()
+                    .map_err(|e| format!("Failed to resolve executable path: {e}"))?;
+                let cmd = format!("\"{}\"", exe.display());
+                let wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
+                let bytes_len = (wide.len() * std::mem::size_of::<u16>()) as u32;
+                let st = RegSetValueExW(
+                    hkey,
+                    value_name.as_ptr(),
+                    0,
+                    REG_SZ,
+                    wide.as_ptr() as *const u8,
+                    bytes_len,
+                );
+                if st == ERROR_SUCCESS {
+                    Ok(())
+                } else {
+                    Err(format!("Failed to write autostart value (code {st})"))
+                }
+            } else {
+                let _ = RegDeleteValueW(hkey, value_name.as_ptr());
+                Ok(())
+            };
+            RegCloseKey(hkey);
+            res
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Ok(())
+    }
+}
+
+/// Zero-polling native Windows directory change watcher backed by `FindFirstChangeNotificationW`
+/// and `WaitForMultipleObjects(..., INFINITE)` (zero idle wakeups, unlike `notify`'s 100ms loop).
+pub struct DirWatcher {
+    #[cfg(windows)]
+    stop_event: usize,
+    #[cfg(windows)]
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl DirWatcher {
+    pub fn watch_dir(
+        dir: &Path,
+        on_change: impl Fn() + Send + 'static,
+    ) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::{
+                CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+            };
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+                FILE_NOTIFY_CHANGE_SIZE, FindCloseChangeNotification,
+                FindFirstChangeNotificationW, FindNextChangeNotification,
+            };
+            use windows_sys::Win32::System::Threading::{
+                CreateEventW, INFINITE, WaitForMultipleObjects,
+            };
+
+            if !dir.exists() {
+                return None;
+            }
+            let wide: Vec<u16> = dir
+                .as_os_str()
+                .to_string_lossy()
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+
+            // SAFETY: Valid null-terminated directory path; handles are owned by the worker/Drop.
+            let change_handle = unsafe {
+                FindFirstChangeNotificationW(
+                    wide.as_ptr(),
+                    0,
+                    FILE_NOTIFY_CHANGE_FILE_NAME
+                        | FILE_NOTIFY_CHANGE_LAST_WRITE
+                        | FILE_NOTIFY_CHANGE_SIZE,
+                )
+            };
+            if change_handle.is_null() || change_handle == INVALID_HANDLE_VALUE {
+                return None;
+            }
+            let stop_event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+            if stop_event.is_null() {
+                unsafe {
+                    FindCloseChangeNotification(change_handle);
+                }
+                return None;
+            }
+
+            let change_raw = change_handle as usize;
+            let stop_raw = stop_event as usize;
+            let thread = std::thread::Builder::new()
+                .name("orb-dir-watch".to_string())
+                .spawn(move || {
+                    let handles: [HANDLE; 2] = [stop_raw as HANDLE, change_raw as HANDLE];
+                    loop {
+                        let wait = unsafe {
+                            WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE)
+                        };
+                        if wait == WAIT_OBJECT_0 + 1 {
+                            on_change();
+                            if unsafe { FindNextChangeNotification(change_raw as HANDLE) } == 0 {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    unsafe {
+                        FindCloseChangeNotification(change_raw as HANDLE);
+                        CloseHandle(stop_raw as HANDLE);
+                    }
+                })
+                .ok()?;
+
+            Some(Self {
+                stop_event: stop_raw,
+                thread: Some(thread),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (dir, on_change);
+            None
+        }
+    }
+}
+
+impl Drop for DirWatcher {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::HANDLE;
+            use windows_sys::Win32::System::Threading::SetEvent;
+            if self.stop_event != 0 {
+                unsafe {
+                    SetEvent(self.stop_event as HANDLE);
+                }
+            }
+            if let Some(handle) = self.thread.take() {
+                let _ = handle.join();
+            }
+        }
+    }
 }
 
 /// Acquire a Windows single-instance named mutex. Returns `false` if another instance is active.

@@ -9,8 +9,6 @@ pub mod shop;
 pub mod state;
 pub mod theme;
 
-use std::sync::Arc;
-
 use rune::{
     Anim, Color, Cx, El, Icon, ImageCache, Key, KeyEvent, Tx, Waker, WindowBackdrop, col, el, icon,
     row, text,
@@ -19,7 +17,7 @@ use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit};
 use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{GamePhase, MatchOutcome, WindowMaterial};
-use crate::riot::{RiotCommand, spawn_riot_service};
+use crate::riot::RiotCommand;
 use crate::ui::accounts::view_accounts;
 use crate::ui::directories::{view_dodge_list, view_players_history};
 use crate::ui::friends::view_friends;
@@ -37,41 +35,31 @@ use crate::ui::theme::{
 };
 
 pub fn setup(s: &mut AppState, waker: Waker) {
-    // Initialize Rune's off-thread ImageCache once and pre-hydrate cached Agent/Rank PNGs.
-    s.image_cache = Some(ImageCache::new(waker.clone()));
-    s.hydrate_icon_images(s.is_fixture_scene);
-
+    s.waker = Some(waker.clone());
+    // Headless fixture scenes hydrate icons synchronously so `--snap` captures real PNGs.
+    // Normal windowed launches defer SQLite, icon decoding, notification registration, and the
+    // background Riot runtime until `App::on_ready` (after Frame 1 is on screen).
     if s.is_fixture_scene {
-        return;
-    }
-
-    s.apply_logging();
-
-    // Register Windows notification identity for optional Dodge List toasts.
-    let _ = rune_notify::register(&rune_notify::Identity::new("Orb.App", "Orb"));
-
-    if let Some(storage) = &s.storage {
-        let (tx, events) = spawn_riot_service(
-            Arc::clone(storage),
-            waker,
-            s.settings.rename_history_enabled,
-            s.settings.account_manager_enabled,
-        );
-        s.cmd_tx = Some(tx);
-        s.events = Some(events);
+        s.image_cache = Some(ImageCache::new(waker));
+        s.hydrate_icon_images(true);
     }
 }
 
 pub fn poll(s: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
-    // Apply window backdrop ONLY when preference actually changes (idle windows draw nothing).
-    if s.applied_backdrop != Some(s.settings.window_material) {
+    // Apply window transparency + backdrop ONLY when preference actually changes (idle windows draw nothing).
+    let wants_transparent = s.settings.window_material == WindowMaterial::Mica;
+    if s.applied_backdrop != Some(s.settings.window_material)
+        || s.applied_transparent != wants_transparent
+    {
         let backdrop = match s.settings.window_material {
             WindowMaterial::SolidDark => WindowBackdrop::None,
             WindowMaterial::Mica => WindowBackdrop::Mica,
         };
+        tx.set_window_transparent(wants_transparent);
         tx.set_window_backdrop(backdrop);
         s.applied_backdrop = Some(s.settings.window_material);
+        s.applied_transparent = wants_transparent;
         changed = true;
     }
     if s.drain_riot_events() {
@@ -472,7 +460,11 @@ fn navigate_to(s: &mut AppState, target: Route) {
         return;
     }
     match target {
-        Route::Shop => s.request_shop(false),
+        Route::MatchHistory => s.hydrate_visible_icons(),
+        Route::Shop => {
+            s.request_shop(false);
+            s.hydrate_visible_icons();
+        }
         Route::Friends => {
             if let Some(tx) = &s.cmd_tx {
                 let _ = tx.send(RiotCommand::LoadFriends);
@@ -480,6 +472,7 @@ fn navigate_to(s: &mut AppState, target: Route) {
         }
         Route::Accounts => {
             s.valorant_running = crate::platform::is_valorant_running();
+            s.hydrate_visible_icons();
         }
         _ => {}
     }

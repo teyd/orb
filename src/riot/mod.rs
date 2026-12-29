@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt, stream};
-use notify::{EventKind, RecursiveMode, Watcher};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
@@ -18,7 +17,8 @@ use tracing::{debug, info, warn};
 use crate::config::ConfigFile;
 use crate::models::{
     AppSettings, FriendEntry, FriendStatus, GamePhase, MatchSummary, ParticipantRole, PlayerRecord,
-    RankInfo, SavedAccount, SelectionState, ShopSnapshot, TeamSide, TwitchStreamInfo,
+    RankInfo, RecordedMatch, SavedAccount, SelectionState, ShopSnapshot, TeamSide,
+    TwitchStreamInfo,
 };
 use crate::platform;
 use crate::riot::api::{RemoteRiotClient, RiotApiError, RiotSessionAuth, SeasonMetadata, parse_match_summary};
@@ -87,6 +87,15 @@ pub enum RiotCommand {
 /// Events sent from the background Riot service to the Rune UI thread.
 #[derive(Debug, Clone)]
 pub enum RiotEvent {
+    BootstrapLoaded {
+        storage: Option<Arc<Mutex<Storage>>>,
+        db_path_display: String,
+        dodged_players: Vec<PlayerRecord>,
+        all_players: Vec<PlayerRecord>,
+        recorded_matches: Vec<RecordedMatch>,
+        saved_accounts: Vec<SavedAccount>,
+        catalog: StaticCatalog,
+    },
     PhaseChanged {
         phase: GamePhase,
         self_puuid: Option<String>,
@@ -132,10 +141,9 @@ pub enum RiotEvent {
     StatusMessage(String),
 }
 
-/// Spawn the single bounded Tokio background runtime (2 worker threads) driving Riot auth,
-/// WebSocket lifecycle events, paced API requests, and static data caching.
+/// Spawn the single-threaded Tokio background runtime driving post-Frame-1 SQLite bootstrap,
+/// Riot auth, WebSocket lifecycle events, paced API requests, and static data caching.
 pub fn spawn_riot_service(
-    storage: Arc<Mutex<Storage>>,
     waker: rune::Waker,
     track_renames_initial: bool,
     account_manager_enabled: bool,
@@ -150,14 +158,77 @@ pub fn spawn_riot_service(
     std::thread::Builder::new()
         .name("orb-riot-rt".to_string())
         .spawn(move || {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
+            // Run one-time legacy data import and initial SQLite hydration off the UI thread after Frame 1.
+            let _ = crate::migration::import_legacy_data();
+
+            let storage = Storage::open_default().ok().map(|s| Arc::new(Mutex::new(s)));
+            let (dodged_players, all_players, recorded_matches, saved_accounts, catalog, db_path_display) =
+                if let Some(st) = &storage {
+                    if let Ok(db) = st.lock() {
+                        let res = (
+                            db.list_dodged_players().unwrap_or_default(),
+                            db.list_all_players(500).unwrap_or_default(),
+                            db.list_recorded_matches(200).unwrap_or_default(),
+                            if account_manager_enabled {
+                                db.list_saved_accounts().unwrap_or_default()
+                            } else {
+                                Vec::new()
+                            },
+                            StaticCatalog::load_from_storage(&db).unwrap_or_default(),
+                            db.db_path()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_else(|| Storage::default_db_path().display().to_string()),
+                        );
+                        db.shrink_memory();
+                        res
+                    } else {
+                        (
+                            Vec::new(),
+                            Vec::new(),
+                            Vec::new(),
+                            Vec::new(),
+                            StaticCatalog::default(),
+                            Storage::default_db_path().display().to_string(),
+                        )
+                    }
+                } else {
+                    (
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        StaticCatalog::default(),
+                        Storage::default_db_path().display().to_string(),
+                    )
+                };
+
+            push_event(
+                &event_queue_bg,
+                &waker,
+                RiotEvent::BootstrapLoaded {
+                    storage: storage.clone(),
+                    db_path_display,
+                    dodged_players,
+                    all_players,
+                    recorded_matches,
+                    saved_accounts,
+                    catalog: catalog.clone(),
+                },
+            );
+
+            let Some(storage) = storage else {
+                warn!("failed to open local SQLite database; background Riot service stopped");
+                return;
+            };
+
+            let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .expect("failed to build Tokio runtime");
 
             rt.block_on(run_service_loop(
                 storage,
+                catalog,
                 cmd_rx,
                 event_queue_bg,
                 waker,
@@ -380,71 +451,36 @@ fn push_event(queue: &Arc<Mutex<Vec<RiotEvent>>>, waker: &rune::Waker, event: Ri
 
 async fn run_service_loop(
     storage: Arc<Mutex<Storage>>,
+    mut catalog: StaticCatalog,
     mut cmd_rx: mpsc::UnboundedReceiver<RiotCommand>,
     events: Arc<Mutex<Vec<RiotEvent>>>,
     waker: rune::Waker,
     mut track_renames: bool,
     mut account_manager_enabled: bool,
 ) {
-    let remote = match RemoteRiotClient::new() {
-        Ok(c) => Arc::new(c),
-        Err(_) => {
-            warn!("failed to create remote HTTP client");
-            return;
+    // Lazily build the TLS/HTTP client on first remote request so idle startups with no Riot Client
+    // avoid blocking launch on Windows root certificate store enumeration.
+    let mut remote_slot: Option<Arc<RemoteRiotClient>> = None;
+    let get_remote = |slot: &mut Option<Arc<RemoteRiotClient>>| -> Option<Arc<RemoteRiotClient>> {
+        if let Some(c) = slot {
+            return Some(Arc::clone(c));
+        }
+        match RemoteRiotClient::new() {
+            Ok(c) => {
+                let arc = Arc::new(c);
+                *slot = Some(Arc::clone(&arc));
+                Some(arc)
+            }
+            Err(_) => {
+                warn!("failed to create remote HTTP client");
+                None
+            }
         }
     };
 
-    // Load cached static catalog immediately and check `/v1/version` asynchronously.
-    let mut catalog = storage
-        .lock()
-        .ok()
-        .and_then(|s| StaticCatalog::load_from_storage(&s))
-        .unwrap_or_default();
-    if !catalog.manifest_id.is_empty() {
-        push_event(
-            &events,
-            &waker,
-            RiotEvent::StaticCatalogUpdated {
-                catalog: catalog.clone(),
-                refreshed: false,
-            },
-        );
-    }
-
-    match sync_static_catalog(remote.http(), (!catalog.manifest_id.is_empty()).then_some(&catalog))
-        .await
-    {
-        Ok((new_cat, refreshed)) => {
-            if refreshed {
-                if let Ok(json) = serde_json::to_string(&new_cat)
-                    && let Ok(db) = storage.lock()
-                {
-                    let _ = db.put_static_cache(
-                        "catalog_v3",
-                        &new_cat.manifest_id,
-                        &json,
-                        new_cat.updated_at,
-                    );
-                }
-            }
-            catalog = new_cat;
-            push_event(
-                &events,
-                &waker,
-                RiotEvent::StaticCatalogUpdated {
-                    catalog: catalog.clone(),
-                    refreshed,
-                },
-            );
-        }
-        Err(_) => {
-            warn!("valorant-api.com sync failed (using cached data if any)");
-        }
-    }
-
     // Watch Riot Client lockfile folder so we react immediately on launch/close.
     let (fs_tx, mut fs_rx) = mpsc::unbounded_channel::<()>();
-    let _watcher = start_lockfile_watcher(fs_tx);
+    let mut lockfile_watcher = start_lockfile_watcher(fs_tx.clone());
 
     // Watch central `config.toml` so AI-agent or manual edits hot-reload immediately.
     let (cfg_tx, mut cfg_rx) = mpsc::unbounded_channel::<()>();
@@ -464,11 +500,34 @@ async fn run_service_loop(
     let rate_limiter = SharedRateLimiter::new();
     let match_deduper = MatchInFlightDeduper::default();
 
-    let mut reconnect_tick = tokio::time::interval(Duration::from_secs(3));
-    reconnect_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut pregame_poll = tokio::time::interval(Duration::from_millis(1800));
-    pregame_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Schedule one-shot background static catalog check 1.2s after boot so Frame 1 and local
+    // Riot Client detection are never delayed by remote HTTPS or TLS root loading.
+    let mut catalog_sync_done = false;
+    let catalog_sync_timer = tokio::time::sleep(Duration::from_millis(1200));
+    tokio::pin!(catalog_sync_timer);
+
+    // Adaptive disconnected polling: 3s while connected; when disconnected and the Riot Config
+    // directory is watched, rely on OS file events with a 30s fallback; otherwise back off 5->15->30s.
+    let mut disconnected_polls: u32 = 0;
+    let next_poll_delay = |connected: bool, has_watcher: bool, polls: u32| -> Duration {
+        if connected {
+            Duration::from_secs(3)
+        } else if has_watcher {
+            Duration::from_secs(30)
+        } else {
+            match polls {
+                0 => Duration::from_secs(5),
+                1 => Duration::from_secs(15),
+                _ => Duration::from_secs(30),
+            }
+        }
+    };
+    let reconnect_sleep = tokio::time::sleep(next_poll_delay(false, lockfile_watcher.is_some(), 0));
+    tokio::pin!(reconnect_sleep);
+
     let mut active_pregame_id: Option<String> = None;
+    let pregame_sleep = tokio::time::sleep(Duration::from_millis(1800));
+    tokio::pin!(pregame_sleep);
 
     loop {
         if reset_session {
@@ -479,6 +538,7 @@ async fn run_service_loop(
             last_core_match_id = None;
             last_queue_id.clear();
             current_phase = GamePhase::WaitingForRiot;
+            disconnected_polls = 0;
             reset_session = false;
             info!("local session cleared");
             push_event(&events, &waker, RiotEvent::PhaseChanged {
@@ -491,6 +551,7 @@ async fn run_service_loop(
         if active_auth.is_none()
             && let Ok(lockfile) = LockfileData::read_default()
             && let Ok(local) = LocalRiotClient::new(lockfile.clone())
+            && let Some(remote) = get_remote(&mut remote_slot)
         {
             match bootstrap_session(&local, &remote, &catalog).await {
                 Ok(BootstrapResult::RiotClientOnly { alias }) => {
@@ -649,6 +710,11 @@ async fn run_service_loop(
                     }
                     active_local = Some(local);
                     active_auth = Some(auth);
+                    disconnected_polls = 0;
+                    reconnect_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(3));
+                    if active_pregame_id.is_some() {
+                        pregame_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(1800));
+                    }
                     // Spawn local WS listener that notifies us on phase/RMS changes.
                     let ws_lf = lockfile.clone();
                     let ws_events = Arc::clone(&events);
@@ -703,6 +769,7 @@ async fn run_service_loop(
                         track_renames = v;
                     }
                     RiotCommand::CheckTwitchStreams(players) => {
+                        let Some(remote) = get_remote(&mut remote_slot) else { continue };
                         let http = remote.http().clone();
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
@@ -721,7 +788,7 @@ async fn run_service_loop(
                         let Some(auth) = active_auth.clone() else {
                             continue;
                         };
-                        let remote_c = Arc::clone(&remote);
+                        let Some(remote_c) = get_remote(&mut remote_slot) else { continue };
                         let storage_c = Arc::clone(&storage);
                         let rate_c = rate_limiter.clone();
                         let events_c = Arc::clone(&events);
@@ -778,6 +845,7 @@ async fn run_service_loop(
                         });
                     }
                     RiotCommand::RefreshStaticData => {
+                        let Some(remote) = get_remote(&mut remote_slot) else { continue };
                         match sync_static_catalog(remote.http(), (!catalog.manifest_id.is_empty()).then_some(&catalog)).await {
                             Ok((new_cat, refreshed)) => {
                                 if refreshed
@@ -809,7 +877,7 @@ async fn run_service_loop(
                             });
                             continue;
                         };
-                        let remote_c = Arc::clone(&remote);
+                        let Some(remote_c) = get_remote(&mut remote_slot) else { continue };
                         let storage_c = Arc::clone(&storage);
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
@@ -841,7 +909,7 @@ async fn run_service_loop(
                         let Some(auth) = active_auth.clone().filter(|a| a.self_puuid == owner) else {
                             continue;
                         };
-                        let remote_c = Arc::clone(&remote);
+                        let Some(remote_c) = get_remote(&mut remote_slot) else { continue };
                         let cat_c = catalog.clone();
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
@@ -1003,6 +1071,39 @@ async fn run_service_loop(
                     }
                 }
             }
+            () = &mut catalog_sync_timer, if !catalog_sync_done => {
+                catalog_sync_done = true;
+                if let Some(remote) = get_remote(&mut remote_slot) {
+                    match sync_static_catalog(remote.http(), (!catalog.manifest_id.is_empty()).then_some(&catalog)).await {
+                        Ok((new_cat, refreshed)) => {
+                            if refreshed
+                                && let Ok(json) = serde_json::to_string(&new_cat)
+                                && let Ok(db) = storage.lock()
+                            {
+                                let _ = db.put_static_cache(
+                                    "catalog_v3",
+                                    &new_cat.manifest_id,
+                                    &json,
+                                    new_cat.updated_at,
+                                );
+                                db.shrink_memory();
+                            }
+                            catalog = new_cat;
+                            push_event(
+                                &events,
+                                &waker,
+                                RiotEvent::StaticCatalogUpdated {
+                                    catalog: catalog.clone(),
+                                    refreshed,
+                                },
+                            );
+                        }
+                        Err(_) => {
+                            warn!("valorant-api.com sync failed (using cached data if any)");
+                        }
+                    }
+                }
+            }
             Some(()) = cfg_rx.recv() => {
                 let cfg = ConfigFile::default_file();
                 if let Ok(new_settings) = cfg.load() {
@@ -1012,13 +1113,18 @@ async fn run_service_loop(
                 }
             }
             Some(()) = fs_rx.recv() => {
+                disconnected_polls = 0;
+                reconnect_sleep.as_mut().reset(tokio::time::Instant::now() + next_poll_delay(active_auth.is_some(), lockfile_watcher.is_some(), 0));
                 let lock = LockfileData::read_default().ok();
                 reset_session = active_local.as_ref().is_some_and(|local| {
                     lock.as_ref() != Some(local.lockfile())
                 }) || (lock.is_none() && current_phase != GamePhase::WaitingForRiot);
             }
-            _ = pregame_poll.tick(), if active_pregame_id.is_some() => {
-                if let (Some(auth), Some(match_id)) = (&active_auth, &active_pregame_id) {
+            () = &mut pregame_sleep, if active_pregame_id.is_some() => {
+                pregame_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(1800));
+                if let (Some(auth), Some(match_id)) = (&active_auth, &active_pregame_id)
+                    && let Some(remote) = get_remote(&mut remote_slot)
+                {
                     if let Ok(pg) = remote.get_pregame_match(auth, match_id).await {
                         if !pg.queue_id.is_empty() {
                             last_queue_id = pg.queue_id.clone();
@@ -1030,13 +1136,27 @@ async fn run_service_loop(
                     }
                 }
             }
-            _ = reconnect_tick.tick() => {
+            () = &mut reconnect_sleep => {
+                if lockfile_watcher.is_none() {
+                    lockfile_watcher = start_lockfile_watcher(fs_tx.clone());
+                }
+                if active_auth.is_none() {
+                    disconnected_polls = disconnected_polls.saturating_add(1);
+                } else {
+                    disconnected_polls = 0;
+                }
+                reconnect_sleep.as_mut().reset(
+                    tokio::time::Instant::now()
+                        + next_poll_delay(active_auth.is_some(), lockfile_watcher.is_some(), disconnected_polls),
+                );
                 if active_local.is_none() && current_phase != GamePhase::WaitingForRiot
                     && LockfileData::read_default().is_err()
                 {
                     reset_session = true;
                 }
-                if let (Some(auth), Some(local)) = (&mut active_auth, &active_local) {
+                if let (Some(auth), Some(local)) = (&mut active_auth, &active_local)
+                    && let Some(remote) = get_remote(&mut remote_slot)
+                {
                     let Some(ent) = verified_session(local, &auth.self_puuid).await else {
                         reset_session = true;
                         continue;
@@ -2161,44 +2281,23 @@ fn format_server_pod(pod: &str) -> String {
 
 fn start_config_watcher(
     tx: mpsc::UnboundedSender<()>,
-) -> Option<notify::RecommendedWatcher> {
+) -> Option<platform::DirWatcher> {
     let cfg_path = ConfigFile::default_path();
     let dir = cfg_path.parent()?.to_path_buf();
     let _ = std::fs::create_dir_all(&dir);
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(ev) = res
-            && matches!(ev.kind, EventKind::Create(_) | EventKind::Modify(_))
-            && ev.paths.iter().any(|p| p.file_name() == cfg_path.file_name())
-        {
-            let _ = tx.send(());
-        }
+    platform::DirWatcher::watch_dir(&dir, move || {
+        let _ = tx.send(());
     })
-    .ok()?;
-    watcher.watch(&dir, RecursiveMode::NonRecursive).ok()?;
-    Some(watcher)
 }
 
 fn start_lockfile_watcher(
     tx: mpsc::UnboundedSender<()>,
-) -> Option<notify::RecommendedWatcher> {
+) -> Option<platform::DirWatcher> {
     let lockfile_path = LockfileData::default_path();
     let dir = lockfile_path.parent()?.to_path_buf();
-    if !dir.exists() {
-        return None;
-    }
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(ev) = res
-            && matches!(
-                ev.kind,
-                EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
-            )
-        {
-            let _ = tx.send(());
-        }
+    platform::DirWatcher::watch_dir(&dir, move || {
+        let _ = tx.send(());
     })
-    .ok()?;
-    watcher.watch(&dir, RecursiveMode::NonRecursive).ok()?;
-    Some(watcher)
 }
 
 #[cfg(test)]

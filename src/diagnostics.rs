@@ -1,10 +1,11 @@
 //! Local diagnostics. Only fixed messages from the Orb service are admitted.
 use std::io::Write;
-use std::sync::Mutex;
+use std::sync::{Mutex, Once};
 use tracing_appender::non_blocking::{NonBlocking, NonBlockingBuilder, WorkerGuard};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 
 static OUTPUT: Mutex<Option<(NonBlocking, WorkerGuard)>> = Mutex::new(None);
+static SUBSCRIBER_INIT: Once = Once::new();
 
 pub struct LogGuard;
 
@@ -14,17 +15,23 @@ impl Drop for LogGuard {
     }
 }
 
+/// Ensures the global tracing subscriber is installed once (lazily called only when logging is enabled).
+fn ensure_subscriber() {
+    SUBSCRIBER_INIT.call_once(|| {
+        let _ = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_env_filter("off,orb::riot=debug,orb::diagnostics=info")
+            .with_writer(|| -> Box<dyn Write> {
+                match OUTPUT.lock().unwrap().as_ref() {
+                    Some((writer, _)) => Box::new(writer.clone()),
+                    None => Box::new(std::io::sink()),
+                }
+            })
+            .try_init();
+    });
+}
+
 pub fn install() -> LogGuard {
-    tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_env_filter("off,orb::riot=debug,orb::diagnostics=info")
-        .with_writer(|| -> Box<dyn Write> {
-            match OUTPUT.lock().unwrap().as_ref() {
-                Some((writer, _)) => Box::new(writer.clone()),
-                None => Box::new(std::io::sink()),
-            }
-        })
-        .init();
     LogGuard
 }
 
@@ -55,6 +62,7 @@ pub fn configure(enabled: bool) -> bool {
     if output.is_some() {
         return true;
     }
+    ensure_subscriber();
     let Some(base) = std::env::var_os("LOCALAPPDATA") else {
         return false;
     };

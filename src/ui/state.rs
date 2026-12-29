@@ -126,6 +126,8 @@ pub struct AppState {
     pub storage: Option<Arc<Mutex<Storage>>>,
     pub cmd_tx: Option<mpsc::UnboundedSender<RiotCommand>>,
     pub events: Option<Arc<Mutex<Vec<RiotEvent>>>>,
+    pub waker: Option<rune::Waker>,
+    pub services_started: bool,
 
     /// Off-thread Rune image decoder & pre-resolved icon handles (zero file I/O in `view()`).
     pub image_cache: Option<ImageCache>,
@@ -144,6 +146,7 @@ pub struct AppState {
 
     pub settings: AppSettings,
     pub applied_backdrop: Option<WindowMaterial>,
+    pub applied_transparent: bool,
     pub route: Route,
     pub settings_category: SettingsCategory,
 
@@ -222,45 +225,24 @@ impl Default for AppState {
         let cfg_file = ConfigFile::default_file();
         let config_path_display = cfg_file.path().display().to_string();
         let settings = cfg_file.load_or_create().unwrap_or_default();
-        let storage = Storage::open_default().ok().map(|s| Arc::new(Mutex::new(s)));
-        let (dodged_players, all_players, recorded_matches, saved_accounts, catalog, db_path_display) =
-            if let Some(st) = &storage {
-                if let Ok(db) = st.lock() {
-                    (
-                        db.list_dodged_players().unwrap_or_default(),
-                        db.list_all_players(500).unwrap_or_default(),
-                        db.list_recorded_matches(200).unwrap_or_default(),
-                        if settings.account_manager_enabled { db.list_saved_accounts().unwrap_or_default() } else { Vec::new() },
-                        StaticCatalog::load_from_storage(&db).unwrap_or_default(),
-                        db.db_path()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_else(|| Storage::default_db_path().display().to_string()),
-                    )
-                } else {
-                    (
-                        Vec::new(),
-                        Vec::new(),
-                        Vec::new(),
-                        Vec::new(),
-                        StaticCatalog::default(),
-                        Storage::default_db_path().display().to_string(),
-                    )
-                }
-            } else {
-                (
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    StaticCatalog::default(),
-                    Storage::default_db_path().display().to_string(),
-                )
-            };
+        Self::from_settings(settings, config_path_display)
+    }
+}
+
+impl AppState {
+    /// Featherweight launch constructor: avoids SQLite, legacy migration, process enumeration,
+    /// and PNG decoding before Frame 1 is presented; heavy hydration runs asynchronously from `App::on_ready`.
+    pub fn from_settings(settings: AppSettings, config_path_display: String) -> Self {
+        let db_path_display = Storage::default_db_path().display().to_string();
+        let initial_transparent = settings.window_material == WindowMaterial::Mica;
+        let applied_backdrop = Some(settings.window_material);
 
         Self {
-            storage,
+            storage: None,
             cmd_tx: None,
             events: None,
+            waker: None,
+            services_started: false,
             image_cache: None,
             agent_images: HashMap::new(),
             tier_images: HashMap::new(),
@@ -271,10 +253,11 @@ impl Default for AppState {
             friends: Vec::new(),
             friends_search_edit: TextEdit::default(),
             friends_offline_open: false,
-            saved_accounts,
-            valorant_running: platform::is_valorant_running(),
+            saved_accounts: Vec::new(),
+            valorant_running: false,
             settings,
-            applied_backdrop: None,
+            applied_backdrop,
+            applied_transparent: initial_transparent,
             route: Route::LiveMatch,
             settings_category: SettingsCategory::General,
             phase: GamePhase::WaitingForRiot,
@@ -287,12 +270,12 @@ impl Default for AppState {
             live_match: None,
             twitch_streams: HashMap::new(),
             twitch_checked_keys: HashSet::new(),
-            catalog,
+            catalog: StaticCatalog::default(),
             inspector: None,
             next_inspector_gen: 1,
-            dodged_players,
-            all_players,
-            recorded_matches,
+            dodged_players: Vec::new(),
+            all_players: Vec::new(),
+            recorded_matches: Vec::new(),
             selected_recorded_match: None,
             history_account_filter: None,
             history_queue_filter: None,
@@ -310,23 +293,84 @@ impl Default for AppState {
             is_fixture_scene: false,
         }
     }
-}
 
-impl AppState {
-    /// Preload cached Agent & Rank PNGs into `ImageCache` off the frame loop.
-    /// In headless fixture scenes (`wait_sync = true`), awaits decode so `--snap` renders real PNGs.
-    pub fn hydrate_icon_images(&mut self, wait_sync: bool) {
+    /// Start background storage hydration and Riot monitoring once Frame 1 has been presented.
+    pub fn start_background_services(&mut self) {
+        if self.is_fixture_scene || self.services_started {
+            return;
+        }
+        self.services_started = true;
+        if self.settings.logging_enabled() {
+            self.apply_logging();
+        }
+        if let Some(waker) = self.waker.clone() {
+            let (tx, events) = crate::riot::spawn_riot_service(
+                waker,
+                self.settings.rename_history_enabled,
+                self.settings.account_manager_enabled,
+            );
+            self.cmd_tx = Some(tx);
+            self.events = Some(events);
+        }
+    }
+
+    fn ensure_image_cache(&mut self) -> bool {
+        if self.image_cache.is_none()
+            && let Some(waker) = &self.waker
+        {
+            self.image_cache = Some(ImageCache::new(waker.clone()));
+        }
+        self.image_cache.is_some()
+    }
+
+    fn assets_manifest_root(&self) -> std::path::PathBuf {
+        let manifest = if self.catalog.manifest_id.is_empty() {
+            "1559405B13B67E2B"
+        } else {
+            self.catalog.manifest_id.as_str()
+        };
+        StaticCatalog::assets_root_dir().join(manifest)
+    }
+
+    /// Hydrate only the icon categories actually displayed by the current screen/phase.
+    pub fn hydrate_visible_icons(&mut self) {
+        if self.is_fixture_scene {
+            return;
+        }
+        let need_agents_and_tiers = !matches!(
+            self.phase,
+            GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. }
+        ) || matches!(self.route, Route::MatchHistory | Route::Accounts);
+        let need_shop = self.route == Route::Shop && self.shop.is_some();
+        let active_map = self
+            .live_match
+            .as_ref()
+            .map(|lm| lm.map_id.clone())
+            .filter(|id| !id.is_empty());
+
+        if !need_agents_and_tiers && !need_shop && active_map.is_none() {
+            return;
+        }
+        if !self.ensure_image_cache() {
+            return;
+        }
+        if need_agents_and_tiers {
+            self.hydrate_agent_and_tier_images(false);
+        }
+        if need_shop {
+            self.hydrate_shop_images(false);
+        }
+        if let Some(map_id) = active_map {
+            self.hydrate_single_map_image(&map_id, false);
+        }
+    }
+
+    fn hydrate_agent_and_tier_images(&mut self, wait_sync: bool) {
+        let root = self.assets_manifest_root();
         let Some(cache) = &self.image_cache else {
             return;
         };
-        let manifest = if self.catalog.manifest_id.is_empty() {
-            "1559405B13B67E2B".to_string()
-        } else {
-            self.catalog.manifest_id.clone()
-        };
-        let root = StaticCatalog::assets_root_dir().join(&manifest);
 
-        // Load all cached agent PNGs from disk directory once.
         let agents_dir = root.join("agents");
         if let Ok(entries) = std::fs::read_dir(&agents_dir) {
             for entry in entries.flatten() {
@@ -348,7 +392,6 @@ impl AppState {
             }
         }
 
-        // Load all cached competitive tier PNGs (0..=27).
         let tiers_dir = root.join("tiers");
         if let Ok(entries) = std::fs::read_dir(&tiers_dir) {
             for entry in entries.flatten() {
@@ -367,10 +410,18 @@ impl AppState {
                 }
             }
         }
+    }
 
-        // Keep only the current storefront in memory. Previous rotations stay on disk.
+    fn hydrate_shop_images(&mut self, wait_sync: bool) {
+        let root = self.assets_manifest_root();
+        let Some(cache) = &self.image_cache else {
+            return;
+        };
         if let Some(shop) = &self.shop {
-            let ids: HashSet<_> = shop.daily_offers.iter().map(|o| &o.offer_id)
+            let ids: HashSet<_> = shop
+                .daily_offers
+                .iter()
+                .map(|o| &o.offer_id)
                 .chain(shop.night_market.iter().map(|o| &o.offer_id))
                 .chain(shop.featured_bundle.iter().map(|b| &b.bundle_uuid))
                 .map(|id| id.to_ascii_lowercase())
@@ -378,7 +429,10 @@ impl AppState {
             self.shop_images.retain(|key, _| ids.contains(key));
             let shop_dir = root.join("shop");
             for key in ids {
-                if !key.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
+                if !key
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                {
                     continue;
                 }
                 let path = shop_dir.join(format!("{key}.png"));
@@ -391,9 +445,48 @@ impl AppState {
                 }
             }
         }
+    }
 
-        // Load cached map listViewIcon banner PNGs if present.
-        let maps_dir = root.join("maps");
+    fn hydrate_single_map_image(&mut self, map_id: &str, wait_sync: bool) {
+        let key: String = self
+            .resolve_map_name(map_id)
+            .unwrap_or_else(|| map_id.rsplit('/').next().unwrap_or(map_id).to_string())
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if key.is_empty() || self.map_images.contains_key(&key) {
+            return;
+        }
+        let path = self.assets_manifest_root().join("maps").join(format!("{key}.png"));
+        let Some(cache) = &self.image_cache else {
+            return;
+        };
+        if path.is_file() {
+            // Keep only the active map banner in memory.
+            self.map_images.clear();
+            let img = cache.file_scaled(&path, 520.0, 2.0);
+            if wait_sync {
+                let _ = img.wait();
+            }
+            self.map_images.insert(key, img);
+        }
+    }
+
+    /// Preload cached Agent, Rank, Shop, and Map PNGs into `ImageCache` off the frame loop.
+    /// In headless fixture scenes (`wait_sync = true`), awaits decode so `--snap` renders real PNGs.
+    pub fn hydrate_icon_images(&mut self, wait_sync: bool) {
+        if !self.ensure_image_cache() {
+            return;
+        }
+        self.hydrate_agent_and_tier_images(wait_sync);
+        self.hydrate_shop_images(wait_sync);
+
+        // Load cached map listViewIcon banner PNGs (fixture scenes or explicit full hydrate).
+        let maps_dir = self.assets_manifest_root().join("maps");
+        let Some(cache) = &self.image_cache else {
+            return;
+        };
         if let Ok(entries) = std::fs::read_dir(&maps_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -412,6 +505,21 @@ impl AppState {
                     }
                 }
             }
+        }
+    }
+
+    /// Release off-screen caches when Rune's idle rest timer fires.
+    pub fn on_rest_cleanup(&mut self) {
+        if self.live_match.is_none() {
+            self.map_images.clear();
+        }
+        if self.route != Route::Shop && self.shop.is_none() {
+            self.shop_images.clear();
+        }
+        if let Some(st) = &self.storage
+            && let Ok(db) = st.lock()
+        {
+            db.shrink_memory();
         }
     }
 
@@ -903,6 +1011,26 @@ impl AppState {
 
         for ev in drained {
             match ev {
+                RiotEvent::BootstrapLoaded {
+                    storage,
+                    db_path_display,
+                    dodged_players,
+                    all_players,
+                    recorded_matches,
+                    saved_accounts,
+                    catalog,
+                } => {
+                    self.storage = storage;
+                    self.db_path_display = db_path_display;
+                    self.dodged_players = dodged_players;
+                    self.all_players = all_players;
+                    self.recorded_matches = recorded_matches;
+                    if self.settings.account_manager_enabled {
+                        self.saved_accounts = saved_accounts;
+                    }
+                    self.catalog = catalog;
+                    self.hydrate_visible_icons();
+                }
                 RiotEvent::PhaseChanged {
                     phase,
                     self_puuid,
@@ -942,6 +1070,7 @@ impl AppState {
                     if self.route == Route::Shop {
                         self.request_shop(false);
                     }
+                    self.hydrate_visible_icons();
                     // Wait for Menu to avoid duplicate lookups during PostGame.
                     if entered_menu && !self.is_fixture_scene
                     {
@@ -997,6 +1126,7 @@ impl AppState {
                         }
                     }
                     self.live_match = Some(snap);
+                    self.hydrate_visible_icons();
                     self.record_live_match_snapshot();
                     self.trigger_twitch_check_for_live_match();
                 }
@@ -1083,10 +1213,10 @@ impl AppState {
                     if self.shop_status == ShopStatus::Loading {
                         self.shop = Some(shop);
                         self.shop_status = ShopStatus::Fresh;
-                        self.hydrate_icon_images(false);
+                        self.hydrate_visible_icons();
                     }
                 }
-                RiotEvent::ShopIconsReady => self.hydrate_icon_images(false),
+                RiotEvent::ShopIconsReady => self.hydrate_visible_icons(),
                 RiotEvent::ShopRefreshReady => {
                     if self.shop_status == ShopStatus::Fresh { self.shop_status = ShopStatus::Idle; }
                 }
@@ -1104,7 +1234,7 @@ impl AppState {
                 }
                 RiotEvent::StaticCatalogUpdated { catalog, refreshed } => {
                     self.catalog = catalog;
-                    self.hydrate_icon_images(false);
+                    self.hydrate_visible_icons();
                     if refreshed {
                         self.toast_message = Some("Static data updated".to_string());
                     }

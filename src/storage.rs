@@ -27,6 +27,14 @@ pub struct Storage {
     path: Option<PathBuf>,
 }
 
+impl std::fmt::Debug for Storage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Storage")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Storage {
     /// Default Windows shared database path: `%LOCALAPPDATA%\Orb\data.db`.
     pub fn default_db_path() -> PathBuf {
@@ -75,12 +83,26 @@ impl Storage {
             PRAGMA foreign_keys = ON;
             PRAGMA busy_timeout = 5000;
             PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -1000;
             ",
         )?;
         Ok(())
     }
 
+    /// Ask SQLite to free unused page-cache memory back to the OS allocator.
+    pub fn shrink_memory(&self) {
+        let _ = self.conn.execute_batch("PRAGMA shrink_memory;");
+    }
+
     fn migrate(&mut self) -> Result<()> {
+        const SCHEMA_VERSION: i32 = 1;
+        let current_version: i32 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap_or(0);
+        if current_version >= SCHEMA_VERSION {
+            return Ok(());
+        }
         self.conn.execute_batch(
             "
             CREATE TABLE IF NOT EXISTS players (
@@ -170,6 +192,7 @@ impl Storage {
             );
             CREATE INDEX IF NOT EXISTS idx_recorded_matches_started
                 ON recorded_matches(started_at DESC, match_id, self_puuid);
+            PRAGMA user_version = 1;
             ",
         )?;
         Ok(())
@@ -415,10 +438,37 @@ impl Storage {
         })?;
         let mut records = Vec::new();
         for item in rows {
-            let mut rec = item?;
-            rec.previous_aliases =
-                self.previous_aliases_for(&rec.puuid, &rec.game_name, &rec.tag_line)?;
-            records.push(rec);
+            records.push(item?);
+        }
+        if !records.is_empty() {
+            // Single batched alias query (eliminates N+1 per-player queries on startup/reload).
+            let puuids: Vec<&str> = records.iter().map(|rec| rec.puuid.as_str()).collect();
+            let keys_json = serde_json::to_string(&puuids)?;
+            let mut alias_stmt = self.conn.prepare_cached(
+                "
+                SELECT puuid, game_name, tag_line, first_seen_at, last_seen_at
+                FROM riot_id_history
+                WHERE puuid IN (SELECT value FROM json_each(?1))
+                ORDER BY last_seen_at DESC
+                ",
+            )?;
+            let mut aliases_by_puuid: HashMap<String, Vec<AliasObservation>> = HashMap::new();
+            let mut alias_rows = alias_stmt.query([keys_json])?;
+            while let Some(row) = alias_rows.next()? {
+                let puuid: String = row.get(0)?;
+                aliases_by_puuid.entry(puuid).or_default().push(AliasObservation {
+                    game_name: row.get(1)?,
+                    tag_line: row.get(2)?,
+                    first_seen_at: row.get(3)?,
+                    last_seen_at: row.get(4)?,
+                });
+            }
+            for rec in &mut records {
+                if let Some(mut aliases) = aliases_by_puuid.remove(&rec.puuid) {
+                    aliases.retain(|a| a.game_name != rec.game_name || a.tag_line != rec.tag_line);
+                    rec.previous_aliases = aliases;
+                }
+            }
         }
         Ok(records)
     }
@@ -1003,5 +1053,32 @@ mod tests {
         assert_eq!(list[0].outcome, MatchOutcome::Win);
         assert_eq!(list[0].ally_rounds, Some(13));
         assert!(list[0].finalized);
+    }
+
+    #[test]
+    fn list_all_players_batches_previous_aliases_and_preserves_order() {
+        let mut db = Storage::open_in_memory().unwrap();
+        db.observe_player("p-1", "AlphaOne", "NA1", false, 1_000, true)
+            .unwrap();
+        db.observe_player("p-1", "AlphaTwo", "NA1", false, 2_000, true)
+            .unwrap();
+        db.observe_player("p-1", "AlphaCur", "NA1", false, 3_000, true)
+            .unwrap();
+        db.observe_player("p-2", "SoloName", "EUW", false, 2_500, true)
+            .unwrap();
+
+        let players = db.list_all_players(10).unwrap();
+        assert_eq!(players.len(), 2);
+        assert_eq!(players[0].puuid, "p-1");
+        assert_eq!(players[0].riot_id(), "AlphaCur#NA1");
+        assert_eq!(players[0].previous_aliases.len(), 2);
+        assert_eq!(players[0].previous_aliases[0].riot_id(), "AlphaTwo#NA1");
+        assert_eq!(players[0].previous_aliases[1].riot_id(), "AlphaOne#NA1");
+
+        assert_eq!(players[1].puuid, "p-2");
+        assert_eq!(players[1].riot_id(), "SoloName#EUW");
+        assert!(players[1].previous_aliases.is_empty());
+
+        db.shrink_memory();
     }
 }

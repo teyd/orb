@@ -44,6 +44,9 @@ fn main() {
         "winmm.dll",
         "oleaut32.dll",
         "ole32.dll",
+        "combase.dll",
+        "shlwapi.dll",
+        "bcrypt.dll",
         "shell32.dll",
         "dwrite.dll",
         "dxgi.dll",
@@ -58,10 +61,12 @@ fn main() {
         println!("cargo:rustc-link-arg-bin=orb=/DELAYLOAD:{dll}");
     }
 
-    // Release builds suppress the Windows console host (~17 ms faster launch).
+    // Release builds suppress the Windows console host (~17 ms faster launch) and enable ICF.
     let profile = env::var("PROFILE").unwrap_or_default();
     if profile == "release" {
         println!("cargo:rustc-link-arg-bin=orb=/SUBSYSTEM:WINDOWS");
         println!("cargo:rustc-link-arg-bin=orb=/ENTRY:mainCRTStartup");
+        println!("cargo:rustc-link-arg-bin=orb=/OPT:REF");
+        println!("cargo:rustc-link-arg-bin=orb=/OPT:ICF");
     }
 }
