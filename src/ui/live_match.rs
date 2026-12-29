@@ -1,10 +1,14 @@
-use rune::{Color, El, ScrollSpec, col, el, row, text};
+use rune::{Color, El, ScrollSpec, col, el, icon, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit};
+use rune_theme_opencode::icons as oc_icons;
 
-use crate::models::{GamePhase, MatchOutcome, ProjectedIdentity, RankInfo, TeamSide};
+use crate::models::{GamePhase, MatchOutcome, ProjectedIdentity, SelectionState, TeamSide};
 use crate::riot::RosterPlayer;
 use crate::ui::state::{Route, SpotApp};
-use crate::ui::theme::{DensityMetrics, blue_team, rank_swatch_color, red_team, selected_row_bg};
+use crate::ui::theme::{
+    DensityMetrics, ICON_FLAG, agent_portrait, blue_team, lock_glyph, rank_icon, red_team,
+    selected_row_bg, tabular_style, ui_medium_style, ui_style,
+};
 
 pub fn view_live_match(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     let content = match &s.phase {
@@ -37,8 +41,7 @@ fn view_waiting(s: &SpotApp, k: &Kit, m: DensityMetrics, local_alias: Option<&st
         Some(alias) => format!(
             "Signed in as {alias}. Launch VALORANT to automatically track Agent Select and live matches."
         ),
-        None => "Spot connects automatically in the background when Riot Client and VALORANT start."
-            .to_string(),
+        None => "Spot connects automatically when Riot Client and VALORANT start.".to_string(),
     };
 
     let mut actions = row().gap(8.0).child(
@@ -58,58 +61,64 @@ fn view_waiting(s: &SpotApp, k: &Kit, m: DensityMetrics, local_alias: Option<&st
 
     col()
         .key("waiting-card")
-        .gap(12.0)
-        .child(
-            text("Live Match")
-                .font(rune::TextStyle { size: 20.0, line_height: (20.0 * 1.38), ..k.ty.ui })
-                .color(k.c.text_base),
-        )
-        .child(
-            col()
-                .fill(k.c.layer_01)
-                .border(1.0, k.c.border_muted)
-                .radius(8.0)
-                .padding(m.page_inset)
-                .gap(10.0)
-                .child(text(title).font(rune::TextStyle { size: 15.0, line_height: (15.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
-                .child(text(subtitle).font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_muted))
-                .child(actions),
-        )
+        .fill(k.c.layer_01)
+        .border(0.5, k.c.border_muted)
+        .radius(k.radius.lg)
+        .padding(m.page_inset)
+        .gap(10.0)
+        .child(text(title).font(ui_medium_style(k, 15.0)).color(k.c.text_base))
+        .child(text(subtitle).font(ui_style(k, 13.0)).color(k.c.text_muted))
+        .child(actions)
 }
 
 fn view_menu(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     let is_postgame = s.phase == GamePhase::PostGame;
-    let alias = s
-        .self_riot_id
-        .as_deref()
-        .unwrap_or("Connected Account");
+    let alias = s.self_riot_id.as_deref().unwrap_or("Connected Account");
 
-    let rank_line = match &s.self_current_rank {
-        Some(r) if !r.is_unranked() => match r.rr {
-            Some(rr) => format!("{} · {} RR", r.tier_name(), rr),
-            None => r.tier_name().to_string(),
-        },
-        Some(_) => "Unranked".to_string(),
-        None => "Rank unavailable".to_string(),
+    let cur_rank_el = match &s.self_current_rank {
+        Some(r) if !r.is_unranked() => {
+            let rr_label = match r.rr {
+                Some(rr) => format!("{} · {rr} RR", r.tier_name()),
+                None => r.tier_name().to_string(),
+            };
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(rank_icon(k, s.tier_image(r.tier), m.tier_size, r.short_name()))
+                .child(text(rr_label).font(tabular_style(k, 13.0)).color(k.c.text_base))
+        }
+        Some(_) => row()
+            .gap(8.0)
+            .center_y()
+            .child(rank_icon(k, s.tier_image(0), m.tier_size, "—"))
+            .child(text("Unranked").font(ui_style(k, 13.0)).color(k.c.text_muted)),
+        None => text("Rank unavailable").font(ui_style(k, 13.0)).color(k.c.text_faint),
     };
-    let peak_line = match &s.self_peak_rank {
-        Some(p) => format!("Peak {}", p.tier_name()),
-        None => "Peak —".to_string(),
+
+    let peak_el = match &s.self_peak_rank {
+        Some(p) => row()
+            .gap(6.0)
+            .center_y()
+            .child(text("Peak").font(ui_style(k, 12.0)).color(k.c.text_faint))
+            .child(rank_icon(k, s.tier_image(p.tier), m.tier_size, p.short_name()))
+            .child(text(p.tier_name()).font(ui_style(k, 13.0)).color(k.c.text_muted)),
+        None => text("Peak —").font(ui_style(k, 12.0)).color(k.c.text_faint),
     };
+
     let level_line = match s.self_level {
         Some(lvl) => format!("Level {lvl}"),
         None => "Level —".to_string(),
     };
 
-    let mut streak = row().gap(6.0).center_y();
+    let mut streak = row().gap(5.0).center_y();
     if s.self_recent_matches.is_empty() {
         streak = streak.child(
             text("Open profile to load recent games")
-                .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                .font(ui_style(k, 12.0))
                 .color(k.c.text_faint),
         );
     } else {
-        streak = streak.child(text("Recent").font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint));
+        streak = streak.child(text("Recent").font(ui_style(k, 12.0)).color(k.c.text_faint));
         for mt in s.self_recent_matches.iter().take(10) {
             streak = streak.child(outcome_chip(mt.outcome, k));
         }
@@ -119,51 +128,52 @@ fn view_menu(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     let self_card = col()
         .key("self-summary-card")
         .fill(k.c.layer_01)
-        .border(1.0, k.c.border_muted)
-        .radius(8.0)
+        .border(0.5, k.c.border_muted)
+        .radius(k.radius.lg)
         .padding(m.page_inset)
-        .gap(10.0)
+        .gap(12.0)
         .child(
             row()
                 .justify_between()
                 .center_y()
                 .child(
                     row()
-                        .gap(12.0)
+                        .gap(14.0)
                         .center_y()
-                        .child(text(alias).font(rune::TextStyle { size: 16.0, line_height: (16.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
-                        .child(rank_pill(s.self_current_rank.as_ref(), &rank_line, k)),
+                        .child(text(alias).font(ui_medium_style(k, 16.0)).color(k.c.text_base))
+                        .child(cur_rank_el),
                 )
-                .child(text(peak_line).font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_muted)),
+                .child(peak_el),
         )
         .child(
             row()
                 .justify_between()
                 .center_y()
-                .child(text(level_line).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint))
+                .child(text(level_line).font(tabular_style(k, 12.0)).color(k.c.text_faint))
                 .child(streak),
         );
 
     let last_match_section = if is_postgame {
         col()
             .fill(k.c.layer_01)
-            .border(1.0, k.c.border_muted)
-            .radius(8.0)
+            .border(0.5, k.c.border_muted)
+            .radius(k.radius.lg)
             .padding(m.page_inset)
-            .gap(6.0)
-            .child(text("Finalizing match…").font(rune::TextStyle { size: 14.0, line_height: (14.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
+            .gap(4.0)
+            .child(
+                text("Finalizing match…")
+                    .font(ui_medium_style(k, 14.0))
+                    .color(k.c.text_base),
+            )
             .child(
                 text("Caching match details and refreshing competitive rank.")
-                    .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                    .font(ui_style(k, 12.0))
                     .color(k.c.text_muted),
             )
     } else if let Some(last) = s.self_recent_matches.first() {
         let map = s
             .resolve_map_name(&last.map_id)
             .unwrap_or_else(|| "Unknown map".to_string());
-        let agent = s
-            .resolve_agent_name(&last.agent_id)
-            .unwrap_or_else(|| "Agent".to_string());
         let score_str = match (last.ally_rounds, last.enemy_rounds) {
             (Some(a), Some(e)) => format!("{a}–{e}"),
             _ => "—".to_string(),
@@ -174,21 +184,22 @@ fn view_menu(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         row()
             .key("last-match-card")
             .fill(k.c.layer_01)
-            .border(1.0, k.c.border_muted)
-            .radius(8.0)
-            .padding(m.page_inset)
+            .border(0.5, k.c.border_muted)
+            .radius(k.radius.lg)
+            .px(m.page_inset)
+            .py(10.0)
             .justify_between()
             .center_y()
             .child(
                 row()
-                    .gap(14.0)
+                    .gap(12.0)
                     .center_y()
-                    .child(text("Last match").font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint))
+                    .child(text("Last match").font(ui_style(k, 12.0)).color(k.c.text_faint))
+                    .child(agent_portrait(k, s.agent_image(&last.agent_id), 26.0))
                     .child(outcome_chip(last.outcome, k))
-                    .child(text(map).font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
-                    .child(text(score_str).font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
-                    .child(text(agent).font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_muted))
-                    .child(text(kda).font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_muted)),
+                    .child(text(map).font(ui_medium_style(k, 13.0)).color(k.c.text_base))
+                    .child(text(score_str).font(tabular_style(k, 13.0)).color(k.c.text_base))
+                    .child(text(kda).font(tabular_style(k, 13.0)).color(k.c.text_muted)),
             )
             .child(
                 Button::new("Open")
@@ -203,19 +214,18 @@ fn view_menu(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     } else {
         col()
             .fill(k.c.layer_01)
-            .border(1.0, k.c.border_muted)
-            .radius(8.0)
+            .border(0.5, k.c.border_muted)
+            .radius(k.radius.lg)
             .padding(m.page_inset)
             .child(
                 text("Queue into a match to see teammates in Agent Select and all 10 players in-game.")
-                    .font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui })
+                    .font(ui_style(k, 13.0))
                     .color(k.c.text_muted),
             )
     };
 
     col()
         .gap(m.group_gap)
-        .child(text("Live Match").font(rune::TextStyle { size: 20.0, line_height: (20.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
         .child(self_card)
         .child(last_match_section)
 }
@@ -226,17 +236,21 @@ fn view_pregame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     };
 
     let enemy_pill = match lm.enemy_lock_count {
-        Some((locked, total)) => format!("Enemies locked: {locked}/{total}"),
+        Some((locked, total)) => format!("Enemy locks {locked}/{total}"),
         None => "Enemy locks unavailable".to_string(),
     };
 
     let mut table = col()
         .fill(k.c.layer_01)
-        .border(1.0, k.c.border_muted)
-        .radius(8.0)
+        .border(0.5, k.c.border_muted)
+        .radius(k.radius.lg)
+        .clip_soft(0.0)
         .child(roster_header_row(k, m));
 
-    for player in &lm.players {
+    for (idx, player) in lm.players.iter().enumerate() {
+        if idx > 0 {
+            table = table.child(row_divider(k, m.cell_inset));
+        }
         table = table.child(roster_player_row(s, player, k, m));
     }
 
@@ -246,19 +260,19 @@ fn view_pregame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
             row()
                 .justify_between()
                 .center_y()
-                .child(text("Allies").font(rune::TextStyle { size: 16.0, line_height: (16.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
+                .child(text("Allies").font(ui_medium_style(k, 14.0)).color(k.c.text_base))
                 .child(
                     Badge::new(enemy_pill)
                         .variant(BadgeVariant::Subtle)
                         .build(k),
                 ),
         )
+        .child(table)
         .child(
-            text("Riot hides enemy identities until match load.")
-                .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+            text("Enemy identities appear when the match loads.")
+                .font(ui_style(k, 12.0))
                 .color(k.c.text_faint),
         )
-        .child(table)
 }
 
 fn view_ingame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
@@ -278,24 +292,36 @@ fn view_ingame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
 
     let mut container = col()
         .fill(k.c.layer_01)
-        .border(1.0, k.c.border_muted)
-        .radius(8.0);
+        .border(0.5, k.c.border_muted)
+        .radius(k.radius.lg)
+        .clip_soft(0.0);
 
     container = container
         .child(team_section_header("Allies", ally_side, k, m))
         .child(roster_header_row(k, m));
-    for p in allies {
+    for (idx, p) in allies.iter().enumerate() {
+        if idx > 0 {
+            container = container.child(row_divider(k, m.cell_inset));
+        }
         container = container.child(roster_player_row(s, p, k, m));
     }
 
     container = container
+        .child(row_divider(k, 0.0))
         .child(team_section_header("Enemies", enemy_side, k, m))
         .child(roster_header_row(k, m));
-    for p in enemies {
+    for (idx, p) in enemies.iter().enumerate() {
+        if idx > 0 {
+            container = container.child(row_divider(k, m.cell_inset));
+        }
         container = container.child(roster_player_row(s, p, k, m));
     }
 
     col().gap(m.group_gap).child(container)
+}
+
+fn row_divider(k: &Kit, inset: f32) -> El {
+    el().h(0.5).mx(inset).fill(k.c.border_muted)
 }
 
 fn team_section_header(label: &str, side: TeamSide, k: &Kit, m: DensityMetrics) -> El {
@@ -311,8 +337,8 @@ fn team_section_header(label: &str, side: TeamSide, k: &Kit, m: DensityMetrics) 
         .gap(8.0)
         .center_y()
         .fill(k.c.layer_02)
-        .child(el().w(3.0).h(14.0).radius(1.5).fill(side_color))
-        .child(text(heading).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_muted))
+        .child(el().w(3.0).h(12.0).radius(1.5).fill(side_color))
+        .child(text(heading).font(ui_medium_style(k, 12.0)).color(k.c.text_muted))
 }
 
 fn roster_header_row(k: &Kit, m: DensityMetrics) -> El {
@@ -321,12 +347,26 @@ fn roster_header_row(k: &Kit, m: DensityMetrics) -> El {
         .px(m.cell_inset)
         .gap(10.0)
         .center_y()
-        .border(1.0, k.c.border_muted)
-        .child(el().w(148.0).child(text("Agent / State").font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint)))
-        .child(el().grow(1.0).child(text("Player").font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint)))
-        .child(el().w(130.0).child(text("Rank / RR").font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint)))
-        .child(el().w(96.0).child(text("Peak").font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint)))
-        .child(el().w(52.0).child(text("Level").font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint)))
+        .child(
+            el().w(62.0)
+                .child(text("Agent").font(ui_style(k, 11.0)).color(k.c.text_faint)),
+        )
+        .child(
+            el().grow(1.0)
+                .child(text("Player").font(ui_style(k, 11.0)).color(k.c.text_faint)),
+        )
+        .child(
+            el().w(116.0)
+                .child(text("Current").font(ui_style(k, 11.0)).color(k.c.text_faint)),
+        )
+        .child(
+            el().w(56.0)
+                .child(text("Peak").font(ui_style(k, 11.0)).color(k.c.text_faint)),
+        )
+        .child(
+            el().w(44.0)
+                .child(text("Lvl").font(ui_style(k, 11.0)).color(k.c.text_faint)),
+        )
 }
 
 fn roster_player_row(s: &SpotApp, p: &RosterPlayer, k: &Kit, m: DensityMetrics) -> El {
@@ -351,74 +391,113 @@ fn roster_player_row(s: &SpotApp, p: &RosterPlayer, k: &Kit, m: DensityMetrics) 
     } else {
         None
     };
-    let has_prev_alias = s.settings.rename_history_enabled
-        && p.record
-            .as_ref()
-            .is_some_and(|r| !r.previous_aliases.is_empty());
 
-    let mut name_row = row().gap(6.0).center_y().child(
-        text(if p.is_self {
-            format!("{} · You", proj.display_name)
-        } else {
-            proj.display_name.clone()
-        })
-        .font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui })
-        .color(k.c.text_base),
-    );
+    // Agent portrait + 12px Lock / Unlock icon (no agent text label in this column!)
+    let agent_cell = row()
+        .w(62.0)
+        .gap(6.0)
+        .center_y()
+        .child(agent_portrait(
+            k,
+            s.agent_image(&p.character_id),
+            m.portrait_size,
+        ))
+        .child(lock_glyph(
+            k,
+            p.selection_state == SelectionState::Locked,
+            p.selection_state == SelectionState::Choosing,
+        ));
+
+    // Player identity: Name in medium, #Tag in muted; Streamer Mode uses subtle eye-slash icon (no pill).
+    let mut name_row = row().gap(6.0).center_y();
     if proj.is_masked {
+        name_row = name_row
+            .child(
+                text(&proj.display_name)
+                    .font(ui_style(k, 13.0))
+                    .color(k.c.text_muted),
+            )
+            .child(icon(&oc_icons::OUTLINE_EYE_SLASH, 13.0).color(k.c.text_faint));
+    } else if let Some((name_part, tag_part)) = proj.display_name.split_once('#') {
         name_row = name_row.child(
-            Badge::new("Masked")
-                .variant(BadgeVariant::Subtle)
-                .build(k),
+            row()
+                .center_y()
+                .child(
+                    text(name_part)
+                        .font(ui_medium_style(k, 13.0))
+                        .color(k.c.text_base),
+                )
+                .child(
+                    text(format!("#{tag_part}"))
+                        .font(ui_style(k, 12.0))
+                        .color(k.c.text_faint),
+                ),
         );
-    }
-    if has_prev_alias {
-        name_row = name_row.child(
-            Badge::new("Alias")
-                .variant(BadgeVariant::Accent)
-                .build(k),
-        );
-    }
-    if dodge.is_some() {
-        name_row = name_row.child(
-            Badge::new("Dodge List")
-                .variant(BadgeVariant::Warning)
-                .build(k),
-        );
-    }
-
-    let mut identity_col = col().grow(1.0).gap(2.0).child(name_row);
-    if let Some(d) = dodge
-        && proj.can_show_note
-        && !d.note.is_empty()
-    {
-        identity_col = identity_col.child(
-            text(format!("Flag · {}", d.note))
-                .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
-                .color(k.c.warning.fg),
-        );
-    }
-
-    let rank_cell = if p.mmr_loading && p.current_rank.is_none() {
-        el().w(130.0)
-            .child(text("Loading…").font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint))
-    } else if let Some(r) = &p.current_rank {
-        let label = if r.is_unranked() {
-            "Unranked".to_string()
-        } else if let Some(rr) = r.rr {
-            format!("{}  {rr}", r.short_name())
-        } else {
-            r.short_name().to_string()
-        };
-        el().w(130.0).child(rank_pill(Some(r), &label, k))
     } else {
-        el().w(130.0).child(text("—").font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint))
+        name_row = name_row.child(
+            text(&proj.display_name)
+                .font(ui_medium_style(k, 13.0))
+                .color(k.c.text_base),
+        );
+    }
+
+    if p.is_self {
+        name_row = name_row.child(
+            text("You")
+                .font(ui_style(k, 11.0))
+                .color(k.c.text_faint),
+        );
+    }
+
+    // Simplified Dodge List indicator: crisp 14px amber FLAG icon + optional inline note (no reason/pills)
+    if let Some(d) = dodge {
+        name_row = name_row.child(icon(&ICON_FLAG, 14.0).color(k.c.warning.fg));
+        if proj.can_show_note && !d.note.is_empty() {
+            name_row = name_row.child(
+                text(&d.note)
+                    .font(ui_style(k, 12.0))
+                    .color(k.c.warning.fg),
+            );
+        }
+    }
+
+    // Current Rank PNG icon + tabular RR
+    let current_cell = if p.mmr_loading && p.current_rank.is_none() {
+        el().w(116.0)
+            .child(text("…").font(ui_style(k, 12.0)).color(k.c.text_faint))
+    } else if let Some(r) = &p.current_rank {
+        if r.is_unranked() {
+            row()
+                .w(116.0)
+                .gap(6.0)
+                .center_y()
+                .child(rank_icon(k, s.tier_image(0), m.tier_size, "—"))
+                .child(text("Unranked").font(ui_style(k, 12.0)).color(k.c.text_faint))
+        } else {
+            let rr_str = r
+                .rr
+                .map(|rr| format!("{rr} RR"))
+                .unwrap_or_else(|| r.short_name().to_string());
+            row()
+                .w(116.0)
+                .gap(6.0)
+                .center_y()
+                .child(rank_icon(k, s.tier_image(r.tier), m.tier_size, r.short_name()))
+                .child(text(rr_str).font(tabular_style(k, 12.0)).color(k.c.text_base))
+        }
+    } else {
+        el().w(116.0)
+            .child(text("—").font(ui_style(k, 12.0)).color(k.c.text_faint))
     };
 
+    // Peak Rank PNG icon alone (clean & scannable)
     let peak_cell = if let Some(pk) = &p.peak_rank {
-        el().w(96.0).child(rank_pill(Some(pk), pk.short_name(), k))
+        el().w(56.0)
+            .center_y()
+            .child(rank_icon(k, s.tier_image(pk.tier), m.tier_size, pk.short_name()))
     } else {
-        el().w(96.0).child(text("—").font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint))
+        el().w(56.0)
+            .child(text("—").font(ui_style(k, 12.0)).color(k.c.text_faint))
     };
 
     let level_text = match proj.visible_level {
@@ -428,7 +507,7 @@ fn roster_player_row(s: &SpotApp, p: &RosterPlayer, k: &Kit, m: DensityMetrics) 
 
     let puuid = p.puuid.clone();
     let row_bg = if selected {
-        selected_row_bg()
+        selected_row_bg(k)
     } else {
         Color::TRANSPARENT
     };
@@ -437,42 +516,25 @@ fn roster_player_row(s: &SpotApp, p: &RosterPlayer, k: &Kit, m: DensityMetrics) 
         .key(format!("roster-{}", p.puuid))
         .min_h(m.roster_row_h)
         .px(m.cell_inset)
-        .py(6.0)
+        .py(5.0)
         .gap(10.0)
         .center_y()
         .fill(row_bg)
+        .hover(k.c.hover)
         .on_press(move |s: &mut SpotApp| {
             s.open_inspector(puuid.clone());
         })
-        .child(
-            row()
-                .w(148.0)
-                .gap(8.0)
-                .center_y()
-                .child(
-                    text(agent_name.unwrap_or_else(|| "—".to_string()))
-                        .font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui })
-                        .color(k.c.text_base),
-                )
-                .child(
-                    text(p.selection_state.label())
-                        .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
-                        .color(k.c.text_faint),
-                ),
-        )
-        .child(identity_col)
-        .child(rank_cell)
+        .child(agent_cell)
+        .child(el().grow(1.0).child(name_row))
+        .child(current_cell)
         .child(peak_cell)
-        .child(el().w(52.0).child(text(level_text).font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_muted)))
-}
-
-pub fn rank_pill(rank: Option<&RankInfo>, label: &str, k: &Kit) -> El {
-    let swatch = rank.and_then(|r| rank_swatch_color(r.tier));
-    let mut r = row().gap(6.0).center_y();
-    if let Some(color) = swatch {
-        r = r.child(el().w(8.0).h(8.0).radius(4.0).fill(color));
-    }
-    r.child(text(label).font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
+        .child(
+            el().w(44.0).child(
+                text(level_text)
+                    .font(tabular_style(k, 12.0))
+                    .color(k.c.text_muted),
+            ),
+        )
 }
 
 pub fn outcome_chip(outcome: MatchOutcome, k: &Kit) -> El {
@@ -482,10 +544,12 @@ pub fn outcome_chip(outcome: MatchOutcome, k: &Kit) -> El {
         MatchOutcome::Draw => (k.c.info.bg, k.c.info.fg, k.c.info.border),
         MatchOutcome::Unknown => (k.c.layer_02, k.c.text_faint, k.c.border_muted),
     };
-    el().px(6.0)
-        .py(2.0)
-        .radius(4.0)
+    el().w(22.0)
+        .h(20.0)
+        .center_y()
+        .px(6.0)
+        .radius(k.radius.sm)
         .fill(bg)
-        .border(1.0, border)
-        .child(text(outcome.short_label()).font(rune::TextStyle { size: 11.0, line_height: (11.0 * 1.38), ..k.ty.ui }).color(fg))
+        .border(0.5, border)
+        .child(text(outcome.short_label()).font(ui_medium_style(k, 11.0)).color(fg))
 }

@@ -1,13 +1,13 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
-use rune::TextEdit;
+use rune::{Image, ImageCache, TextEdit};
 use tokio::sync::mpsc;
 
 use crate::models::{
-    AliasObservation, AppSettings, DodgeEntry, DodgeReason, ExternalTool, GamePhase, MatchOutcome,
-    MatchSummary, PlayerRecord, RankInfo, SelectionState, TeamSide,
+    AliasObservation, AppSettings, DodgeEntry, ExternalTool, GamePhase, MatchOutcome,
+    MatchSummary, PlayerRecord, RankInfo, SelectionState, TeamSide, WindowMaterial,
 };
 use crate::platform;
 use crate::riot::static_data::StaticCatalog;
@@ -63,17 +63,13 @@ pub struct InspectorState {
     pub matches: Vec<MatchSummary>,
     pub expanded_match_id: Option<String>,
     pub rate_limited_secs: Option<u64>,
-    pub reason_draft: DodgeReason,
     pub note_draft: TextEdit,
     pub open_in_open: bool,
 }
 
 impl InspectorState {
     pub fn new(puuid: String, generation: u64, dodge: Option<&DodgeEntry>) -> Self {
-        let (reason_draft, note_text) = match dodge {
-            Some(d) => (d.reason, d.note.clone()),
-            None => (DodgeReason::None, String::new()),
-        };
+        let note_text = dodge.map(|d| d.note.clone()).unwrap_or_default();
         Self {
             puuid,
             generation,
@@ -83,7 +79,6 @@ impl InspectorState {
             matches: Vec::new(),
             expanded_match_id: None,
             rate_limited_secs: None,
-            reason_draft,
             note_draft: TextEdit::new(note_text),
             open_in_open: false,
         }
@@ -103,7 +98,13 @@ pub struct SpotApp {
     pub cmd_tx: Option<mpsc::UnboundedSender<RiotCommand>>,
     pub events: Option<Arc<Mutex<Vec<RiotEvent>>>>,
 
+    /// Off-thread Rune image decoder & pre-resolved icon handles (zero file I/O in `view()`).
+    pub image_cache: Option<ImageCache>,
+    pub agent_images: HashMap<String, Image>,
+    pub tier_images: HashMap<u32, Image>,
+
     pub settings: AppSettings,
+    pub applied_backdrop: Option<WindowMaterial>,
     pub route: Route,
     pub settings_category: SettingsCategory,
 
@@ -173,7 +174,11 @@ impl Default for SpotApp {
             storage,
             cmd_tx: None,
             events: None,
+            image_cache: None,
+            agent_images: HashMap::new(),
+            tier_images: HashMap::new(),
             settings,
+            applied_backdrop: None,
             route: Route::LiveMatch,
             settings_category: SettingsCategory::General,
             phase: GamePhase::WaitingForRiot,
@@ -204,6 +209,73 @@ impl Default for SpotApp {
 }
 
 impl SpotApp {
+    /// Preload cached Agent & Rank PNGs into `ImageCache` off the frame loop.
+    /// In headless fixture scenes (`wait_sync = true`), awaits decode so `--snap` renders real PNGs.
+    pub fn hydrate_icon_images(&mut self, wait_sync: bool) {
+        let Some(cache) = &self.image_cache else {
+            return;
+        };
+        let manifest = if self.catalog.manifest_id.is_empty() {
+            "1559405B13B67E2B".to_string()
+        } else {
+            self.catalog.manifest_id.clone()
+        };
+        let root = StaticCatalog::assets_root_dir().join(&manifest);
+
+        // Load all cached agent PNGs from disk directory once.
+        let agents_dir = root.join("agents");
+        if let Ok(entries) = std::fs::read_dir(&agents_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) == Some("png")
+                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                {
+                    let key = stem.to_ascii_lowercase();
+                    if let std::collections::hash_map::Entry::Vacant(e) =
+                        self.agent_images.entry(key)
+                    {
+                        let img = cache.file_scaled(&path, 32.0, 2.0);
+                        if wait_sync {
+                            let _ = img.wait();
+                        }
+                        e.insert(img);
+                    }
+                }
+            }
+        }
+
+        // Load all cached competitive tier PNGs (0..=27).
+        let tiers_dir = root.join("tiers");
+        if let Ok(entries) = std::fs::read_dir(&tiers_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) == Some("png")
+                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                    && let Ok(tier_num) = stem.parse::<u32>()
+                    && let std::collections::hash_map::Entry::Vacant(e) =
+                        self.tier_images.entry(tier_num)
+                {
+                    let img = cache.file_scaled(&path, 24.0, 2.0);
+                    if wait_sync {
+                        let _ = img.wait();
+                    }
+                    e.insert(img);
+                }
+            }
+        }
+    }
+
+    pub fn agent_image(&self, character_id: &str) -> Option<&Image> {
+        if character_id.is_empty() {
+            return None;
+        }
+        self.agent_images.get(&character_id.to_ascii_lowercase())
+    }
+
+    pub fn tier_image(&self, tier: u32) -> Option<&Image> {
+        self.tier_images.get(&tier)
+    }
+
     pub fn persist_settings(&mut self) {
         if let Some(st) = &self.storage
             && let Ok(db) = st.lock()
@@ -280,17 +352,30 @@ impl SpotApp {
         None
     }
 
+    pub fn toggle_dodge_for_inspector(&mut self) {
+        let Some(ins) = &self.inspector else { return };
+        let puuid = ins.puuid.clone();
+        let is_flagged = self
+            .find_player_record(&puuid)
+            .and_then(|r| r.dodge)
+            .is_some();
+        if is_flagged {
+            self.remove_dodge_for_puuid(&puuid);
+        } else {
+            self.save_dodge_for_inspector();
+        }
+    }
+
     pub fn save_dodge_for_inspector(&mut self) {
         let Some(ins) = &self.inspector else { return };
         let puuid = ins.puuid.clone();
-        let reason = ins.reason_draft;
         let note = ins.note_draft.text.trim().to_string();
         let now = Utc::now().timestamp();
 
         let entry = if let Some(st) = &self.storage
             && let Ok(mut db) = st.lock()
         {
-            match db.set_dodge(&puuid, reason, &note, now) {
+            match db.set_dodge(&puuid, &note, now) {
                 Ok(e) => e,
                 Err(err) => {
                     self.toast_message = Some(format!("Failed to save flag: {err}"));
@@ -300,7 +385,6 @@ impl SpotApp {
         } else {
             DodgeEntry {
                 puuid: puuid.clone(),
-                reason,
                 note,
                 created_at: now,
                 updated_at: now,
@@ -335,7 +419,7 @@ impl SpotApp {
         if let Some(st) = &self.storage
             && let Ok(mut db) = st.lock()
         {
-            let _ = db.set_dodge(&old.puuid, old.reason, &old.note, old.updated_at);
+            let _ = db.set_dodge(&old.puuid, &old.note, old.updated_at);
         }
         let puuid = old.puuid.clone();
         self.apply_dodge_in_memory(&puuid, Some(old));
@@ -371,7 +455,6 @@ impl SpotApp {
         if let Some(name) = self.catalog.agent_name(character_id) {
             return Some(name.to_string());
         }
-        // Fixture-friendly readable names if static catalog is offline.
         match character_id {
             "sova" | "omen" | "sage" | "raze" | "fade" | "jett" | "cypher" | "neon" | "harbor"
             | "kayo" => Some(match character_id {
@@ -395,7 +478,6 @@ impl SpotApp {
         if let Some(name) = self.catalog.map_name(map_id) {
             return Some(name.to_string());
         }
-        // Fallback for fixture names like "Ascent" or "/Game/Maps/Ascent/Ascent".
         let last = map_id.rsplit('/').next().unwrap_or(map_id);
         if last.is_empty() {
             None
@@ -443,7 +525,6 @@ impl SpotApp {
                     self.self_peak_rank = peak;
                 }
                 RiotEvent::MatchUpdated(snap) => {
-                    // Optional count-only Windows toast for flagged players in this match.
                     if self.settings.dodge_list_enabled && self.settings.dodge_toast_enabled {
                         let mut newly_flagged = 0usize;
                         for p in &snap.players {
@@ -500,6 +581,7 @@ impl SpotApp {
                 }
                 RiotEvent::StaticCatalogUpdated { catalog, refreshed } => {
                     self.catalog = catalog;
+                    self.hydrate_icon_images(false);
                     if refreshed {
                         self.toast_message = Some("Static data updated".to_string());
                     }
@@ -640,6 +722,7 @@ fn synthetic_matches() -> Vec<MatchSummary> {
     ]
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_fixture_player(
     puuid: &str,
     name: &str,
@@ -655,7 +738,7 @@ fn make_fixture_player(
     incognito: bool,
     hide_level: bool,
     prev_alias: Option<(&str, &str)>,
-    dodge: Option<(DodgeReason, &str)>,
+    dodge_note: Option<&str>,
 ) -> RosterPlayer {
     let previous_aliases = prev_alias
         .map(|(n, t)| {
@@ -667,9 +750,8 @@ fn make_fixture_player(
             }]
         })
         .unwrap_or_default();
-    let dodge_entry = dodge.map(|(reason, note)| DodgeEntry {
+    let dodge_entry = dodge_note.map(|note| DodgeEntry {
         puuid: puuid.into(),
-        reason,
         note: note.into(),
         created_at: 1_766_500_000,
         updated_at: 1_766_800_000,
@@ -761,7 +843,7 @@ fn scene_pregame(s: &mut SpotApp) {
         players: vec![
             make_fixture_player("self-1", "Nova", "EUW", TeamSide::Blue, true, "sova", SelectionState::Locked, 19, Some(54), 21, 173, false, false, None, None),
             make_fixture_player("p-2", "HiddenPro", "EUW", TeamSide::Blue, false, "omen", SelectionState::Selected, 17, Some(81), 19, 128, true, true, None, None),
-            make_fixture_player("p-3", "Finn", "ONE", TeamSide::Blue, false, "sage", SelectionState::Locked, 18, Some(29), 20, 102, false, false, Some(("River", "EUW")), Some((DodgeReason::Afk, "AFK twice in pistol"))),
+            make_fixture_player("p-3", "Finn", "ONE", TeamSide::Blue, false, "sage", SelectionState::Locked, 18, Some(29), 20, 102, false, false, Some(("River", "EUW")), Some("Left early")),
             make_fixture_player("p-4", "Rain", "EU", TeamSide::Blue, false, "", SelectionState::Choosing, 0, None, 14, 39, false, false, None, None),
             make_fixture_player("p-5", "Moss", "FOX", TeamSide::Blue, false, "fade", SelectionState::Selected, 16, Some(42), 18, 81, false, false, None, None),
         ],
@@ -774,13 +856,13 @@ fn scene_ingame(s: &mut SpotApp) {
     let players = vec![
         make_fixture_player("self-1", "Nova", "EUW", TeamSide::Red, true, "sova", SelectionState::Locked, 19, Some(54), 21, 173, false, false, Some(("River", "EUW")), None),
         make_fixture_player("p-2", "HiddenPro", "EUW", TeamSide::Red, false, "omen", SelectionState::Locked, 17, Some(81), 19, 128, true, true, None, None),
-        make_fixture_player("p-3", "Finn", "ONE", TeamSide::Red, false, "sage", SelectionState::Locked, 18, Some(29), 20, 102, false, false, None, Some((DodgeReason::Afk, "AFK twice"))),
+        make_fixture_player("p-3", "Finn", "ONE", TeamSide::Red, false, "sage", SelectionState::Locked, 18, Some(29), 20, 102, false, false, None, Some("Left early")),
         make_fixture_player("p-4", "Rain", "EU", TeamSide::Red, false, "raze", SelectionState::Locked, 0, None, 14, 39, false, false, None, None),
         make_fixture_player("p-5", "Moss", "FOX", TeamSide::Red, false, "fade", SelectionState::Locked, 15, Some(10), 16, 81, false, false, Some(("Kite", "EU")), None),
         make_fixture_player("e-1", "Ash", "AIR", TeamSide::Blue, false, "jett", SelectionState::Locked, 19, Some(62), 20, 94, false, false, None, None),
         make_fixture_player("e-2", "Mint", "EU", TeamSide::Blue, false, "cypher", SelectionState::Locked, 16, Some(7), 18, 126, false, false, None, None),
         make_fixture_player("e-3", "Sky", "RUN", TeamSide::Blue, false, "neon", SelectionState::Locked, 20, Some(32), 21, 211, false, false, Some(("Bolt", "EUW")), None),
-        make_fixture_player("e-4", "Cove", "EU", TeamSide::Blue, false, "harbor", SelectionState::Locked, 17, Some(77), 17, 87, false, false, None, Some((DodgeReason::Disruptive, "Throws spike"))),
+        make_fixture_player("e-4", "Cove", "EU", TeamSide::Blue, false, "harbor", SelectionState::Locked, 17, Some(77), 17, 87, false, false, None, Some("Throws spike")),
         make_fixture_player("e-5", "Byte", "BOT", TeamSide::Blue, false, "kayo", SelectionState::Locked, 18, Some(25), 19, 142, false, false, None, None),
     ];
     s.live_match = Some(LiveMatchSnapshot {
@@ -792,7 +874,12 @@ fn scene_ingame(s: &mut SpotApp) {
         enemy_lock_count: None,
         players,
     });
-    let mut ins = InspectorState::new("self-1".into(), 1, None);
+    let mut ins = InspectorState::new("p-3".into(), 1, Some(&DodgeEntry {
+        puuid: "p-3".into(),
+        note: "Left early".into(),
+        created_at: 1_766_500_000,
+        updated_at: 1_766_800_000,
+    }));
     ins.loading = false;
     ins.loaded_count = 5;
     ins.total_count = 5;

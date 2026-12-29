@@ -185,7 +185,7 @@ async fn run_service_loop(
                     && let Ok(db) = storage.lock()
                 {
                     let _ = db.put_static_cache(
-                        "catalog_v1",
+                        "catalog_v2",
                         &new_cat.manifest_id,
                         &json,
                         new_cat.updated_at,
@@ -335,7 +335,7 @@ async fn run_service_loop(
                                     && let Ok(json) = serde_json::to_string(&new_cat)
                                     && let Ok(db) = storage.lock()
                                 {
-                                    let _ = db.put_static_cache("catalog_v1", &new_cat.manifest_id, &json, new_cat.updated_at);
+                                    let _ = db.put_static_cache("catalog_v2", &new_cat.manifest_id, &json, new_cat.updated_at);
                                 }
                                 catalog = new_cat;
                                 push_event(&events, &waker, RiotEvent::StaticCatalogUpdated { catalog: catalog.clone(), refreshed });

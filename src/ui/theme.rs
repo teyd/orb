@@ -1,16 +1,11 @@
-use rune::Color;
-use rune_kit::{Kit, PaletteSeed, StateColors};
+use rune::{Color, El, Icon, Image, SurfaceFit, TextStyle, el, icon};
+use rune_kit::Kit;
 
 use crate::models::UiDensity;
 
-/// Construct a `Color` from `#RRGGBB`.
-pub fn rgb(hex: u32) -> Color {
-    Color::srgb(hex)
-}
-
-/// Construct a `Color` from `#RRGGBBAA`.
-pub fn rgba(hex: u32) -> Color {
-    Color::srgba(hex)
+/// Build Spot's dark `Kit` from `rune-theme-opencode` (`anomalyco/hex` standard).
+pub fn spot_kit() -> &'static Kit {
+    rune_theme_opencode::kit(true)
 }
 
 pub fn blue_team() -> Color {
@@ -21,88 +16,113 @@ pub fn red_team() -> Color {
     Color::srgb(0xFF949A)
 }
 
-pub fn selected_row_bg() -> Color {
-    Color::srgb(0x1E2D43)
+pub fn selected_row_bg(k: &Kit) -> Color {
+    k.c.layer_02
 }
 
-/// Build the Spot dark `Kit` from `PaletteSeed` + exact overrides from `docs/ui-ux-architecture.md`.
-pub fn spot_kit() -> Kit {
-    let mut kit = Kit::from_palette(PaletteSeed {
-        bg: rgb(0x101216),
-        fg: rgb(0xEDF0F5),
-        accent: rgb(0x94B5FF),
-    });
-
-    kit.c.page = rgb(0x101216);
-    kit.c.bg_base = rgb(0x101216);
-    kit.c.bg_deep = rgb(0x0C0E12);
-    kit.c.layer_01 = rgb(0x171A20);
-    kit.c.layer_02 = rgb(0x1D2129);
-    kit.c.layer_03 = rgb(0x252B35);
-    kit.c.layer_04 = rgb(0x303846);
-    kit.c.surface_base = rgb(0x171A20);
-    kit.c.surface_hover = rgb(0x252B35);
-
-    kit.c.text_base = rgb(0xEDF0F5);
-    kit.c.text_muted = rgb(0xB5BECC);
-    kit.c.text_faint = rgb(0x98A4B6);
-    kit.c.text_inverse = rgb(0x101216);
-
-    kit.c.bg_accent = rgb(0x94B5FF);
-    kit.c.text_accent = rgb(0xA9C6FF);
-    kit.c.border_focus = rgb(0xB7D1FF);
-    kit.c.submit_fg = rgb(0x101216);
-
-    kit.c.border_muted = rgb(0x252B35);
-    kit.c.border_base = rgb(0x343C49);
-    kit.c.border_strong = rgb(0x758299);
-
-    kit.c.hover = rgba(0xFFFFFF0A);
-    kit.c.pressed = rgba(0xFFFFFF14);
-    kit.c.scrim = rgba(0x05070B99);
-
-    kit.c.success = StateColors {
-        bg: rgb(0x142D25),
-        fg: rgb(0x79D6AB),
-        border: rgb(0x32634F),
-        icon: rgb(0x79D6AB),
-    };
-    kit.c.warning = StateColors {
-        bg: rgb(0x322719),
-        fg: rgb(0xF5C572),
-        border: rgb(0x765830),
-        icon: rgb(0xF5C572),
-    };
-    kit.c.danger = StateColors {
-        bg: rgb(0x351F26),
-        fg: rgb(0xFF989B),
-        border: rgb(0x80424B),
-        icon: rgb(0xFF989B),
-    };
-    kit.c.info = StateColors {
-        bg: rgb(0x192941),
-        fg: rgb(0xA9C6FF),
-        border: rgb(0x415E88),
-        icon: rgb(0xA9C6FF),
-    };
-
-    kit
+/// Text style with `'tnum' 1` tabular numerals for live numbers (RR, K/D, ACS, HS%, levels).
+pub fn tabular_style(k: &Kit, size: f32) -> TextStyle {
+    TextStyle {
+        size,
+        line_height: (size * 1.38).round(),
+        ..k.ty.ui
+    }
+    .features("'tnum' 1")
 }
 
-/// Rank tier swatch color matching `docs/ui-ux-architecture.md`.
-pub fn rank_swatch_color(tier: u32) -> Option<Color> {
-    match tier {
-        0..=2 => Some(rgb(0x98A4B6)),   // Unranked
-        3..=5 => Some(rgb(0xA59D99)),   // Iron
-        6..=8 => Some(rgb(0xD89971)),   // Bronze
-        9..=11 => Some(rgb(0xCBD3DE)),  // Silver
-        12..=14 => Some(rgb(0xF0CC71)), // Gold
-        15..=17 => Some(rgb(0x78D5CD)), // Platinum
-        18..=20 => Some(rgb(0xC5A3FA)), // Diamond
-        21..=23 => Some(rgb(0x72DDA2)), // Ascendant
-        24..=26 => Some(rgb(0xFC859F)), // Immortal
-        27 => Some(rgb(0xFFE6A1)),      // Radiant
-        _ => None,
+pub fn ui_style(k: &Kit, size: f32) -> TextStyle {
+    TextStyle {
+        size,
+        line_height: (size * 1.38).round(),
+        ..k.ty.ui
+    }
+}
+
+pub fn ui_medium_style(k: &Kit, size: f32) -> TextStyle {
+    TextStyle {
+        size,
+        line_height: (size * 1.38).round(),
+        ..k.ty.ui_medium
+    }
+}
+
+pub fn mono_style(k: &Kit, size: f32) -> TextStyle {
+    TextStyle {
+        size,
+        line_height: (size * 1.4).round(),
+        ..k.ty.mono
+    }
+}
+
+/// Custom 16-unit outline icons matching `rune-theme-opencode`'s stroke grid.
+pub static ICON_FLAG: Icon = Icon {
+    name: "spot-flag",
+    view: 16.0,
+    body: r#"<path d="M3.25 14V2.5M3.25 2.5h8.75l-1.6 3.1 1.6 3.1H3.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static ICON_UNLOCK: Icon = Icon {
+    name: "spot-unlock",
+    view: 16.0,
+    body: r#"<rect x="3" y="7.25" width="10" height="6.75" rx="1.75" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M5.5 7.25V5a2.5 2.5 0 0 1 4.85-.85" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>"#,
+};
+
+pub static ICON_LIVE: Icon = Icon {
+    name: "spot-live",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="2.25" fill="currentColor"/><path d="M4.6 11.4a4.8 4.8 0 0 1 0-6.8M11.4 4.6a4.8 4.8 0 0 1 0 6.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>"#,
+};
+
+pub static ICON_USERS: Icon = Icon {
+    name: "spot-users",
+    view: 16.0,
+    body: r#"<circle cx="6.25" cy="5.5" r="2.25" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M2.25 13c.4-2.1 2-3.25 4-3.25s3.6 1.15 4 3.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/><path d="M10.75 4.2a2 2 0 0 1 0 3.6M11.75 9.9c1.2.35 2.1 1.35 2.35 3.1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>"#,
+};
+
+/// Render a Valorant Agent portrait PNG (`displayIcon`) with rounded clip, or a quiet empty slot.
+pub fn agent_portrait(k: &Kit, img: Option<&Image>, size: f32) -> El {
+    let radius = 6.0;
+    let mut slot = el()
+        .size(size, size)
+        .radius(radius)
+        .clip_rounded(radius)
+        .fill(k.c.layer_02)
+        .border(0.5, k.c.border_muted)
+        .role("img");
+    if let Some(image) = img {
+        slot = slot.pixels_fit(image.pixels(), SurfaceFit::Fill);
+    }
+    slot
+}
+
+/// Render a Valorant Competitive Tier PNG (`smallIcon`), or a clean text fallback (never a dot).
+pub fn rank_icon(k: &Kit, img: Option<&Image>, size: f32, fallback_short: &str) -> El {
+    if let Some(image) = img {
+        el()
+            .size(size, size)
+            .role("img")
+            .pixels_fit(image.pixels(), SurfaceFit::Fit)
+    } else {
+        el()
+            .min_w(size)
+            .h(size)
+            .center_y()
+            .child(
+                rune::text(fallback_short)
+                    .font(tabular_style(k, 11.0))
+                    .color(k.c.text_muted),
+            )
+    }
+}
+
+/// Crisp 12px Lock / Unlock indicator icon beside an Agent portrait.
+pub fn lock_glyph(k: &Kit, locked: bool, choosing: bool) -> El {
+    if choosing {
+        el().size(12.0, 12.0)
+    } else if locked {
+        icon(&k.glyph.lock, 12.0).color(k.c.text_base)
+    } else {
+        icon(&ICON_UNLOCK, 12.0).color(k.c.text_faint)
     }
 }
 
@@ -115,6 +135,8 @@ pub struct DensityMetrics {
     pub roster_row_h: f32,
     pub dir_row_h: f32,
     pub cell_inset: f32,
+    pub portrait_size: f32,
+    pub tier_size: f32,
 }
 
 impl DensityMetrics {
@@ -124,19 +146,23 @@ impl DensityMetrics {
                 page_inset: 16.0,
                 group_gap: 12.0,
                 control_h: 32.0,
-                nav_h: 36.0,
-                roster_row_h: 42.0,
+                nav_h: 34.0,
+                roster_row_h: 44.0,
                 dir_row_h: 36.0,
-                cell_inset: 8.0,
+                cell_inset: 10.0,
+                portrait_size: 30.0,
+                tier_size: 22.0,
             },
             UiDensity::Comfortable => Self {
                 page_inset: 24.0,
                 group_gap: 16.0,
                 control_h: 36.0,
-                nav_h: 40.0,
-                roster_row_h: 50.0,
+                nav_h: 38.0,
+                roster_row_h: 52.0,
                 dir_row_h: 44.0,
                 cell_inset: 12.0,
+                portrait_size: 32.0,
+                tier_size: 24.0,
             },
         }
     }

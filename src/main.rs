@@ -26,7 +26,8 @@ fn main() {
     spec.setup = Some(setup);
     spec.poll = Some(poll);
     spec.on_key = Some(on_key);
-    spec.families = ("Segoe UI Variable, Segoe UI, Inter", "Consolas, ui-monospace");
+    spec.fonts = rune_theme_opencode::FONTS;
+    spec.families = rune_theme_opencode::FAMILIES;
 
     App::new(spec)
         .color_scheme(ColorScheme::Dark)

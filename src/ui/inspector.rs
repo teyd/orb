@@ -1,13 +1,14 @@
-use rune::{El, ScrollSpec, col, el, row, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, TextInput};
+use rune::{El, ScrollSpec, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, Switch, TextInput};
+use rune_theme_opencode::icons as oc_icons;
 
-use crate::models::{
-    AggregateStats, DodgeReason, ProjectedIdentity, expand_template,
-};
+use crate::models::{AggregateStats, ProjectedIdentity, expand_template};
 use crate::platform;
-use crate::ui::live_match::{outcome_chip, rank_pill};
+use crate::ui::live_match::outcome_chip;
 use crate::ui::state::{InspectorState, Route, SettingsCategory, SpotApp};
-use crate::ui::theme::{DensityMetrics};
+use crate::ui::theme::{
+    DensityMetrics, agent_portrait, rank_icon, tabular_style, ui_medium_style, ui_style,
+};
 
 pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetrics) -> El {
     let roster = s.find_roster_player(&ins.puuid);
@@ -54,7 +55,7 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
     if proj.can_copy_id {
         let id_to_copy = riot_id.clone().unwrap_or_default();
         header_actions = header_actions.child(
-            Button::new("Copy ID")
+            Button::new("Copy")
                 .variant(ButtonVariant::Ghost)
                 .on_press(move |s: &mut SpotApp| {
                     s.toast_message = Some(format!("Riot ID copied: {id_to_copy}"));
@@ -81,25 +82,29 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
             .build(k),
     );
 
+    let mut title_row = row().gap(8.0).center_y();
+    if proj.is_masked {
+        title_row = title_row
+            .child(
+                text(&proj.display_name)
+                    .font(ui_medium_style(k, 15.0))
+                    .color(k.c.text_muted),
+            )
+            .child(icon(&oc_icons::OUTLINE_EYE_SLASH, 14.0).color(k.c.text_faint));
+    } else {
+        title_row = title_row.child(
+            text(&proj.display_name)
+                .font(ui_medium_style(k, 15.0))
+                .color(k.c.text_base),
+        );
+    }
+
     let header = row()
+        .h(48.0)
         .px(16.0)
-        .py(12.0)
         .justify_between()
         .center_y()
-        .border(1.0, k.c.border_muted)
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(text(&proj.display_name).font(rune::TextStyle { size: 15.0, line_height: (15.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
-                .child(if proj.is_masked {
-                    Badge::new("Masked")
-                        .variant(BadgeVariant::Subtle)
-                        .build(k)
-                } else {
-                    el()
-                }),
-        )
+        .child(title_row)
         .child(header_actions);
 
     let mut body = col()
@@ -110,7 +115,7 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
         .padding(16.0)
         .gap(14.0);
 
-    // Optional "Open in..." dropdown menu when toggled open
+    // Optional "Open in..." menu
     if ins.open_in_open && proj.can_open_external {
         let enabled_tools: Vec<_> = s
             .settings
@@ -120,10 +125,10 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
             .cloned()
             .collect();
         let mut menu = col()
-            .fill(k.c.layer_03)
-            .border(1.0, k.c.border_base)
-            .radius(6.0)
-            .padding(8.0)
+            .fill(k.c.layer_02)
+            .border(0.5, k.c.border_base)
+            .radius(k.radius.md)
+            .padding(6.0)
             .gap(4.0);
         if enabled_tools.is_empty() {
             menu = menu.child(
@@ -176,6 +181,58 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
         body = body.child(menu);
     }
 
+    // Current Rank PNG + Peak Rank PNG + Level strip
+    let cur_el = match current_rank {
+        Some(r) if !r.is_unranked() => {
+            let label = match (r.rr, r.leaderboard_rank) {
+                (Some(rr), Some(lb)) => format!("{rr} RR · #{lb}"),
+                (Some(rr), None) => format!("{rr} RR"),
+                _ => r.tier_name().to_string(),
+            };
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(rank_icon(k, s.tier_image(r.tier), m.tier_size, r.short_name()))
+                .child(text(label).font(tabular_style(k, 13.0)).color(k.c.text_base))
+        }
+        Some(_) => row()
+            .gap(6.0)
+            .center_y()
+            .child(rank_icon(k, s.tier_image(0), m.tier_size, "—"))
+            .child(text("Unranked").font(ui_style(k, 12.0)).color(k.c.text_muted)),
+        None => text("—").font(ui_style(k, 12.0)).color(k.c.text_faint),
+    };
+
+    let peak_el = match peak_rank {
+        Some(p) => row()
+            .gap(6.0)
+            .center_y()
+            .child(text("Peak").font(ui_style(k, 12.0)).color(k.c.text_faint))
+            .child(rank_icon(k, s.tier_image(p.tier), m.tier_size, p.short_name()))
+            .child(text(p.tier_name()).font(ui_style(k, 12.0)).color(k.c.text_muted)),
+        None => text("Peak —").font(ui_style(k, 12.0)).color(k.c.text_faint),
+    };
+
+    let lvl_str = match proj.visible_level {
+        Some(l) => format!("Lvl {l}"),
+        None if proj.level_hidden => "Lvl Hidden".to_string(),
+        None => "Lvl —".to_string(),
+    };
+
+    body = body.child(
+        row()
+            .justify_between()
+            .center_y()
+            .fill(k.c.layer_01)
+            .border(0.5, k.c.border_muted)
+            .radius(k.radius.md)
+            .px(12.0)
+            .py(10.0)
+            .child(cur_el)
+            .child(peak_el)
+            .child(text(lvl_str).font(tabular_style(k, 12.0)).color(k.c.text_faint)),
+    );
+
     // Window & loading status
     let status_text = if let Some(secs) = ins.rate_limited_secs {
         format!("Riot is limiting requests · retrying in {secs}s")
@@ -191,41 +248,9 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
             ins.matches.len()
         )
     };
-    body = body.child(text(status_text).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint));
+    body = body.child(text(status_text).font(ui_style(k, 12.0)).color(k.c.text_faint));
 
-    // Rank / Peak / Level summary strip
-    let cur_str = match current_rank {
-        Some(r) if !r.is_unranked() => match (r.rr, r.leaderboard_rank) {
-            (Some(rr), Some(lb)) => format!("{} · {rr} RR · #{lb}", r.tier_name()),
-            (Some(rr), None) => format!("{} · {rr} RR", r.tier_name()),
-            _ => r.tier_name().to_string(),
-        },
-        Some(_) => "Unranked".to_string(),
-        None => "—".to_string(),
-    };
-    let peak_str = match peak_rank {
-        Some(p) => format!("Peak {}", p.tier_name()),
-        None => "Peak —".to_string(),
-    };
-    let lvl_str = match proj.visible_level {
-        Some(l) => format!("Lvl {l}"),
-        None if proj.level_hidden => "Lvl Hidden".to_string(),
-        None => "Lvl —".to_string(),
-    };
-
-    body = body.child(
-        row()
-            .justify_between()
-            .center_y()
-            .fill(k.c.layer_02)
-            .radius(6.0)
-            .padding(10.0)
-            .child(rank_pill(current_rank, &cur_str, k))
-            .child(text(peak_str).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_muted))
-            .child(text(lvl_str).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint)),
-    );
-
-    // 5-Metric Stats Grid
+    // 5-Metric Stats Grid (tabular numerals)
     body = body.child(
         row()
             .gap(8.0)
@@ -271,9 +296,11 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
             )),
     );
 
-    // Recent W/L/D Strip + Expandable Match List
-    let mut streak = row().gap(6.0).center_y().child(
-        text("Recent").font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint),
+    // Recent W/L/D Strip
+    let mut streak = row().gap(5.0).center_y().child(
+        text("Recent")
+            .font(ui_style(k, 12.0))
+            .color(k.c.text_faint),
     );
     for mt in &ins.matches {
         streak = streak.child(outcome_chip(mt.outcome, k));
@@ -281,21 +308,26 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
     if ins.matches.is_empty() && !ins.loading {
         streak = streak.child(
             text("No competitive matches yet")
-                .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                .font(ui_style(k, 12.0))
                 .color(k.c.text_faint),
         );
     }
     body = body.child(streak);
 
-    let mut match_list = col().gap(4.0);
-    for mt in &ins.matches {
+    // Expandable Match Rows with Agent Portraits
+    let mut match_list = col()
+        .fill(k.c.layer_01)
+        .border(0.5, k.c.border_muted)
+        .radius(k.radius.lg)
+        .clip_soft(0.0);
+    for (idx, mt) in ins.matches.iter().enumerate() {
+        if idx > 0 {
+            match_list = match_list.child(el().h(0.5).mx(10.0).fill(k.c.border_muted));
+        }
         let expanded = ins.expanded_match_id.as_deref() == Some(mt.match_id.as_str());
         let map = s
             .resolve_map_name(&mt.map_id)
             .unwrap_or_else(|| "Map".to_string());
-        let agent = s
-            .resolve_agent_name(&mt.agent_id)
-            .unwrap_or_else(|| "Agent".to_string());
         let score = match (mt.ally_rounds, mt.enemy_rounds) {
             (Some(a), Some(e)) => format!("{a}–{e}"),
             _ => "—".to_string(),
@@ -305,11 +337,10 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
 
         let mut card = col()
             .key(format!("ins-match-{}", mt.match_id))
-            .fill(k.c.layer_02)
-            .radius(5.0)
             .px(10.0)
-            .py(6.0)
+            .py(7.0)
             .gap(4.0)
+            .hover(k.c.hover)
             .on_press(move |s: &mut SpotApp| {
                 if let Some(ins) = &mut s.inspector {
                     if ins.expanded_match_id.as_deref() == Some(mid.as_str()) {
@@ -327,21 +358,25 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
                         row()
                             .gap(8.0)
                             .center_y()
+                            .child(agent_portrait(k, s.agent_image(&mt.agent_id), 22.0))
                             .child(outcome_chip(mt.outcome, k))
-                            .child(text(format!("{agent} · {map}")).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_base)),
+                            .child(text(map).font(ui_medium_style(k, 12.0)).color(k.c.text_base)),
                     )
                     .child(
                         row()
                             .gap(10.0)
                             .center_y()
-                            .child(text(score).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_muted))
-                            .child(text(kda).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_muted)),
+                            .child(text(score).font(tabular_style(k, 12.0)).color(k.c.text_base))
+                            .child(text(kda).font(tabular_style(k, 12.0)).color(k.c.text_muted)),
                     ),
             );
 
         if expanded {
             let acs = if mt.rounds_played > 0 {
-                format!("{}", (mt.score as f64 / mt.rounds_played as f64).round() as u32)
+                format!(
+                    "{}",
+                    (mt.score as f64 / mt.rounds_played as f64).round() as u32
+                )
             } else {
                 "—".to_string()
             };
@@ -359,26 +394,33 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
             card = card.child(
                 row()
                     .gap(16.0)
+                    .pl(30.0)
                     .pt(2.0)
-                    .child(text(format!("ACS {acs}")).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint))
-                    .child(text(format!("HS {hs}")).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint))
-                    .child(text(format!("RR {rr}")).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint)),
+                    .child(text(format!("ACS {acs}")).font(tabular_style(k, 11.0)).color(k.c.text_faint))
+                    .child(text(format!("HS {hs}")).font(tabular_style(k, 11.0)).color(k.c.text_faint))
+                    .child(text(format!("RR {rr}")).font(tabular_style(k, 11.0)).color(k.c.text_faint)),
             );
         }
         match_list = match_list.child(card);
     }
-    body = body.child(match_list);
+    if !ins.matches.is_empty() {
+        body = body.child(match_list);
+    }
 
     // Rename History section
     if s.settings.rename_history_enabled {
         let mut rename_box = col()
             .gap(4.0)
-            .pt(6.0)
-            .child(text("Rename History").font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_base));
+            .pt(4.0)
+            .child(
+                text("Rename History")
+                    .font(ui_medium_style(k, 13.0))
+                    .color(k.c.text_base),
+            );
         if !proj.can_show_aliases {
             rename_box = rename_box.child(
                 text("Hidden while Streamer Mode is active")
-                    .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                    .font(ui_style(k, 12.0))
                     .color(k.c.text_faint),
             );
         } else if let Some(rec) = &record
@@ -387,110 +429,86 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
             for alias in &rec.previous_aliases {
                 rename_box = rename_box.child(
                     text(format!("Seen as {}", alias.riot_id()))
-                        .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                        .font(ui_style(k, 12.0))
                         .color(k.c.text_muted),
                 );
             }
         } else {
             rename_box = rename_box.child(
                 text("No earlier names recorded")
-                    .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                    .font(ui_style(k, 12.0))
                     .color(k.c.text_faint),
             );
         }
         body = body.child(rename_box);
     }
 
-    // Dodge List controls (completely hidden when Dodge List is disabled)
+    // Radically simplified Dodge List: single web Switch + optional Note input (NO reasons!)
     if s.settings.dodge_list_enabled {
         let is_flagged = record.as_ref().and_then(|r| r.dodge.as_ref()).is_some();
-        let puuid_unflag = ins.puuid.clone();
-
-        let mut reason_row = row().gap(6.0).center_y();
-        for r in DodgeReason::ALL {
-            let active = ins.reason_draft == r;
-            reason_row = reason_row.child(
-                Button::new(r.as_str())
-                    .variant(if active {
-                        ButtonVariant::Submit
-                    } else {
-                        ButtonVariant::Ghost
-                    })
-                    .on_press(move |s: &mut SpotApp| {
-                        if let Some(ins) = &mut s.inspector {
-                            ins.reason_draft = r;
-                        }
-                    })
-                    .build(k),
-            );
-        }
 
         let mut dodge_col = col()
-            .gap(8.0)
-            .pt(6.0)
+            .fill(k.c.layer_01)
+            .border(0.5, k.c.border_muted)
+            .radius(k.radius.lg)
+            .padding(12.0)
+            .gap(10.0)
             .child(
-                row()
-                    .justify_between()
-                    .center_y()
-                    .child(text("Dodge List").font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
-                    .child(if is_flagged {
-                        Button::new("Unflag")
-                            .variant(ButtonVariant::Ghost)
-                            .on_press(move |s: &mut SpotApp| {
-                                s.remove_dodge_for_puuid(&puuid_unflag);
-                            })
-                            .build(k)
-                    } else {
-                        Badge::new("Not flagged")
-                            .variant(BadgeVariant::Subtle)
-                            .build(k)
-                    }),
-            )
-            .child(reason_row);
-
-        if proj.can_show_note {
-            dodge_col = dodge_col.child(
-                TextInput::new(&ins.note_draft)
-                    .placeholder("Add note (e.g., AFK, throws spike)…")
-                    .on_edit(|s: &mut SpotApp| {
-                        &mut s
-                            .inspector
-                            .as_mut()
-                            .expect("inspector active")
-                            .note_draft
-                    })
+                Switch::new(is_flagged)
+                    .web()
+                    .label("Dodge List")
+                    .description("Flag this player locally across all accounts.")
+                    .on_toggle(|s: &mut SpotApp| s.toggle_dodge_for_inspector())
                     .build(k),
             );
-        }
 
-        dodge_col = dodge_col.child(
-            row().justify_between().center_y().child(
-                Button::new(if is_flagged { "Save Flag" } else { "Add to Dodge List" })
-                    .variant(ButtonVariant::Submit)
-                    .on_press(|s: &mut SpotApp| s.save_dodge_for_inspector())
-                    .build(k),
-            ),
-        );
+        if is_flagged && proj.can_show_note {
+            dodge_col = dodge_col.child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        el().grow(1.0).child(
+                            TextInput::new(&ins.note_draft)
+                                .placeholder("Optional note (e.g., Left early)…")
+                                .on_edit(|s: &mut SpotApp| {
+                                    &mut s
+                                        .inspector
+                                        .as_mut()
+                                        .expect("inspector active")
+                                        .note_draft
+                                })
+                                .build(k),
+                        ),
+                    )
+                    .child(
+                        Button::new("Save")
+                            .variant(ButtonVariant::Contrast)
+                            .on_press(|s: &mut SpotApp| s.save_dodge_for_inspector())
+                            .build(k),
+                    ),
+            );
+        }
         body = body.child(dodge_col);
     }
 
-    let _ = m;
     col()
         .key("player-inspector")
-        .w(440.0)
-        .fill(k.c.layer_01)
-        .border(1.0, k.c.border_muted)
+        .w(432.0)
+        .fill(k.c.bg_base)
         .child(header)
+        .child(el().h(0.5).fill(k.c.border_muted))
         .child(body)
 }
 
 fn stat_tile(label: &str, value: String, k: &Kit) -> El {
     col()
         .grow(1.0)
-        .fill(k.c.layer_02)
-        .radius(6.0)
+        .fill(k.c.layer_01)
+        .border(0.5, k.c.border_muted)
+        .radius(k.radius.md)
         .padding(8.0)
         .gap(2.0)
-        .child(text(label).font(rune::TextStyle { size: 11.0, line_height: (11.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint))
-        .child(text(value).font(rune::TextStyle { size: 16.0, line_height: (16.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
+        .child(text(label).font(ui_style(k, 11.0)).color(k.c.text_faint))
+        .child(text(value).font(tabular_style(k, 15.0)).color(k.c.text_base))
 }

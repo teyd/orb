@@ -1,16 +1,18 @@
 use std::path::PathBuf;
 
-use rune::{El, ScrollSpec, TextEdit, WindowBackdrop, col, row, text};
+use rune::{Color, El, ScrollSpec, TextEdit, WindowBackdrop, col, el, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, Switch, TextInput};
 
 use crate::models::{ExternalTool, UiDensity, WindowMaterial, validate_url_template};
 use crate::platform;
 use crate::riot::RiotCommand;
 use crate::ui::state::{Route, SettingsCategory, SpotApp, ToolEditorState};
-use crate::ui::theme::{DensityMetrics, selected_row_bg};
+use crate::ui::theme::{
+    DensityMetrics, mono_style, selected_row_bg, ui_medium_style, ui_style,
+};
 
 pub fn view_settings(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
-    let mut cat_list = col().w(176.0).gap(4.0);
+    let mut cat_list = col().w(172.0).gap(2.0);
     for cat in SettingsCategory::ALL {
         let active = s.settings_category == cat;
         cat_list = cat_list.child(
@@ -18,17 +20,22 @@ pub fn view_settings(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 .key(format!("settings-cat-{}", cat.label()))
                 .h(m.nav_h)
                 .px(10.0)
-                .radius(6.0)
+                .radius(k.radius.md)
                 .center_y()
                 .fill(if active {
-                    selected_row_bg()
+                    selected_row_bg(k)
                 } else {
-                    rune::Color::TRANSPARENT
+                    Color::TRANSPARENT
                 })
+                .hover(k.c.hover)
                 .on_press(move |s: &mut SpotApp| s.settings_category = cat)
                 .child(
                     text(cat.label())
-                        .font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui })
+                        .font(if active {
+                            ui_medium_style(k, 13.0)
+                        } else {
+                            ui_style(k, 13.0)
+                        })
                         .color(if active { k.c.text_base } else { k.c.text_muted }),
                 ),
         );
@@ -42,26 +49,19 @@ pub fn view_settings(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         SettingsCategory::AboutUpdates => view_about(s, k, m),
     };
 
-    col()
+    row()
         .key("settings-root")
         .grow(1.0)
         .min_h(0.0)
         .padding(m.page_inset)
-        .gap(m.group_gap)
-        .child(text("Settings").font(rune::TextStyle { size: 20.0, line_height: (20.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
+        .gap(20.0)
+        .child(cat_list)
         .child(
-            row()
+            col()
                 .grow(1.0)
                 .min_h(0.0)
-                .gap(20.0)
-                .child(cat_list)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_h(0.0)
-                        .scroll(ScrollSpec::default())
-                        .child(detail),
-                ),
+                .scroll(ScrollSpec::default())
+                .child(detail),
         )
 }
 
@@ -72,6 +72,7 @@ fn view_general(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         m,
         vec![
             Switch::new(s.settings.autostart)
+                .web()
                 .label("Windows Autostart")
                 .description("Launch Spot automatically when signing into Windows.")
                 .on_toggle(|s: &mut SpotApp| {
@@ -82,6 +83,7 @@ fn view_general(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 })
                 .build(k),
             Switch::new(s.settings.start_minimized)
+                .web()
                 .label("Start Minimized to Tray")
                 .description("Keep Spot in the Windows system tray on launch.")
                 .on_toggle(|s: &mut SpotApp| {
@@ -90,6 +92,7 @@ fn view_general(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 })
                 .build(k),
             Switch::new(s.settings.auto_updates)
+                .web()
                 .label("Automatic Updates (Velopack)")
                 .description("Check for and stage delta updates from GitHub Releases automatically.")
                 .on_toggle(|s: &mut SpotApp| {
@@ -108,10 +111,14 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         .child(
             col()
                 .gap(2.0)
-                .child(text("Window Material").font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
                 .child(
-                    text("Mica applies to the shell on supported Windows 11 builds.")
-                        .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                    text("Window Material")
+                        .font(ui_medium_style(k, 13.0))
+                        .color(k.c.text_base),
+                )
+                .child(
+                    text("Mica applies to the deep shell on supported Windows 11 builds.")
+                        .font(ui_style(k, 12.0))
                         .color(k.c.text_faint),
                 ),
         )
@@ -121,12 +128,13 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     Button::new(WindowMaterial::SolidDark.label())
                         .variant(if s.settings.window_material == WindowMaterial::SolidDark {
-                            ButtonVariant::Submit
+                            ButtonVariant::Neutral
                         } else {
                             ButtonVariant::Ghost
                         })
                         .on_press(|s: &mut SpotApp, tx: &mut rune::Tx| {
                             s.settings.window_material = WindowMaterial::SolidDark;
+                            s.applied_backdrop = Some(WindowMaterial::SolidDark);
                             tx.set_window_backdrop(WindowBackdrop::None);
                             s.persist_settings();
                         })
@@ -135,12 +143,13 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     Button::new(WindowMaterial::Mica.label())
                         .variant(if s.settings.window_material == WindowMaterial::Mica {
-                            ButtonVariant::Submit
+                            ButtonVariant::Neutral
                         } else {
                             ButtonVariant::Ghost
                         })
                         .on_press(|s: &mut SpotApp, tx: &mut rune::Tx| {
                             s.settings.window_material = WindowMaterial::Mica;
+                            s.applied_backdrop = Some(WindowMaterial::Mica);
                             tx.set_window_backdrop(WindowBackdrop::Mica);
                             s.persist_settings();
                         })
@@ -154,10 +163,14 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         .child(
             col()
                 .gap(2.0)
-                .child(text("UI Density").font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
+                .child(
+                    text("UI Density")
+                        .font(ui_medium_style(k, 13.0))
+                        .color(k.c.text_base),
+                )
                 .child(
                     text("Compact fits all 10 match rows comfortably without scrolling.")
-                        .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                        .font(ui_style(k, 12.0))
                         .color(k.c.text_faint),
                 ),
         )
@@ -167,7 +180,7 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     Button::new(UiDensity::Compact.label())
                         .variant(if s.settings.ui_density == UiDensity::Compact {
-                            ButtonVariant::Submit
+                            ButtonVariant::Neutral
                         } else {
                             ButtonVariant::Ghost
                         })
@@ -180,7 +193,7 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     Button::new(UiDensity::Comfortable.label())
                         .variant(if s.settings.ui_density == UiDensity::Comfortable {
-                            ButtonVariant::Submit
+                            ButtonVariant::Neutral
                         } else {
                             ButtonVariant::Ghost
                         })
@@ -198,6 +211,7 @@ fn view_appearance(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         m,
         vec![
             Switch::new(s.settings.streamer_mode)
+                .web()
                 .label("Respect Streamer Mode (Default: On)")
                 .description(
                     "Masks Incognito players as their Agent name across Live Match, directories, search, and links. Turn Off to reveal real Riot IDs.",
@@ -226,10 +240,14 @@ fn view_features(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         .child(
             col()
                 .gap(2.0)
-                .child(text("Match History Depth").font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
                 .child(
-                    text("Number of recent competitive games aggregated when inspecting a player.")
-                        .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                    text("Match History Depth")
+                        .font(ui_medium_style(k, 13.0))
+                        .color(k.c.text_base),
+                )
+                .child(
+                    text("Recent competitive games aggregated when inspecting a player.")
+                        .font(ui_style(k, 12.0))
                         .color(k.c.text_faint),
                 ),
         )
@@ -247,9 +265,10 @@ fn view_features(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         m,
         vec![
             Switch::new(s.settings.dodge_list_enabled)
+                .web()
                 .label("Dodge List")
                 .description(
-                    "Flag players locally with notes across all accounts. Disabling hides the Dodge List UI while preserving saved records.",
+                    "Flag players locally with notes across all accounts. Disabling hides the UI while preserving saved records.",
                 )
                 .on_toggle(|s: &mut SpotApp| {
                     s.settings.dodge_list_enabled = !s.settings.dodge_list_enabled;
@@ -260,9 +279,10 @@ fn view_features(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 })
                 .build(k),
             Switch::new(s.settings.rename_history_enabled)
+                .web()
                 .label("Rename History Tracking")
                 .description(
-                    "Track Riot ID changes by immutable PUUID across all local accounts. Disabling stops recording and hides timelines while preserving saved records.",
+                    "Track Riot ID changes by immutable PUUID across all local accounts. Disabling stops recording while preserving saved records.",
                 )
                 .on_toggle(|s: &mut SpotApp| {
                     s.settings.rename_history_enabled = !s.settings.rename_history_enabled;
@@ -275,6 +295,7 @@ fn view_features(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 })
                 .build(k),
             Switch::new(s.settings.dodge_toast_enabled && s.settings.dodge_list_enabled)
+                .web()
                 .label("Dodge List Windows Notifications")
                 .description("Post a count-only Windows toast when a flagged player enters your match.")
                 .on_toggle(|s: &mut SpotApp| {
@@ -297,7 +318,7 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
             .center_y()
             .child(
                 text("Configure \"Open in…\" profile links shown in the Player Inspector.")
-                    .font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui })
+                    .font(ui_style(k, 13.0))
                     .color(k.c.text_muted),
             )
             .child(
@@ -319,7 +340,7 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                     )
                     .child(
                         Button::new("Add tool")
-                            .variant(ButtonVariant::Submit)
+                            .variant(ButtonVariant::Contrast)
                             .on_press(|s: &mut SpotApp| {
                                 s.tool_editor = Some(ToolEditorState {
                                     editing_id: None,
@@ -339,26 +360,32 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         rows.push(
             row()
                 .key(format!("ext-tool-{}", tool.id))
-                .fill(k.c.layer_02)
-                .radius(6.0)
-                .padding(10.0)
+                .py(6.0)
                 .justify_between()
                 .center_y()
                 .child(
                     col()
-                        .gap(2.0)
+                        .gap(3.0)
                         .child(
                             row()
                                 .gap(8.0)
                                 .center_y()
-                                .child(text(&tool.name).font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
+                                .child(
+                                    text(&tool.name)
+                                        .font(ui_medium_style(k, 13.0))
+                                        .color(k.c.text_base),
+                                )
                                 .child(
                                     Badge::new(host)
                                         .variant(BadgeVariant::Subtle)
                                         .build(k),
                                 ),
                         )
-                        .child(text(&tool.url_template).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint)),
+                        .child(
+                            text(&tool.url_template)
+                                .font(mono_style(k, 11.5))
+                                .color(k.c.text_faint),
+                        ),
                 )
                 .child(
                     row()
@@ -366,6 +393,7 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         .center_y()
                         .child(
                             Switch::new(tool.enabled)
+                                .web()
                                 .label(format!("Enable {}", tool.name))
                                 .hide_label()
                                 .on_toggle(move |s: &mut SpotApp| {
@@ -406,16 +434,16 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
 
     rows.push(
         col()
-            .pt(6.0)
+            .pt(4.0)
             .gap(4.0)
             .child(
-                text("Template variables: {puuid}  {name}  {tag}  {name_url}  {tag_url}  {name_plus}")
-                    .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                text("Variables: {puuid}  {name}  {tag}  {name_url}  {tag_url}  {name_plus}")
+                    .font(mono_style(k, 11.5))
                     .color(k.c.text_faint),
             )
             .child(
                 text("Only absolute https:// URLs with a fixed host are permitted.")
-                    .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                    .font(ui_style(k, 12.0))
                     .color(k.c.text_faint),
             ),
     );
@@ -426,16 +454,20 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         let can_save = name_valid && validation.is_ok();
 
         let preview_el = match &validation {
-            Ok(url) => text(format!("Preview: {url}")).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.success.fg),
-            Err(err) => text(format!("Validation: {err}")).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.danger.fg),
+            Ok(url) => text(format!("Preview: {url}"))
+                .font(mono_style(k, 11.5))
+                .color(k.c.success.fg),
+            Err(err) => text(format!("Validation: {err}"))
+                .font(ui_style(k, 12.0))
+                .color(k.c.danger.fg),
         };
 
         rows.push(
             col()
                 .key("tool-editor-panel")
-                .fill(k.c.layer_03)
-                .border(1.0, k.c.border_base)
-                .radius(8.0)
+                .fill(k.c.layer_02)
+                .border(0.5, k.c.border_base)
+                .radius(k.radius.lg)
                 .padding(14.0)
                 .gap(10.0)
                 .child(
@@ -444,7 +476,7 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                     } else {
                         "Add External Tool"
                     })
-                    .font(rune::TextStyle { size: 14.0, line_height: (14.0 * 1.38), ..k.ty.ui })
+                    .font(ui_medium_style(k, 14.0))
                     .color(k.c.text_base),
                 )
                 .child(
@@ -469,7 +501,7 @@ fn view_external_links(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         .gap(8.0)
                         .child(
                             Button::new("Save Tool")
-                                .variant(ButtonVariant::Submit)
+                                .variant(ButtonVariant::Contrast)
                                 .on_press(move |s: &mut SpotApp| {
                                     if !can_save {
                                         return;
@@ -537,12 +569,20 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     col()
                         .gap(2.0)
-                        .child(text("Spot v0.1.0").font(rune::TextStyle { size: 14.0, line_height: (14.0 * 1.38), ..k.ty.ui }).color(k.c.text_base))
-                        .child(text(&s.update_status).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_muted)),
+                        .child(
+                            text("Spot v0.1.0")
+                                .font(ui_medium_style(k, 14.0))
+                                .color(k.c.text_base),
+                        )
+                        .child(
+                            text(&s.update_status)
+                                .font(ui_style(k, 12.0))
+                                .color(k.c.text_muted),
+                        ),
                 )
                 .child(
                     Button::new("Check for Updates")
-                        .variant(ButtonVariant::Submit)
+                        .variant(ButtonVariant::Contrast)
                         .on_press(|s: &mut SpotApp| {
                             s.update_status = "Checking for updates…".to_string();
                             if let Some(tx) = &s.cmd_tx {
@@ -562,12 +602,12 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         .gap(2.0)
                         .child(
                             text("Static Data Cache (valorant-api.com)")
-                                .font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui })
+                                .font(ui_medium_style(k, 13.0))
                                 .color(k.c.text_base),
                         )
                         .child(
                             text(format!("manifestId: {manifest}"))
-                                .font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui })
+                                .font(mono_style(k, 11.5))
                                 .color(k.c.text_faint),
                         ),
                 )
@@ -577,7 +617,8 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         .on_press(|s: &mut SpotApp| {
                             if let Some(tx) = &s.cmd_tx {
                                 let _ = tx.send(RiotCommand::RefreshStaticData);
-                                s.toast_message = Some("Checking valorant-api.com version…".to_string());
+                                s.toast_message =
+                                    Some("Checking valorant-api.com version…".to_string());
                             }
                         })
                         .build(k),
@@ -590,10 +631,14 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                         .gap(2.0)
                         .child(
                             text("Shared Cross-Account Database (SQLite WAL)")
-                                .font(rune::TextStyle { size: 13.0, line_height: (13.0 * 1.38), ..k.ty.ui })
+                                .font(ui_medium_style(k, 13.0))
                                 .color(k.c.text_base),
                         )
-                        .child(text(db_path).font(rune::TextStyle { size: 12.0, line_height: (12.0 * 1.38), ..k.ty.ui }).color(k.c.text_faint)),
+                        .child(
+                            text(db_path)
+                                .font(mono_style(k, 11.5))
+                                .color(k.c.text_faint),
+                        ),
                 )
                 .child(
                     Button::new("Open Folder")
@@ -612,7 +657,7 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
 fn depth_btn(depth: usize, active: bool, k: &Kit) -> El {
     Button::new(depth.to_string())
         .variant(if active {
-            ButtonVariant::Submit
+            ButtonVariant::Neutral
         } else {
             ButtonVariant::Ghost
         })
@@ -624,21 +669,25 @@ fn depth_btn(depth: usize, active: bool, k: &Kit) -> El {
 }
 
 fn settings_card(title: &str, k: &Kit, m: DensityMetrics, children: Vec<El>) -> El {
-    col()
+    let mut inner = col()
         .w(740.0)
         .fill(k.c.layer_01)
-        .border(1.0, k.c.border_muted)
-        .radius(8.0)
+        .border(0.5, k.c.border_muted)
+        .radius(k.radius.lg)
         .padding(m.page_inset)
-        .gap(14.0)
+        .gap(12.0);
+    for (idx, c) in children.into_iter().enumerate() {
+        if idx > 0 {
+            inner = inner.child(el().h(0.5).fill(k.c.border_muted));
+        }
+        inner = inner.child(c);
+    }
+    col()
+        .gap(10.0)
         .child(
             text(title)
-                .font(rune::TextStyle {
-                    size: 15.0,
-                    line_height: (15.0 * 1.38),
-                    ..k.ty.ui
-                })
+                .font(ui_medium_style(k, 14.0))
                 .color(k.c.text_base),
         )
-        .children(children)
+        .child(inner)
 }

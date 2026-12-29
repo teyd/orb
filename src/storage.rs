@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
-use crate::models::{AliasObservation, AppSettings, DodgeEntry, DodgeReason, PlayerRecord};
+use crate::models::{AliasObservation, AppSettings, DodgeEntry, PlayerRecord};
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -171,14 +171,8 @@ impl Storage {
         Ok(())
     }
 
-    /// Flag or update a player on the local Dodge List.
-    pub fn set_dodge(
-        &mut self,
-        puuid: &str,
-        reason: DodgeReason,
-        note: &str,
-        now: i64,
-    ) -> Result<DodgeEntry> {
+    /// Flag or update a player on the local Dodge List (Yes/No + optional note).
+    pub fn set_dodge(&mut self, puuid: &str, note: &str, now: i64) -> Result<DodgeEntry> {
         let tx = self.conn.transaction()?;
         // Ensure parent player row exists even if flagged before full name resolution.
         tx.execute(
@@ -191,13 +185,12 @@ impl Storage {
         tx.execute(
             "
             INSERT INTO dodge_list (puuid, reason, note, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?4)
+            VALUES (?1, '', ?2, ?3, ?3)
             ON CONFLICT(puuid) DO UPDATE SET
-                reason = excluded.reason,
                 note = excluded.note,
                 updated_at = excluded.updated_at
             ",
-            params![puuid, reason.as_str(), note, now],
+            params![puuid, note, now],
         )?;
         let created_at: i64 = tx.query_row(
             "SELECT created_at FROM dodge_list WHERE puuid = ?1",
@@ -208,7 +201,6 @@ impl Storage {
 
         Ok(DodgeEntry {
             puuid: puuid.to_string(),
-            reason,
             note: note.to_string(),
             created_at,
             updated_at: now,
@@ -228,16 +220,14 @@ impl Storage {
     pub fn get_dodge(&self, puuid: &str) -> Result<Option<DodgeEntry>> {
         self.conn
             .query_row(
-                "SELECT puuid, reason, note, created_at, updated_at FROM dodge_list WHERE puuid = ?1",
+                "SELECT puuid, note, created_at, updated_at FROM dodge_list WHERE puuid = ?1",
                 params![puuid],
                 |row| {
-                    let reason_str: String = row.get(1)?;
                     Ok(DodgeEntry {
                         puuid: row.get(0)?,
-                        reason: DodgeReason::from_db(&reason_str),
-                        note: row.get(2)?,
-                        created_at: row.get(3)?,
-                        updated_at: row.get(4)?,
+                        note: row.get(1)?,
+                        created_at: row.get(2)?,
+                        updated_at: row.get(3)?,
                     })
                 },
             )
@@ -486,10 +476,7 @@ mod tests {
         db.observe_player(puuid, "Finn", "ONE", false, 1_000, true)
             .unwrap();
 
-        let entry = db
-            .set_dodge(puuid, DodgeReason::Afk, "AFK twice", 1_500)
-            .unwrap();
-        assert_eq!(entry.reason, DodgeReason::Afk);
+        let entry = db.set_dodge(puuid, "AFK twice", 1_500).unwrap();
         assert_eq!(entry.note, "AFK twice");
 
         let dodged = db.list_dodged_players().unwrap();

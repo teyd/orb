@@ -163,41 +163,9 @@ pub fn normalize_tier(raw_tier: u32, is_pre_episode_5: bool) -> u32 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum DodgeReason {
-    #[default]
-    None,
-    Afk,
-    Disruptive,
-    Other,
-}
-
-impl DodgeReason {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "None",
-            Self::Afk => "AFK",
-            Self::Disruptive => "Disruptive",
-            Self::Other => "Other",
-        }
-    }
-
-    pub fn from_db(s: &str) -> Self {
-        match s {
-            "AFK" => Self::Afk,
-            "Disruptive" => Self::Disruptive,
-            "Other" => Self::Other,
-            _ => Self::None,
-        }
-    }
-
-    pub const ALL: [Self; 4] = [Self::None, Self::Afk, Self::Disruptive, Self::Other];
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DodgeEntry {
     pub puuid: String,
-    pub reason: DodgeReason,
     pub note: String,
     pub created_at: i64,
     pub updated_at: i64,
