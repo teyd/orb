@@ -6,7 +6,12 @@ description = "Native Windows Valorant companion application built with Rune"
 
 [dependencies]
 # Rune UI ecosystem (pinned to anomalyco/rune dev)
-rune = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab", features = ["windows-system-material", "tooling"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab", default-features = false, features = [
+    "windows-system-material", "dx12-backend", "cpu-boot", "tooling",
+    "accessibility", "text-edit", "tt-hinting", "autohint", "aat", "embedded-fonts",
+    "png", "jpeg", "webp", "svg-raster", "layer-effects", "partial-damage",
+    "retained-paint", "virtual-list", "wgsl-compiler",
+] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab", default-features = false, features = ["shell-layout", "table", "menu"] }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab" }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab" }
@@ -72,9 +77,18 @@ opt-level = 3
 [profile.dev.build-override]
 opt-level = 0
 
+# Avoid optimizing the entire UI stack for a short CI unit test run.
+[profile.ci-test]
+inherits = "test"
+debug = false
+incremental = false
+
+[profile.ci-test.package."*"]
+opt-level = 0
+
 [profile.release]
 opt-level = 3
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 8
 panic = "abort"
 strip = "symbols"
