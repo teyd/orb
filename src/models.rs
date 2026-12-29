@@ -668,7 +668,8 @@ impl ProjectedIdentity {
         streamer_mode: bool,
     ) -> Self {
         // Unresolved privacy is treated as masked while Streamer Mode is ON.
-        let has_real_id = riot_id.is_some_and(|s| !s.is_empty());
+        let riot_id = riot_id.map(str::trim).filter(|id| !id.is_empty());
+        let has_real_id = riot_id.is_some();
         let server_redacted = !has_real_id && incognito == Some(true);
         let is_masked = (streamer_mode && incognito.unwrap_or(true)) || server_redacted;
         let display_name = if is_masked {
@@ -694,7 +695,7 @@ impl ProjectedIdentity {
             visible_level,
             level_hidden,
             can_copy_id: !is_masked && has_real_id,
-            can_open_external: !is_masked,
+            can_open_external: !is_masked && has_real_id,
             can_show_note: !is_masked,
             can_show_aliases: !is_masked,
         }
@@ -976,6 +977,19 @@ mod tests {
         assert_eq!(stats.adr, Some(3300.0 / 22.0));
         assert_eq!(stats.hs_pct, Some(25.0));
         assert_eq!(stats.win_rate, Some(50.0));
+    }
+
+    #[test]
+    fn missing_ids_use_agents_without_enabling_id_actions() {
+        for id in [None, Some(""), Some("  ")] {
+            for privacy in [None, Some(false), Some(true)] {
+                let p = ProjectedIdentity::project(id, Some("Omen"), privacy, None, None, false);
+                assert_eq!(p.display_name, "Omen");
+                assert!(!p.can_copy_id && !p.can_open_external);
+            }
+        }
+        let p = ProjectedIdentity::project(None, None, None, None, None, false);
+        assert_eq!(p.display_name, "Player");
     }
 
     #[test]

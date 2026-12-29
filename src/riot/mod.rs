@@ -665,7 +665,11 @@ async fn run_service_loop(
                         let tr = track_renames;
                         tokio::spawn(async move {
                             rate_c.wait_until_clear().await;
-                            if let Ok(entries) = remote_c.batch_name_service(&auth, &puuids).await {
+                            let result = remote_c.batch_name_service(&auth, &puuids).await;
+                            if let Err(RiotApiError::RateLimited(secs)) = &result {
+                                rate_c.record_429(*secs);
+                            }
+                            if let Ok(entries) = result {
                                 let now = Utc::now().timestamp();
                                 let mut resolved = Vec::with_capacity(entries.len());
                                 if let Ok(mut db) = storage_c.lock() {

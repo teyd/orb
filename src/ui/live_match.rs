@@ -538,7 +538,7 @@ fn plain_section_header(title: &str, k: &Kit, m: DensityMetrics) -> El {
 }
 
 fn coach_observer_row(s: &SpotApp, p: &RosterPlayer, k: &Kit, m: DensityMetrics) -> El {
-    let riot_id = p.record.as_ref().map(|r| r.riot_id());
+    let riot_id = s.player_name(&p.puuid, p.record.as_ref().map(|r| r.riot_id()));
     let proj = ProjectedIdentity::project(
         riot_id.as_deref(),
         None,
@@ -635,7 +635,7 @@ fn roster_player_row(
         .is_some_and(|ins| ins.puuid.eq_ignore_ascii_case(&p.puuid));
 
     let agent_name = s.resolve_agent_name(&p.character_id);
-    let riot_id = p.record.as_ref().map(|r| r.riot_id());
+    let riot_id = s.player_name(&p.puuid, p.record.as_ref().map(|r| r.riot_id()));
     let proj = ProjectedIdentity::project(
         riot_id.as_deref(),
         agent_name.as_deref(),

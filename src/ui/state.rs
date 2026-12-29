@@ -455,23 +455,30 @@ impl SpotApp {
         }
     }
 
+    pub fn player_name(&self, puuid: &str, known: Option<String>) -> Option<String> {
+        known.filter(|id| !id.trim().is_empty()).or_else(|| {
+            self.all_players
+                .iter()
+                .find(|r| r.puuid.eq_ignore_ascii_case(puuid) && !r.game_name.trim().is_empty())
+                .map(PlayerRecord::riot_id)
+        })
+    }
+
     pub fn resolve_missing_recorded_match_names(&self) {
         let Some(tx) = &self.cmd_tx else { return };
         let mut missing: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         for rec in self.recorded_matches.iter().take(10) {
             for p in &rec.players {
-                let has_name = p.riot_id.as_deref().is_some_and(|s| !s.is_empty())
-                    || self.all_players.iter().any(|ap| {
-                        ap.puuid.eq_ignore_ascii_case(&p.puuid) && !ap.game_name.is_empty()
-                    });
-                if !has_name && seen.insert(p.puuid.to_ascii_lowercase()) {
+                if !p.puuid.is_empty()
+                    && self.player_name(&p.puuid, p.riot_id.clone()).is_none()
+                    && seen.insert(p.puuid.to_ascii_lowercase()) {
                     missing.push(p.puuid.clone());
                 }
             }
         }
         if !missing.is_empty() {
-            missing.truncate(20);
+            missing.truncate(10);
             let _ = tx.send(RiotCommand::ResolveNames(missing));
         }
     }
@@ -778,8 +785,8 @@ impl SpotApp {
                     self_puuid,
                     self_riot_id,
                 } => {
-                    let left_match =
-                        self.phase == GamePhase::InGame && phase != GamePhase::InGame;
+                    let entered_menu = phase == GamePhase::Menu
+                        && !matches!(self.phase, GamePhase::Menu | GamePhase::InQueue { .. });
                     if phase == GamePhase::WaitingForRiot {
                         self.live_match = None;
                         self.notified_match_keys.clear();
@@ -791,10 +798,8 @@ impl SpotApp {
                     if let Some(id) = self_riot_id {
                         self.self_riot_id = Some(id);
                     }
-                    // After a match ends (or when connecting to Menu), resolve any Riot-redacted
-                    // Incognito PUUIDs in recorded matches now that Riot lifts live match redaction.
-                    if (left_match || phase == GamePhase::Menu || phase == GamePhase::PostGame)
-                        && !self.is_fixture_scene
+                    // Wait for Menu to avoid duplicate lookups during PostGame.
+                    if entered_menu && !self.is_fixture_scene
                     {
                         self.resolve_missing_recorded_match_names();
                     }
@@ -970,6 +975,8 @@ pub static SCENES: &[(&str, fn(&mut SpotApp))] = &[
     ("match_history_detail", scene_match_history_detail),
     ("custom_2v2", scene_custom_2v2),
     ("deathmatch", scene_deathmatch),
+    ("missing_names", scene_missing_names),
+    ("missing_history", scene_missing_history),
     ("shop", scene_shop),
     ("friends", scene_friends),
     ("accounts", scene_accounts),
@@ -1376,6 +1383,31 @@ fn scene_deathmatch(s: &mut SpotApp) {
             make_fixture_player("d-6", "Byte", "BOT", TeamSide::Unknown, false, "kayo", SelectionState::Locked, 18, Some(77), 19, 130, false, false, None, None),
         ],
     });
+}
+
+fn scene_missing_names(s: &mut SpotApp) {
+    scene_deathmatch(s);
+    s.settings.streamer_mode = false;
+    let players = &mut s.live_match.as_mut().unwrap().players;
+    for i in [1, 2, 3] {
+        players[i].record = None;
+        players[i].incognito = Some(true);
+    }
+    let mut ins = InspectorState::new("d-4".into(), 1, None);
+    ins.loading = false;
+    ins.matches = synthetic_matches();
+    ins.loaded_count = ins.matches.len();
+    ins.total_count = ins.loaded_count;
+    s.inspector = Some(ins);
+}
+
+fn scene_missing_history(s: &mut SpotApp) {
+    scene_match_history_detail(s);
+    s.settings.streamer_mode = false;
+    s.recorded_matches[0].players[1].riot_id = Some(String::new());
+    let mut ins = InspectorState::new("p-2".into(), 1, None);
+    ins.loading = false;
+    s.inspector = Some(ins);
 }
 
 fn scene_shop(s: &mut SpotApp) {

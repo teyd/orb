@@ -83,7 +83,7 @@ fn view_match_list(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                 let acc_match = rec.self_riot_id.to_ascii_lowercase().contains(&query);
                 let player_match = rec.players.iter().any(|p| {
                     let proj = ProjectedIdentity::project(
-                        p.riot_id.as_deref(),
+                        s.player_name(&p.puuid, p.riot_id.clone()).as_deref(),
                         s.resolve_agent_name(&p.character_id).as_deref(),
                         p.incognito,
                         p.account_level,
@@ -510,12 +510,7 @@ fn detail_player_row(s: &SpotApp, p: &RecordedMatchPlayer, k: &Kit, m: DensityMe
     let agent_name = s.resolve_agent_name(&p.character_id);
     // Fall back to in-memory `all_players` directory (zero DB I/O in `view()`) for older snapshots
     // recorded before `NamesResolved` arrived.
-    let resolved_riot_id = p.riot_id.clone().or_else(|| {
-        s.all_players
-            .iter()
-            .find(|r| r.puuid.eq_ignore_ascii_case(&p.puuid))
-            .map(|r| r.riot_id())
-    });
+    let resolved_riot_id = s.player_name(&p.puuid, p.riot_id.clone());
     let proj = ProjectedIdentity::project(
         resolved_riot_id.as_deref(),
         agent_name.as_deref(),

@@ -11,16 +11,28 @@ use crate::ui::theme::{
 };
 
 pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetrics) -> El {
-    let roster = s.find_roster_player(&ins.puuid);
+    let recorded = super::match_history::selected_recorded_match(s)
+        .filter(|_| s.route == Route::MatchHistory)
+        .and_then(|m| m.players.iter().find(|p| p.puuid.eq_ignore_ascii_case(&ins.puuid)));
+    let roster = s.find_roster_player(&ins.puuid).filter(|_| recorded.is_none());
     let record = s.find_player_record(&ins.puuid);
-
-    let agent_name = roster.and_then(|r| s.resolve_agent_name(&r.character_id));
-    let riot_id = record.as_ref().map(|r| r.riot_id());
-    let incognito = roster
-        .and_then(|r| r.incognito)
-        .or_else(|| record.as_ref().map(|r| r.last_incognito));
-    let level = roster.and_then(|r| r.account_level);
-    let hide_level = roster.and_then(|r| r.hide_account_level);
+    let (agent_name, riot_id, incognito, level, hide_level) = if let Some(p) = recorded {
+        (
+            s.resolve_agent_name(&p.character_id),
+            s.player_name(&p.puuid, p.riot_id.clone()),
+            p.incognito,
+            p.account_level,
+            p.hide_account_level,
+        )
+    } else {
+        (
+            roster.and_then(|r| s.resolve_agent_name(&r.character_id)),
+            s.player_name(&ins.puuid, record.as_ref().map(|r| r.riot_id())),
+            roster.map(|r| r.incognito).unwrap_or_else(|| record.as_ref().map(|r| r.last_incognito)),
+            roster.and_then(|r| r.account_level),
+            roster.and_then(|r| r.hide_account_level),
+        )
+    };
 
     let proj = ProjectedIdentity::project(
         riot_id.as_deref(),
@@ -145,14 +157,10 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
                     .build(k),
             );
         } else {
-            let game_name = record
-                .as_ref()
-                .map(|r| r.game_name.clone())
-                .unwrap_or_default();
-            let tag_line = record
-                .as_ref()
-                .map(|r| r.tag_line.clone())
-                .unwrap_or_default();
+            let id = riot_id.as_deref().unwrap_or_default();
+            let (name, tag) = id.split_once('#').unwrap_or((id, ""));
+            let game_name = name.to_owned();
+            let tag_line = tag.to_owned();
             let puuid = ins.puuid.clone();
             for tool in enabled_tools {
                 let host = tool.host_label().unwrap_or_default();
@@ -478,7 +486,7 @@ pub fn view_inspector(s: &SpotApp, ins: &InspectorState, k: &Kit, m: DensityMetr
             );
         if !proj.can_show_aliases {
             rename_box = rename_box.child(
-                text("Hidden while Streamer Mode is active")
+                text(if s.settings.streamer_mode { "Hidden while Streamer Mode is active" } else { "Riot ID unavailable" })
                     .font(ui_style(k, 12.0))
                     .color(k.c.text_faint),
             );
