@@ -236,6 +236,31 @@ impl MatchOutcome {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RoundStats {
+    pub rounds: u32,
+    pub kast: u32,
+    pub first_bloods: u32,
+    pub first_deaths: u32,
+    pub damage_delta: i64,
+    pub damage_rounds: u32,
+}
+
+impl RoundStats {
+    pub fn kast_pct(self) -> Option<f64> {
+        (self.rounds > 0).then(|| 100.0 * self.kast as f64 / self.rounds as f64)
+    }
+
+    pub fn opening_pct(self) -> Option<f64> {
+        let attempts = self.first_bloods + self.first_deaths;
+        (attempts > 0).then(|| 100.0 * self.first_bloods as f64 / attempts as f64)
+    }
+
+    pub fn dd_per_round(self) -> Option<f64> {
+        (self.damage_rounds > 0).then(|| self.damage_delta as f64 / self.damage_rounds as f64)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchSummary {
     pub match_id: String,
@@ -256,11 +281,14 @@ pub struct MatchSummary {
     pub headshots: Option<u32>,
     pub bodyshots: Option<u32>,
     pub legshots: Option<u32>,
+    #[serde(default)]
+    pub combat: RoundStats,
     pub rr_delta: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AggregateStats {
+    pub combat: RoundStats,
     pub sample_count: usize,
     pub wins: usize,
     pub losses: usize,
@@ -275,13 +303,11 @@ pub struct AggregateStats {
 impl AggregateStats {
     /// Compute aggregate stats over a competitive match window following the verified spec.
     pub fn from_matches(matches: &[MatchSummary]) -> Self {
-        let mut agg = Self {
-            sample_count: matches.len(),
-            ..Self::default()
-        };
-        if matches.is_empty() {
-            return agg;
-        }
+        Self::from_refs(matches)
+    }
+
+    pub fn from_refs<'a>(matches: impl IntoIterator<Item = &'a MatchSummary>) -> Self {
+        let mut agg = Self::default();
 
         let mut total_kills: u64 = 0;
         let mut total_deaths: u64 = 0;
@@ -293,6 +319,13 @@ impl AggregateStats {
         let mut total_shots: u64 = 0;
 
         for m in matches {
+            agg.sample_count += 1;
+            agg.combat.rounds += m.combat.rounds;
+            agg.combat.kast += m.combat.kast;
+            agg.combat.first_bloods += m.combat.first_bloods;
+            agg.combat.first_deaths += m.combat.first_deaths;
+            agg.combat.damage_delta += m.combat.damage_delta;
+            agg.combat.damage_rounds += m.combat.damage_rounds;
             match m.outcome {
                 MatchOutcome::Win => agg.wins += 1,
                 MatchOutcome::Loss => agg.losses += 1,
@@ -315,6 +348,7 @@ impl AggregateStats {
             }
         }
 
+        if agg.sample_count == 0 { return agg; }
         agg.kd = Some(total_kills as f64 / total_deaths.max(1) as f64);
         if total_rounds_for_acs > 0 {
             agg.acs = Some(total_score as f64 / total_rounds_for_acs as f64);
@@ -956,6 +990,7 @@ mod tests {
                 headshots: Some(10),
                 bodyshots: Some(25),
                 legshots: Some(5),
+                combat: RoundStats::default(),
                 rr_delta: Some(22),
             },
             MatchSummary {
@@ -977,6 +1012,7 @@ mod tests {
                 headshots: None,
                 bodyshots: None,
                 legshots: None,
+                combat: RoundStats::default(),
                 rr_delta: Some(0),
             },
         ];

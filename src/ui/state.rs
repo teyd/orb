@@ -1055,6 +1055,10 @@ fn synthetic_matches() -> Vec<MatchSummary> {
             headshots: Some(14),
             bodyshots: Some(34),
             legshots: Some(4),
+            combat: crate::models::RoundStats {
+                rounds: 20, kast: 15, first_bloods: 3, first_deaths: 2,
+                damage_delta: 220, damage_rounds: 20,
+            },
             rr_delta: Some(21),
         },
         MatchSummary {
@@ -1076,6 +1080,10 @@ fn synthetic_matches() -> Vec<MatchSummary> {
             headshots: Some(9),
             bodyshots: Some(29),
             legshots: Some(3),
+            combat: crate::models::RoundStats {
+                rounds: 20, kast: 15, first_bloods: 3, first_deaths: 2,
+                damage_delta: 220, damage_rounds: 20,
+            },
             rr_delta: Some(-17),
         },
         MatchSummary {
@@ -1097,6 +1105,10 @@ fn synthetic_matches() -> Vec<MatchSummary> {
             headshots: Some(13),
             bodyshots: Some(28),
             legshots: Some(2),
+            combat: crate::models::RoundStats {
+                rounds: 20, kast: 15, first_bloods: 3, first_deaths: 2,
+                damage_delta: 220, damage_rounds: 20,
+            },
             rr_delta: Some(24),
         },
         MatchSummary {
@@ -1118,6 +1130,10 @@ fn synthetic_matches() -> Vec<MatchSummary> {
             headshots: Some(15),
             bodyshots: Some(39),
             legshots: Some(5),
+            combat: crate::models::RoundStats {
+                rounds: 20, kast: 15, first_bloods: 3, first_deaths: 2,
+                damage_delta: 220, damage_rounds: 20,
+            },
             rr_delta: Some(0),
         },
         MatchSummary {
@@ -1139,6 +1155,10 @@ fn synthetic_matches() -> Vec<MatchSummary> {
             headshots: Some(16),
             bodyshots: Some(32),
             legshots: Some(4),
+            combat: crate::models::RoundStats {
+                rounds: 20, kast: 15, first_bloods: 3, first_deaths: 2,
+                damage_delta: 220, damage_rounds: 20,
+            },
             rr_delta: Some(19),
         },
     ]

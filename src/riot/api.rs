@@ -872,10 +872,24 @@ pub fn parse_match_summary(raw_json: &[u8], target_puuid: &str) -> Option<MatchS
     struct RawRoundPlayerStats<'a> {
         subject: &'a str,
         #[serde(default)]
-        damage: Vec<RawDamageEntry>,
+        #[serde(borrow)]
+        damage: Option<Vec<RawDamageEntry<'a>>>,
+        #[serde(borrow)]
+        kills: Option<Vec<RawKill<'a>>>,
     }
     #[derive(Deserialize)]
-    struct RawDamageEntry {
+    #[serde(rename_all = "camelCase")]
+    struct RawKill<'a> {
+        round_time: u32,
+        killer: &'a str,
+        victim: &'a str,
+        #[serde(default, borrow)]
+        assistants: Vec<&'a str>,
+    }
+    #[derive(Deserialize)]
+    struct RawDamageEntry<'a> {
+        #[serde(default)]
+        receiver: &'a str,
         #[serde(default)]
         damage: u32,
         #[serde(default)]
@@ -898,16 +912,55 @@ pub fn parse_match_summary(raw_json: &[u8], target_puuid: &str) -> Option<MatchS
     let mut bs: u32 = 0;
     let mut ls: u32 = 0;
     let mut has_round_damage = false;
+    let mut combat = crate::models::RoundStats::default();
+    let team = |id: &str| parsed.players.iter()
+        .find(|p| p.subject == id && !p.team_id.is_empty()).map(|p| p.team_id);
+    let enemy = |id: &str| team(id).is_some_and(|t| t != player.team_id);
+    let me = player.subject;
 
     if let Some(rounds) = &parsed.round_results {
         for round in rounds {
+            let rows = &round.player_stats;
+            let present = !player.team_id.is_empty() && rows.iter().any(|p| p.subject == me)
+                && rows.iter().any(|p| enemy(p.subject));
+            if present && rows.iter().all(|p| p.kills.is_some()) {
+                let kills = rows.iter().flat_map(|p| p.kills.iter().flatten());
+                let duels = kills.clone().filter(|k| {
+                    matches!((team(k.killer), team(k.victim)), (Some(a), Some(b)) if a != b)
+                });
+                if let Some(first) = duels.clone().min_by_key(|k| k.round_time) {
+                    combat.first_bloods += u32::from(first.killer == me);
+                    combat.first_deaths += u32::from(first.victim == me);
+                }
+                let mut deaths = kills.filter(|k| k.victim == me);
+                let contributed = duels.clone().any(|k| k.killer == me || k.assistants.contains(&me));
+                let traded = deaths.clone().any(|death| enemy(death.killer) && duels.clone().any(|k| {
+                    k.victim == death.killer && k.killer != me && team(k.killer) == Some(player.team_id)
+                        && matches!(k.round_time.checked_sub(death.round_time), Some(1..=5000))
+                }));
+                combat.rounds += 1;
+                combat.kast += u32::from(contributed || traded || deaths.next().is_none());
+            }
+            if present && rows.iter().all(|p| p.damage.as_ref()
+                .is_some_and(|hits| hits.iter().all(|d| !d.receiver.is_empty()))) {
+                combat.damage_rounds += 1;
+                for p in rows {
+                    for hit in p.damage.iter().flatten() {
+                        if p.subject == me && enemy(hit.receiver) {
+                            combat.damage_delta += i64::from(hit.damage);
+                        } else if hit.receiver == me && enemy(p.subject) {
+                            combat.damage_delta -= i64::from(hit.damage);
+                        }
+                    }
+                }
+            }
             for ps in &round.player_stats {
                 if !ps.subject.eq_ignore_ascii_case(target_puuid) {
                     continue;
                 }
-                if !ps.damage.is_empty() {
+                if let Some(hits) = &ps.damage && !hits.is_empty() {
                     has_round_damage = true;
-                    for d in &ps.damage {
+                    for d in hits {
                         total_dmg = total_dmg.saturating_add(d.damage);
                         hs = hs.saturating_add(d.headshots);
                         bs = bs.saturating_add(d.bodyshots);
@@ -963,12 +1016,39 @@ pub fn parse_match_summary(raw_json: &[u8], target_puuid: &str) -> Option<MatchS
         headshots: has_round_damage.then_some(hs),
         bodyshots: has_round_damage.then_some(bs),
         legshots: has_round_damage.then_some(ls),
+        combat,
         rr_delta: None,
     })
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trade_window_and_openings_use_round_time_and_opposing_teams() {
+        let kill = |killer, victim, time| serde_json::json!({
+            "killer": killer, "victim": victim, "roundTime": time
+        });
+        let round = |time| serde_json::json!({"playerStats": [
+            {"subject":"ally", "kills":[kill("ally","enemy",time)], "damage":[]},
+            {"subject":"me", "kills":[kill("me","ally",1)], "damage":[
+                {"receiver":"enemy","damage":80},{"receiver":"ally","damage":10}]},
+            {"subject":"enemy", "kills":[kill("enemy","me",100)], "damage":[{"receiver":"me","damage":150}]}
+        ]});
+        let raw = serde_json::json!({
+            "matchInfo":{"matchId":"test"},
+            "players":[{"subject":"me","teamId":"A","stats":{}},
+                {"subject":"ally","teamId":"A"},{"subject":"enemy","teamId":"B"}],
+            "roundResults":[round(5100),round(5101),{"playerStats":[{"subject":"me"}]}]
+        });
+        let stats = parse_match_summary(raw.to_string().as_bytes(), "me").unwrap().combat;
+        assert_eq!(stats.kast_pct(), Some(50.0));
+        assert_eq!(stats.first_deaths, 2);
+        assert_eq!(stats.opening_pct(), Some(0.0));
+        assert_eq!(stats.dd_per_round(), Some(-70.0));
+        assert_eq!(crate::models::RoundStats::default().opening_pct(), None);
+    }
+
+
     use super::*;
 
     #[test]
