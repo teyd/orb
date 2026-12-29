@@ -8,7 +8,7 @@
 2. **Small, Meaningful Commits:** Keep commits focused, atomic, and descriptive (Conventional Commits style preferred, e.g. `docs: ...`, `feat: ...`, `chore: ...`).
 3. **Visual Verification with Screenshots:** Every UI test or visual verification MUST capture and return screenshots (using Rune's headless `--snap` tooling or rendered captures).
 4. **Branding:** Use the approved Orbit mark for Orb. Do not add placeholder logos.
-5. **Keep `README.md` Empty (for now):** Leave `README.md` blank until explicitly asked to populate it.
+5. **Keep the README short.** Limit it to 150 visible words, 45 per section including headings, and three screenshots. Use Rune scenes with sample data, descriptive alt text and stable download links. Keep technical detail in `docs/`.
 
 ## Model Routing Policy
 - **UI/UX Design & Architecture:** GPT Astra 6.3 (`gpt-6.3-astra`, Medium reasoning effort).
