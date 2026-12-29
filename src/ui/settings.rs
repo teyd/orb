@@ -628,7 +628,7 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                     col()
                         .gap(2.0)
                         .child(
-                            text("Spot v0.1.0")
+                            text(format!("Spot v{}", env!("CARGO_PKG_VERSION")))
                                 .font(ui_medium_style(k, 14.0))
                                 .color(k.c.text_base),
                         )
@@ -646,8 +646,10 @@ fn view_about(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
                             if let Some(tx) = &s.cmd_tx {
                                 let _ = tx.send(RiotCommand::CheckUpdates);
                             } else {
-                                s.update_status =
-                                    "Up to date (0.1.0 · unpackaged build)".to_string();
+                                s.update_status = format!(
+                                    "Up to date ({} · unpackaged build)",
+                                    env!("CARGO_PKG_VERSION")
+                                );
                             }
                         })
                         .build(k),

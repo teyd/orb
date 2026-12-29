@@ -229,7 +229,7 @@ impl Default for SpotApp {
             toast_message: None,
             undo_dodge: None,
             rate_limit_banner: None,
-            update_status: "Up to date (0.1.0)".to_string(),
+            update_status: format!("Up to date ({})", env!("CARGO_PKG_VERSION")),
             config_path_display,
             db_path_display,
             notified_match_keys: HashSet::new(),
