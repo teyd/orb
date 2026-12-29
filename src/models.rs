@@ -822,6 +822,48 @@ impl FriendEntry {
     }
 }
 
+/// A player entry captured inside a locally recorded match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordedMatchPlayer {
+    pub puuid: String,
+    pub riot_id: Option<String>,
+    pub incognito: Option<bool>,
+    pub hide_account_level: Option<bool>,
+    pub account_level: Option<u32>,
+    pub team: TeamSide,
+    pub role: ParticipantRole,
+    pub is_self: bool,
+    pub character_id: String,
+    pub recorded_tier: Option<u32>,
+    pub recorded_rr: Option<i32>,
+    pub kills: Option<u32>,
+    pub deaths: Option<u32>,
+    pub assists: Option<u32>,
+}
+
+/// A match observed while Spot was running, persisted cross-account in `data.db`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordedMatch {
+    pub match_id: String,
+    pub self_puuid: String,
+    pub self_riot_id: String,
+    pub map_id: String,
+    pub queue_id: String,
+    pub server_label: String,
+    pub is_ffa: bool,
+    pub self_team: TeamSide,
+    pub self_agent_id: String,
+    pub outcome: MatchOutcome,
+    pub ally_rounds: Option<u32>,
+    pub enemy_rounds: Option<u32>,
+    pub self_kills: Option<u32>,
+    pub self_deaths: Option<u32>,
+    pub self_assists: Option<u32>,
+    pub started_at: i64,
+    pub finalized: bool,
+    pub players: Vec<RecordedMatchPlayer>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -4,7 +4,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
 use crate::models::{
-    AliasObservation, AppSettings, DodgeEntry, PlayerRecord, SavedAccount,
+    AliasObservation, AppSettings, DodgeEntry, MatchOutcome, PlayerRecord, RecordedMatch,
+    RecordedMatchPlayer, SavedAccount, TeamSide,
 };
 
 #[derive(Debug, Error)]
@@ -144,6 +145,30 @@ impl Storage {
                 rank_updated_at     INTEGER,
                 last_used_at        INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS recorded_matches (
+                match_id        TEXT NOT NULL,
+                self_puuid      TEXT NOT NULL,
+                self_riot_id    TEXT NOT NULL DEFAULT '',
+                map_id          TEXT NOT NULL DEFAULT '',
+                queue_id        TEXT NOT NULL DEFAULT '',
+                server_label    TEXT NOT NULL DEFAULT '',
+                is_ffa          INTEGER NOT NULL DEFAULT 0,
+                self_team       TEXT NOT NULL DEFAULT 'Unknown',
+                self_agent_id   TEXT NOT NULL DEFAULT '',
+                outcome         TEXT NOT NULL DEFAULT 'Unknown',
+                ally_rounds     INTEGER,
+                enemy_rounds    INTEGER,
+                self_kills      INTEGER,
+                self_deaths     INTEGER,
+                self_assists    INTEGER,
+                started_at      INTEGER NOT NULL,
+                finalized       INTEGER NOT NULL DEFAULT 0,
+                roster_json     TEXT NOT NULL DEFAULT '[]',
+                PRIMARY KEY (match_id, self_puuid)
+            );
+            CREATE INDEX IF NOT EXISTS idx_recorded_matches_started
+                ON recorded_matches(started_at DESC, match_id, self_puuid);
             ",
         )?;
         Ok(())
@@ -608,6 +633,123 @@ impl Storage {
         )?;
         Ok(())
     }
+
+    pub fn upsert_recorded_match(&mut self, rec: &RecordedMatch) -> Result<()> {
+        let self_puuid = rec.self_puuid.to_ascii_lowercase();
+        let roster_json = serde_json::to_string(&rec.players)?;
+        let team_str = match rec.self_team {
+            TeamSide::Blue => "Blue",
+            TeamSide::Red => "Red",
+            TeamSide::Unknown => "Unknown",
+        };
+        let outcome_str = match rec.outcome {
+            MatchOutcome::Win => "Win",
+            MatchOutcome::Loss => "Loss",
+            MatchOutcome::Draw => "Draw",
+            MatchOutcome::Unknown => "Unknown",
+        };
+        self.conn.execute(
+            "
+            INSERT INTO recorded_matches (
+                match_id, self_puuid, self_riot_id, map_id, queue_id, server_label,
+                is_ffa, self_team, self_agent_id, outcome, ally_rounds, enemy_rounds,
+                self_kills, self_deaths, self_assists, started_at, finalized, roster_json
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+            ON CONFLICT(match_id, self_puuid) DO UPDATE SET
+                self_riot_id  = CASE WHEN excluded.self_riot_id != '' THEN excluded.self_riot_id ELSE recorded_matches.self_riot_id END,
+                map_id        = CASE WHEN excluded.map_id != '' THEN excluded.map_id ELSE recorded_matches.map_id END,
+                queue_id      = CASE WHEN excluded.queue_id != '' THEN excluded.queue_id ELSE recorded_matches.queue_id END,
+                server_label  = CASE WHEN excluded.server_label != '' THEN excluded.server_label ELSE recorded_matches.server_label END,
+                is_ffa        = excluded.is_ffa,
+                self_team     = CASE WHEN excluded.self_team != 'Unknown' THEN excluded.self_team ELSE recorded_matches.self_team END,
+                self_agent_id = CASE WHEN excluded.self_agent_id != '' THEN excluded.self_agent_id ELSE recorded_matches.self_agent_id END,
+                outcome       = CASE WHEN excluded.outcome != 'Unknown' THEN excluded.outcome ELSE recorded_matches.outcome END,
+                ally_rounds   = COALESCE(excluded.ally_rounds, recorded_matches.ally_rounds),
+                enemy_rounds  = COALESCE(excluded.enemy_rounds, recorded_matches.enemy_rounds),
+                self_kills    = COALESCE(excluded.self_kills, recorded_matches.self_kills),
+                self_deaths   = COALESCE(excluded.self_deaths, recorded_matches.self_deaths),
+                self_assists  = COALESCE(excluded.self_assists, recorded_matches.self_assists),
+                finalized     = MAX(recorded_matches.finalized, excluded.finalized),
+                roster_json   = CASE WHEN excluded.roster_json != '[]' THEN excluded.roster_json ELSE recorded_matches.roster_json END
+            ",
+            params![
+                rec.match_id,
+                self_puuid,
+                rec.self_riot_id,
+                rec.map_id,
+                rec.queue_id,
+                rec.server_label,
+                i32::from(rec.is_ffa),
+                team_str,
+                rec.self_agent_id,
+                outcome_str,
+                rec.ally_rounds.map(|v| v as i64),
+                rec.enemy_rounds.map(|v| v as i64),
+                rec.self_kills.map(|v| v as i64),
+                rec.self_deaths.map(|v| v as i64),
+                rec.self_assists.map(|v| v as i64),
+                rec.started_at,
+                i32::from(rec.finalized),
+                roster_json,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_recorded_matches(&self, limit: usize) -> Result<Vec<RecordedMatch>> {
+        let mut stmt = self.conn.prepare_cached(
+            "
+            SELECT match_id, self_puuid, self_riot_id, map_id, queue_id, server_label,
+                   is_ffa, self_team, self_agent_id, outcome, ally_rounds, enemy_rounds,
+                   self_kills, self_deaths, self_assists, started_at, finalized, roster_json
+            FROM recorded_matches
+            ORDER BY started_at DESC, match_id ASC, self_puuid ASC
+            LIMIT ?1
+            ",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            let team_s: String = r.get(7)?;
+            let outcome_s: String = r.get(9)?;
+            let roster_raw: String = r.get(17)?;
+            let players: Vec<RecordedMatchPlayer> =
+                serde_json::from_str(&roster_raw).unwrap_or_default();
+            Ok(RecordedMatch {
+                match_id: r.get(0)?,
+                self_puuid: r.get(1)?,
+                self_riot_id: r.get(2)?,
+                map_id: r.get(3)?,
+                queue_id: r.get(4)?,
+                server_label: r.get(5)?,
+                is_ffa: r.get::<_, i32>(6)? != 0,
+                self_team: match team_s.as_str() {
+                    "Blue" => TeamSide::Blue,
+                    "Red" => TeamSide::Red,
+                    _ => TeamSide::Unknown,
+                },
+                self_agent_id: r.get(8)?,
+                outcome: match outcome_s.as_str() {
+                    "Win" => MatchOutcome::Win,
+                    "Loss" => MatchOutcome::Loss,
+                    "Draw" => MatchOutcome::Draw,
+                    _ => MatchOutcome::Unknown,
+                },
+                ally_rounds: r.get::<_, Option<i64>>(10)?.map(|v| v as u32),
+                enemy_rounds: r.get::<_, Option<i64>>(11)?.map(|v| v as u32),
+                self_kills: r.get::<_, Option<i64>>(12)?.map(|v| v as u32),
+                self_deaths: r.get::<_, Option<i64>>(13)?.map(|v| v as u32),
+                self_assists: r.get::<_, Option<i64>>(14)?.map(|v| v as u32),
+                started_at: r.get(15)?,
+                finalized: r.get::<_, i32>(16)? != 0,
+                players,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -665,5 +807,45 @@ mod tests {
         settings.match_history_depth = 20;
         db.save_settings(&settings).unwrap();
         assert_eq!(db.load_settings().unwrap(), settings);
+    }
+
+    #[test]
+    fn recorded_matches_upsert_and_finalize_roundtrip() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let mut rec = RecordedMatch {
+            match_id: "match-1".into(),
+            self_puuid: "SELF-PUUID".into(),
+            self_riot_id: "Nova#EUW".into(),
+            map_id: "Ascent".into(),
+            queue_id: "competitive".into(),
+            server_label: "Frankfurt".into(),
+            is_ffa: false,
+            self_team: TeamSide::Red,
+            self_agent_id: "sova".into(),
+            outcome: MatchOutcome::Unknown,
+            ally_rounds: None,
+            enemy_rounds: None,
+            self_kills: None,
+            self_deaths: None,
+            self_assists: None,
+            started_at: 1_766_900_000,
+            finalized: false,
+            players: Vec::new(),
+        };
+        db.upsert_recorded_match(&rec).unwrap();
+        rec.outcome = MatchOutcome::Win;
+        rec.ally_rounds = Some(13);
+        rec.enemy_rounds = Some(9);
+        rec.self_kills = Some(18);
+        rec.self_deaths = Some(12);
+        rec.self_assists = Some(7);
+        rec.finalized = true;
+        db.upsert_recorded_match(&rec).unwrap();
+
+        let list = db.list_recorded_matches(20).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].outcome, MatchOutcome::Win);
+        assert_eq!(list[0].ally_rounds, Some(13));
+        assert!(list[0].finalized);
     }
 }

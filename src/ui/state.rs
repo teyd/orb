@@ -9,8 +9,8 @@ use crate::config::ConfigFile;
 use crate::models::{
     AliasObservation, AppSettings, DodgeEntry, ExternalTool, FriendEntry, FriendStatus, GamePhase,
     MatchOutcome, MatchSummary, NightMarketOffer, ParticipantRole, PlayerRecord, RankInfo,
-    SavedAccount, SelectionState, ShopBundle, ShopOfferItem, ShopSnapshot, TeamSide,
-    WalletBalances, WindowMaterial,
+    RecordedMatch, RecordedMatchPlayer, SavedAccount, SelectionState, ShopBundle, ShopOfferItem,
+    ShopSnapshot, TeamSide, WalletBalances, WindowMaterial,
 };
 use crate::platform;
 use crate::riot::static_data::StaticCatalog;
@@ -21,6 +21,7 @@ use crate::storage::Storage;
 pub enum Route {
     #[default]
     LiveMatch,
+    MatchHistory,
     DodgeList,
     PlayersHistory,
     Shop,
@@ -139,6 +140,11 @@ pub struct SpotApp {
 
     pub dodged_players: Vec<PlayerRecord>,
     pub all_players: Vec<PlayerRecord>,
+    pub recorded_matches: Vec<RecordedMatch>,
+    pub selected_recorded_match: Option<String>,
+    pub history_account_filter: Option<String>,
+    pub history_queue_filter: Option<String>,
+    pub history_search_edit: TextEdit,
     pub search_edit: TextEdit,
     pub players_renamed_only: bool,
 
@@ -158,12 +164,13 @@ impl Default for SpotApp {
         let cfg_file = ConfigFile::default_file();
         let config_path_display = cfg_file.path().display().to_string();
         let storage = Storage::open_default().ok().map(|s| Arc::new(Mutex::new(s)));
-        let (dodged_players, all_players, saved_accounts, catalog, db_path_display) =
+        let (dodged_players, all_players, recorded_matches, saved_accounts, catalog, db_path_display) =
             if let Some(st) = &storage {
                 if let Ok(db) = st.lock() {
                     (
                         db.list_dodged_players().unwrap_or_default(),
                         db.list_all_players(500).unwrap_or_default(),
+                        db.list_recorded_matches(200).unwrap_or_default(),
                         db.list_saved_accounts().unwrap_or_default(),
                         StaticCatalog::load_from_storage(&db).unwrap_or_default(),
                         db.db_path()
@@ -175,12 +182,14 @@ impl Default for SpotApp {
                         Vec::new(),
                         Vec::new(),
                         Vec::new(),
+                        Vec::new(),
                         StaticCatalog::default(),
                         Storage::default_db_path().display().to_string(),
                     )
                 }
             } else {
                 (
+                    Vec::new(),
                     Vec::new(),
                     Vec::new(),
                     Vec::new(),
@@ -223,6 +232,11 @@ impl Default for SpotApp {
             next_inspector_gen: 1,
             dodged_players,
             all_players,
+            recorded_matches,
+            selected_recorded_match: None,
+            history_account_filter: None,
+            history_queue_filter: None,
+            history_search_edit: TextEdit::default(),
             search_edit: TextEdit::default(),
             players_renamed_only: false,
             tool_editor: None,
@@ -389,6 +403,71 @@ impl SpotApp {
         }
     }
 
+    pub fn record_live_match_snapshot(&mut self) {
+        if self.is_fixture_scene || self.phase != GamePhase::InGame {
+            return;
+        }
+        let Some(lm) = &self.live_match else { return };
+        let Some(self_puuid) = &self.self_puuid else {
+            return;
+        };
+        if lm.match_id.is_empty() {
+            return;
+        }
+        let self_agent_id = lm
+            .players
+            .iter()
+            .find(|p| p.is_self)
+            .map(|p| p.character_id.clone())
+            .unwrap_or_default();
+        let players: Vec<RecordedMatchPlayer> = lm
+            .players
+            .iter()
+            .map(|p| RecordedMatchPlayer {
+                puuid: p.puuid.clone(),
+                riot_id: p.record.as_ref().map(|r| r.riot_id()),
+                incognito: p.incognito,
+                hide_account_level: p.hide_account_level,
+                account_level: p.account_level,
+                team: p.team,
+                role: p.role,
+                is_self: p.is_self,
+                character_id: p.character_id.clone(),
+                recorded_tier: p.current_rank.as_ref().map(|r| r.tier),
+                recorded_rr: p.current_rank.as_ref().and_then(|r| r.rr),
+                kills: None,
+                deaths: None,
+                assists: None,
+            })
+            .collect();
+        let rec = RecordedMatch {
+            match_id: lm.match_id.clone(),
+            self_puuid: self_puuid.to_ascii_lowercase(),
+            self_riot_id: self.self_riot_id.clone().unwrap_or_default(),
+            map_id: lm.map_id.clone(),
+            queue_id: lm.queue_id.clone(),
+            server_label: lm.server_label.clone(),
+            is_ffa: lm.is_ffa,
+            self_team: lm.self_team,
+            self_agent_id,
+            outcome: MatchOutcome::Unknown,
+            ally_rounds: None,
+            enemy_rounds: None,
+            self_kills: None,
+            self_deaths: None,
+            self_assists: None,
+            started_at: Utc::now().timestamp(),
+            finalized: false,
+            players,
+        };
+        if let Some(st) = &self.storage
+            && let Ok(mut db) = st.lock()
+        {
+            let _ = db.upsert_recorded_match(&rec);
+            self.recorded_matches = db.list_recorded_matches(200).unwrap_or_default();
+        }
+    }
+
     pub fn reload_directories(&mut self) {
         if self.is_fixture_scene {
             return;
@@ -398,6 +477,7 @@ impl SpotApp {
         {
             self.dodged_players = db.list_dodged_players().unwrap_or_default();
             self.all_players = db.list_all_players(500).unwrap_or_default();
+            self.recorded_matches = db.list_recorded_matches(200).unwrap_or_default();
         }
     }
 
@@ -665,6 +745,7 @@ impl SpotApp {
                         }
                     }
                     self.live_match = Some(snap);
+                    self.record_live_match_snapshot();
                 }
                 RiotEvent::PlayerRankLoaded {
                     puuid,
@@ -684,6 +765,7 @@ impl SpotApp {
                             }
                         }
                     }
+                    self.record_live_match_snapshot();
                 }
                 RiotEvent::PlayerHistoryProgress {
                     puuid,
@@ -693,6 +775,33 @@ impl SpotApp {
                     matches,
                     rate_limited_secs,
                 } => {
+                    if self
+                        .self_puuid
+                        .as_deref()
+                        .is_some_and(|sp| sp.eq_ignore_ascii_case(&puuid))
+                        && !self.is_fixture_scene
+                        && let Some(st) = &self.storage
+                        && let Ok(mut db) = st.lock()
+                    {
+                        let mut updated = false;
+                        for rec in &mut self.recorded_matches {
+                            if let Some(ms) = matches.iter().find(|m| m.match_id == rec.match_id) {
+                                rec.outcome = ms.outcome;
+                                rec.ally_rounds = ms.ally_rounds;
+                                rec.enemy_rounds = ms.enemy_rounds;
+                                rec.self_kills = Some(ms.kills);
+                                rec.self_deaths = Some(ms.deaths);
+                                rec.self_assists = Some(ms.assists);
+                                rec.finalized = true;
+                                let _ = db.upsert_recorded_match(rec);
+                                updated = true;
+                            }
+                        }
+                        if updated {
+                            self.recorded_matches =
+                                db.list_recorded_matches(200).unwrap_or_default();
+                        }
+                    }
                     if let Some(ins) = &mut self.inspector
                         && ins.puuid.eq_ignore_ascii_case(&puuid)
                         && ins.generation == generation
@@ -753,6 +862,8 @@ pub static SCENES: &[(&str, fn(&mut SpotApp))] = &[
     ("in_queue", scene_in_queue),
     ("pregame", scene_pregame),
     ("ingame", scene_ingame),
+    ("match_history", scene_match_history),
+    ("match_history_detail", scene_match_history_detail),
     ("custom_2v2", scene_custom_2v2),
     ("deathmatch", scene_deathmatch),
     ("shop", scene_shop),
@@ -1319,4 +1430,114 @@ fn scene_accounts(s: &mut SpotApp) {
             last_used_at: 1_766_500_000,
         },
     ];
+}
+
+fn synthetic_recorded_matches() -> Vec<RecordedMatch> {
+    let now = Utc::now().timestamp();
+    let roster_ascent = vec![
+        RecordedMatchPlayer { puuid: "self-1".into(), riot_id: Some("Nova#EUW".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(173), team: TeamSide::Red, role: ParticipantRole::Player, is_self: true, character_id: "sova".into(), recorded_tier: Some(19), recorded_rr: Some(54), kills: Some(18), deaths: Some(12), assists: Some(7) },
+        RecordedMatchPlayer { puuid: "p-2".into(), riot_id: Some("HiddenPro#EUW".into()), incognito: Some(true), hide_account_level: Some(true), account_level: Some(128), team: TeamSide::Red, role: ParticipantRole::Player, is_self: false, character_id: "omen".into(), recorded_tier: Some(17), recorded_rr: Some(81), kills: Some(15), deaths: Some(14), assists: Some(9) },
+        RecordedMatchPlayer { puuid: "p-3".into(), riot_id: Some("Finn#ONE".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(102), team: TeamSide::Red, role: ParticipantRole::Player, is_self: false, character_id: "sage".into(), recorded_tier: Some(18), recorded_rr: Some(29), kills: Some(14), deaths: Some(13), assists: Some(11) },
+        RecordedMatchPlayer { puuid: "p-4".into(), riot_id: Some("Rain#EU".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(39), team: TeamSide::Red, role: ParticipantRole::Player, is_self: false, character_id: "raze".into(), recorded_tier: Some(0), recorded_rr: None, kills: Some(21), deaths: Some(15), assists: Some(4) },
+        RecordedMatchPlayer { puuid: "p-5".into(), riot_id: Some("Moss#FOX".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(81), team: TeamSide::Red, role: ParticipantRole::Player, is_self: false, character_id: "fade".into(), recorded_tier: Some(15), recorded_rr: Some(10), kills: Some(11), deaths: Some(14), assists: Some(8) },
+        RecordedMatchPlayer { puuid: "e-1".into(), riot_id: Some("Ash#AIR".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(94), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "jett".into(), recorded_tier: Some(19), recorded_rr: Some(62), kills: Some(19), deaths: Some(16), assists: Some(3) },
+        RecordedMatchPlayer { puuid: "e-2".into(), riot_id: Some("Mint#EU".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(126), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "cypher".into(), recorded_tier: Some(16), recorded_rr: Some(7), kills: Some(12), deaths: Some(16), assists: Some(5) },
+        RecordedMatchPlayer { puuid: "e-3".into(), riot_id: Some("Sky#RUN".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(211), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "neon".into(), recorded_tier: Some(20), recorded_rr: Some(32), kills: Some(17), deaths: Some(17), assists: Some(4) },
+        RecordedMatchPlayer { puuid: "e-4".into(), riot_id: Some("Cove#EU".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(87), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "harbor".into(), recorded_tier: Some(17), recorded_rr: Some(77), kills: Some(9), deaths: Some(16), assists: Some(6) },
+        RecordedMatchPlayer { puuid: "e-5".into(), riot_id: Some("Byte#BOT".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(142), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "kayo".into(), recorded_tier: Some(18), recorded_rr: Some(25), kills: Some(11), deaths: Some(15), assists: Some(8) },
+    ];
+    vec![
+        RecordedMatch {
+            match_id: "rec-1".into(),
+            self_puuid: "self-1".into(),
+            self_riot_id: "Nova#EUW".into(),
+            map_id: "Ascent".into(),
+            queue_id: "competitive".into(),
+            server_label: "Frankfurt".into(),
+            is_ffa: false,
+            self_team: TeamSide::Red,
+            self_agent_id: "sova".into(),
+            outcome: MatchOutcome::Win,
+            ally_rounds: Some(13),
+            enemy_rounds: Some(9),
+            self_kills: Some(18),
+            self_deaths: Some(12),
+            self_assists: Some(7),
+            started_at: now - 1_800,
+            finalized: true,
+            players: roster_ascent.clone(),
+        },
+        RecordedMatch {
+            match_id: "rec-2".into(),
+            self_puuid: "self-1".into(),
+            self_riot_id: "Nova#EUW".into(),
+            map_id: "Haven".into(),
+            queue_id: "competitive".into(),
+            server_label: "Frankfurt".into(),
+            is_ffa: false,
+            self_team: TeamSide::Blue,
+            self_agent_id: "sage".into(),
+            outcome: MatchOutcome::Loss,
+            ally_rounds: Some(10),
+            enemy_rounds: Some(13),
+            self_kills: Some(13),
+            self_deaths: Some(16),
+            self_assists: Some(5),
+            started_at: now - 5_400,
+            finalized: true,
+            players: roster_ascent.clone(),
+        },
+        RecordedMatch {
+            match_id: "rec-3".into(),
+            self_puuid: "acc-2".into(),
+            self_riot_id: "AltNova#EU".into(),
+            map_id: "Bind".into(),
+            queue_id: "competitive".into(),
+            server_label: "Paris".into(),
+            is_ffa: false,
+            self_team: TeamSide::Red,
+            self_agent_id: "jett".into(),
+            outcome: MatchOutcome::Win,
+            ally_rounds: Some(13),
+            enemy_rounds: Some(7),
+            self_kills: Some(22),
+            self_deaths: Some(10),
+            self_assists: Some(4),
+            started_at: now - 14_400,
+            finalized: true,
+            players: roster_ascent.clone(),
+        },
+        RecordedMatch {
+            match_id: "rec-4".into(),
+            self_puuid: "self-1".into(),
+            self_riot_id: "Nova#EUW".into(),
+            map_id: "Split".into(),
+            queue_id: "competitive".into(),
+            server_label: "Frankfurt".into(),
+            is_ffa: false,
+            self_team: TeamSide::Red,
+            self_agent_id: "fade".into(),
+            outcome: MatchOutcome::Draw,
+            ally_rounds: Some(14),
+            enemy_rounds: Some(14),
+            self_kills: Some(21),
+            self_deaths: Some(19),
+            self_assists: Some(9),
+            started_at: now - 86_400,
+            finalized: true,
+            players: roster_ascent,
+        },
+    ]
+}
+
+fn scene_match_history(s: &mut SpotApp) {
+    scene_menu(s);
+    s.route = Route::MatchHistory;
+    s.recorded_matches = synthetic_recorded_matches();
+    s.selected_recorded_match = None;
+}
+
+fn scene_match_history_detail(s: &mut SpotApp) {
+    scene_match_history(s);
+    s.selected_recorded_match = Some("rec-1:self-1".into());
 }

@@ -46,7 +46,7 @@ fn view_waiting(s: &SpotApp, k: &Kit, m: DensityMetrics, local_alias: Option<&st
     };
 
     let mut actions = row().gap(8.0).child(
-        Button::new("Players / History")
+        Button::new("Players")
             .variant(ButtonVariant::Neutral)
             .on_press(|s: &mut SpotApp| s.route = Route::PlayersHistory)
             .build(k),
@@ -383,6 +383,7 @@ fn view_pregame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     }
 
     col()
+        .max_w(648.0)
         .gap(m.group_gap)
         .child(banner)
         .child(table)
@@ -522,7 +523,11 @@ fn view_ingame(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
         }
     }
 
-    col().gap(m.group_gap).child(banner).child(container)
+    col()
+        .max_w(648.0)
+        .gap(m.group_gap)
+        .child(banner)
+        .child(container)
 }
 
 fn plain_section_header(title: &str, k: &Kit, m: DensityMetrics) -> El {
@@ -599,6 +604,7 @@ fn roster_header_row(k: &Kit, m: DensityMetrics) -> El {
         )
         .child(
             el().grow(1.0)
+                .min_w(0.0)
                 .child(text("Player").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
         .child(
@@ -794,7 +800,7 @@ fn roster_player_row(
             s.open_inspector(puuid.clone());
         })
         .child(agent_cell)
-        .child(el().grow(1.0).child(name_row))
+        .child(el().grow(1.0).min_w(0.0).child(name_row))
         .child(current_cell)
         .child(rr_cell)
         .child(peak_cell)

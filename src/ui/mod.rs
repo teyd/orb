@@ -3,6 +3,7 @@ pub mod directories;
 pub mod friends;
 pub mod inspector;
 pub mod live_match;
+pub mod match_history;
 pub mod settings;
 pub mod shop;
 pub mod state;
@@ -24,12 +25,13 @@ use crate::ui::directories::{view_dodge_list, view_players_history};
 use crate::ui::friends::view_friends;
 use crate::ui::inspector::view_inspector;
 use crate::ui::live_match::view_live_match;
+use crate::ui::match_history::view_match_history;
 use crate::ui::settings::view_settings;
 use crate::ui::shop::view_shop;
 use crate::ui::state::{Route, SpotApp};
 use crate::ui::theme::{
-    DensityMetrics, ICON_ACCOUNTS, ICON_FLAG, ICON_FRIENDS, ICON_LIVE, ICON_SHOP, ICON_USERS,
-    selected_row_bg, spot_kit, ui_medium_style, ui_style,
+    DensityMetrics, ICON_ACCOUNTS, ICON_FLAG, ICON_FRIENDS, ICON_HISTORY, ICON_LIVE, ICON_SHOP,
+    ICON_USERS, spot_kit, ui_medium_style, ui_style,
 };
 
 pub fn setup(s: &mut SpotApp, waker: Waker) {
@@ -122,6 +124,10 @@ pub fn on_key(s: &mut SpotApp, ev: &KeyEvent, _tx: &mut Tx) -> bool {
             s.inspector = None;
             return true;
         }
+        if s.route == Route::MatchHistory && s.selected_recorded_match.is_some() {
+            s.selected_recorded_match = None;
+            return true;
+        }
     }
     false
 }
@@ -141,6 +147,7 @@ pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
 
     let main_route = match s.route {
         Route::LiveMatch => view_live_match(s, &k, m),
+        Route::MatchHistory => view_match_history(s, &k, m),
         Route::DodgeList if s.settings.dodge_list_enabled => view_dodge_list(s, &k, m),
         Route::DodgeList => view_live_match(s, &k, m),
         Route::PlayersHistory => view_players_history(s, &k, m),
@@ -236,8 +243,9 @@ pub fn view(s: &SpotApp, cx: &mut Cx<SpotApp>) -> El {
 fn view_panel_header(s: &SpotApp, k: &Kit) -> El {
     let route_title = match s.route {
         Route::LiveMatch => "Live Match",
+        Route::MatchHistory => "Match History",
         Route::DodgeList => "Dodge List",
-        Route::PlayersHistory => "Players / History",
+        Route::PlayersHistory => "Players",
         Route::Shop => "Shop",
         Route::Friends => "Friends",
         Route::Accounts => "Accounts",
@@ -298,6 +306,14 @@ fn view_sidebar(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
             Route::LiveMatch,
             k,
             m,
+        ))
+        .child(nav_item(
+            "Match History",
+            &ICON_HISTORY,
+            s.route == Route::MatchHistory,
+            Route::MatchHistory,
+            k,
+            m,
         ));
     if s.settings.dodge_list_enabled {
         top = top.child(nav_item(
@@ -311,7 +327,7 @@ fn view_sidebar(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     }
     top = top
         .child(nav_item(
-            "Players / History",
+            "Players",
             &ICON_USERS,
             s.route == Route::PlayersHistory,
             Route::PlayersHistory,
@@ -394,7 +410,7 @@ fn nav_item(
     m: DensityMetrics,
 ) -> El {
     let fg = if active { k.c.text_base } else { k.c.text_muted };
-    row()
+    let mut item = row()
         .key(format!("nav-{label}"))
         .h(m.nav_h)
         .px(10.0)
@@ -402,11 +418,10 @@ fn nav_item(
         .radius(k.radius.lg)
         .center_y()
         .fill(if active {
-            selected_row_bg(k)
+            k.c.pressed
         } else {
             Color::TRANSPARENT
         })
-        .hover(k.c.hover)
         .on_press(move |s: &mut SpotApp| navigate_to(s, target))
         .child(icon(glyph, 15.0).color(fg))
         .child(
@@ -417,5 +432,9 @@ fn nav_item(
                     ui_style(k, 13.0)
                 })
                 .color(fg),
-        )
+        );
+    if !active {
+        item = item.hover(k.c.hover);
+    }
+    item
 }

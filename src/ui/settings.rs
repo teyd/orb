@@ -8,38 +8,37 @@ use crate::models::{ExternalTool, UiDensity, WindowMaterial, validate_url_templa
 use crate::platform;
 use crate::riot::RiotCommand;
 use crate::ui::state::{Route, SettingsCategory, SpotApp, ToolEditorState};
-use crate::ui::theme::{
-    DensityMetrics, mono_style, selected_row_bg, ui_medium_style, ui_style,
-};
+use crate::ui::theme::{DensityMetrics, mono_style, ui_medium_style, ui_style};
 
 pub fn view_settings(s: &SpotApp, k: &Kit, m: DensityMetrics) -> El {
     let mut cat_list = col().w(172.0).gap(2.0);
     for cat in SettingsCategory::ALL {
         let active = s.settings_category == cat;
-        cat_list = cat_list.child(
-            row()
-                .key(format!("settings-cat-{}", cat.label()))
-                .h(m.nav_h)
-                .px(10.0)
-                .radius(k.radius.md)
-                .center_y()
-                .fill(if active {
-                    selected_row_bg(k)
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover(k.c.hover)
-                .on_press(move |s: &mut SpotApp| s.settings_category = cat)
-                .child(
-                    text(cat.label())
-                        .font(if active {
-                            ui_medium_style(k, 13.0)
-                        } else {
-                            ui_style(k, 13.0)
-                        })
-                        .color(if active { k.c.text_base } else { k.c.text_muted }),
-                ),
-        );
+        let mut item = row()
+            .key(format!("settings-cat-{}", cat.label()))
+            .h(m.nav_h)
+            .px(10.0)
+            .radius(k.radius.md)
+            .center_y()
+            .fill(if active {
+                k.c.pressed
+            } else {
+                Color::TRANSPARENT
+            })
+            .on_press(move |s: &mut SpotApp| s.settings_category = cat)
+            .child(
+                text(cat.label())
+                    .font(if active {
+                        ui_medium_style(k, 13.0)
+                    } else {
+                        ui_style(k, 13.0)
+                    })
+                    .color(if active { k.c.text_base } else { k.c.text_muted }),
+            );
+        if !active {
+            item = item.hover(k.c.hover);
+        }
+        cat_list = cat_list.child(item);
     }
 
     let detail = match s.settings_category {
