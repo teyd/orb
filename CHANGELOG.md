@@ -1,3 +1,9 @@
+## Orb 0.4.3
+
+### privacy
+
+- Twitch live detection is off by default. Streamer Mode stays on by default. Explicit preferences in existing configurations are preserved.
+
 ## Orb 0.4.2
 
 ### new

@@ -35,6 +35,6 @@ Search recorded matches by map or player across your accounts. Check daily offer
 
 ## Privacy
 
-Streamer Mode is respected by default. Player notes and recorded matches stay on this PC. You can turn off Twitch detection and account management in **Settings → Features**.
+Streamer Mode is on by default. Player notes and recorded matches stay on this PC. Manage optional features in **Settings → Features**.
 
 Built with Rust and [Rune](https://github.com/anomalyco/rune). Independent project, unaffiliated with Riot Games.
