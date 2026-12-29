@@ -1061,10 +1061,11 @@ const UPSERT_PLAYER_SQL: &str = "
         tag_line  = CASE WHEN excluded.tag_line  != '' THEN excluded.tag_line  ELSE players.tag_line  END,
         last_incognito = COALESCE(?4, players.last_incognito),
         last_seen_at   = MAX(players.last_seen_at, excluded.last_seen_at)
-    WHERE (excluded.game_name != '' AND players.game_name != excluded.game_name)
+    WHERE excluded.last_seen_at >= players.last_seen_at
+      AND ((excluded.game_name != '' AND players.game_name != excluded.game_name)
        OR (excluded.tag_line  != '' AND players.tag_line  != excluded.tag_line)
        OR players.last_incognito != ?4
-       OR excluded.last_seen_at > players.last_seen_at
+       OR excluded.last_seen_at > players.last_seen_at)
 ";
 
 const UPSERT_ALIAS_SQL: &str = "

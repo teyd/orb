@@ -1062,8 +1062,15 @@ impl AppState {
                         self.twitch_streams.clear();
                         self.twitch_checked_keys.clear();
                         self.toast_message = None;
+                        self.rate_limit_banner = None;
                         self.live_match = None;
                         self.notified_match_keys.clear();
+                    }
+                    if !matches!(phase, GamePhase::PreGame | GamePhase::InGame) {
+                        self.live_match = None;
+                        self.notified_match_keys.clear();
+                        self.twitch_checked_keys.clear();
+                        self.twitch_streams.clear();
                     }
                     self.phase = phase.clone();
                     if let Some(p) = self_puuid {
@@ -1111,6 +1118,9 @@ impl AppState {
                     self.trigger_twitch_check_for_live_match();
                 }
                 RiotEvent::MatchUpdated(snap) => {
+                    if !matches!(self.phase, GamePhase::PreGame | GamePhase::InGame) {
+                        continue;
+                    }
                     if self.live_match.as_ref().is_none_or(|old| old.match_id != snap.match_id) {
                         self.twitch_checked_keys.clear();
                         self.twitch_streams.clear();
@@ -1141,11 +1151,14 @@ impl AppState {
                     }
                 }
                 RiotEvent::PlayerRankLoaded {
+                    match_id,
                     puuid,
                     current,
                     peak,
                 } => {
-                    if let Some(lm) = &mut self.live_match {
+                    if let Some(lm) = &mut self.live_match
+                        && lm.match_id == match_id
+                    {
                         for p in &mut lm.players {
                             if p.puuid.eq_ignore_ascii_case(&puuid) {
                                 p.current_rank = current.clone();
@@ -1242,6 +1255,9 @@ impl AppState {
                 }
                 RiotEvent::RateLimitNotice(secs) => {
                     self.rate_limit_banner = secs;
+                    if secs.is_none() && let Some(ins) = &mut self.inspector {
+                        ins.rate_limited_secs = None;
+                    }
                 }
                 RiotEvent::LocalDirectoriesChanged => {
                     self.reload_directories();
@@ -1326,6 +1342,7 @@ fn rank_batch_preserves_match_identity_and_final_results() {
         player.recorded_tier = Some(rank.tier);
         player.recorded_rr = rank.rr;
         events.push(RiotEvent::PlayerRankLoaded {
+            match_id: expected.match_id.clone(),
             puuid: player.puuid.clone(),
             current: Some(rank.clone()),
             peak: None,

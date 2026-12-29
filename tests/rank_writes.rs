@@ -37,6 +37,7 @@ fn rank_writes() {
         }
         s.recorded_matches = conn.list_recorded_matches(200).unwrap();
     }
+    let match_id = s.live_match.as_ref().unwrap().match_id.clone();
     let queue = Arc::new(Mutex::new(Vec::new()));
     s.events = Some(queue.clone());
     let mut timings = [Vec::new(), Vec::new(), Vec::new()];
@@ -56,6 +57,7 @@ fn rank_writes() {
                     s.record_live_match_snapshot();
                 } else {
                     queue.lock().unwrap().push(RiotEvent::PlayerRankLoaded {
+                        match_id: match_id.clone(),
                         puuid: p.puuid.clone(),
                         current: Some(rank),
                         peak: None,

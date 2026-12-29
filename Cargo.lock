@@ -988,7 +988,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "orb"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1003,6 +1003,8 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "tear-host",
+ "tear-pbt",
  "thiserror",
  "tokio",
  "tokio-tungstenite",
@@ -2369,6 +2371,55 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.12",
+]
+
+[[package]]
+name = "tear-host"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=0aba926836a99501ceed43376ae040680f3199b1#0aba926836a99501ceed43376ae040680f3199b1"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tear-protocol",
+]
+
+[[package]]
+name = "tear-pbt"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=0aba926836a99501ceed43376ae040680f3199b1#0aba926836a99501ceed43376ae040680f3199b1"
+dependencies = [
+ "serde_json",
+ "tear-pbt-core",
+ "tear-pbt-macros",
+]
+
+[[package]]
+name = "tear-pbt-core"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=0aba926836a99501ceed43376ae040680f3199b1#0aba926836a99501ceed43376ae040680f3199b1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tear-pbt-macros"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=0aba926836a99501ceed43376ae040680f3199b1#0aba926836a99501ceed43376ae040680f3199b1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.12",
+]
+
+[[package]]
+name = "tear-protocol"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=0aba926836a99501ceed43376ae040680f3199b1#0aba926836a99501ceed43376ae040680f3199b1"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

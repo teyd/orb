@@ -1,6 +1,6 @@
 [package]
 name = "orb"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2024"
 description = "Native Windows Valorant companion application built with Rune"
 
@@ -110,3 +110,8 @@ opt-level = 3
 
 [build-dependencies]
 winresource = { version = "0.1.34", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "0aba926836a99501ceed43376ae040680f3199b1" }
+tear-host = { git = "https://github.com/anomalyco/tear", rev = "0aba926836a99501ceed43376ae040680f3199b1" }

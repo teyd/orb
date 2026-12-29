@@ -27,7 +27,10 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Test without optimizing dependencies
-        run: cargo test --profile ci-test --lib --test sqlite_migrations --locked
+        run: cargo test --profile ci-test --lib --test sqlite_migrations --test tear_properties --locked
+      - name: Run deterministic Tear session model
+        shell: pwsh
+        run: ./scripts/test-sessions.ps1 -Runs 200
 
   build-windows:
     name: Build & Package Orb (Windows x64)
