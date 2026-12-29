@@ -7,6 +7,7 @@ pub mod platform;
 pub mod riot;
 pub mod storage;
 pub mod ui;
+pub mod updater;
 
 pub mod migration;
 pub const APP_NAME: &str = "Orb";

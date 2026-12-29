@@ -18,8 +18,34 @@ pub fn view_accounts(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 }
 
 fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
-    let is_connected = s.self_puuid.is_some() && !matches!(s.phase, GamePhase::WaitingForRiot);
-    let mut header = row()
+    let is_connected = s.self_puuid.is_some();
+    let mut header_actions = row().gap(8.0).center_y();
+    if !s.valorant_running {
+        header_actions = header_actions.child(
+            Button::new("Add Account")
+                .variant(ButtonVariant::Neutral)
+                .on_press(|s: &mut AppState| {
+                    if let Some(tx) = &s.cmd_tx {
+                        let _ = tx.send(RiotCommand::AddAccount);
+                    }
+                })
+                .build(k),
+        );
+    }
+    if is_connected {
+        header_actions = header_actions.child(
+            Button::new("Save Current Account")
+                .variant(ButtonVariant::Contrast)
+                .on_press(|s: &mut AppState| {
+                    if let Some(tx) = &s.cmd_tx {
+                        let _ = tx.send(RiotCommand::SaveCurrentAccount);
+                    }
+                })
+                .build(k),
+        );
+    }
+
+    let header = row()
         .justify_between()
         .center_y()
         .child(
@@ -31,24 +57,12 @@ fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         .color(k.c.text_base),
                 )
                 .child(
-                    text("Local Riot Client sessions encrypted with Windows DPAPI. Orb never stores passwords.")
+                    text("Local Riot Client sessions encrypted with Windows DPAPI. Use Add Account instead of Sign Out.")
                         .font(ui_style(k, 12.0))
                         .color(k.c.text_faint),
                 ),
-        );
-
-    if is_connected {
-        header = header.child(
-            Button::new("Save Current Account")
-                .variant(ButtonVariant::Contrast)
-                .on_press(|s: &mut AppState| {
-                    if let Some(tx) = &s.cmd_tx {
-                        let _ = tx.send(RiotCommand::SaveCurrentAccount);
-                    }
-                })
-                .build(k),
-        );
-    }
+        )
+        .child(header_actions);
 
     let mut section = col().gap(10.0).child(header);
 
@@ -155,17 +169,12 @@ fn account_row(s: &AppState, acct: &SavedAccount, k: &Kit, m: DensityMetrics) ->
     let puuid_switch = acct.puuid.clone();
     let can_switch = acct.has_session && !is_current && !s.valorant_running;
     let action_btn = if can_switch {
-        Button::new(if s.settings.launch_valorant_on_switch {
-            "Switch & Play VALORANT"
-        } else {
-            "Switch & Open Riot Client"
-        })
+        Button::new("Switch")
             .variant(ButtonVariant::Neutral)
             .on_press(move |s: &mut AppState| {
                 if let Some(tx) = &s.cmd_tx {
                     let _ = tx.send(RiotCommand::SwitchAccount {
                         target_puuid: puuid_switch.clone(),
-                        launch_valorant: s.settings.launch_valorant_on_switch,
                     });
                 }
             })
@@ -212,5 +221,5 @@ fn account_row(s: &AppState, acct: &SavedAccount, k: &Kit, m: DensityMetrics) ->
                 .child(text(lvl_str).font(tabular_style(k, 12.0)).color(k.c.text_faint)),
         )
         .child(el().w(96.0).child(status_badge))
-        .child(el().w(174.0).child(action_btn))
+        .child(el().w(84.0).child(action_btn))
 }

@@ -95,7 +95,6 @@ pub fn build_ai_agent_prompt(config_path: &str) -> String {
          \n\
          Top-level keys:\n\
          - `account_manager_enabled`: bool (default true, disable account management without deleting saved accounts)\n\
-         - `launch_valorant_on_switch`: bool (default true, false opens only Riot Client)\n\
          - `autostart`: bool (launch Orb on Windows sign-in)\n\
          - `start_minimized`: bool (start minimized to system tray)\n\
          - `diagnostic_logging`: optional bool (defaults on in debug builds only)\n\

@@ -358,7 +358,7 @@ fn view_features(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .child(depth_btn(20, s.settings.match_history_depth == 20, k)),
         );
 
-    let mut accounts = col().gap(10.0).child(setting_toggle_row(
+    let accounts = col().gap(10.0).child(setting_toggle_row(
         "Account Manager",
         "Save and switch Riot accounts. Turning this off keeps saved accounts on this PC.",
         s.settings.account_manager_enabled,
@@ -370,20 +370,6 @@ fn view_features(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         },
         k,
     ));
-    if s.settings.account_manager_enabled {
-        accounts = accounts.child(el().h(0.5).fill(k.c.border_muted)).child(
-            setting_toggle_row(
-                "Launch VALORANT after switching accounts",
-                "Turn off to open only the Riot Client.",
-                s.settings.launch_valorant_on_switch,
-                |s: &mut AppState| {
-                    s.settings.launch_valorant_on_switch = !s.settings.launch_valorant_on_switch;
-                    s.persist_settings();
-                },
-                k,
-            )
-        );
-    }
 
     settings_card(
         "Features",
@@ -719,27 +705,66 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                                 .color(k.c.text_base),
                         )
                         .child(
-                            text(&s.update_status)
+                            text(s.update_state.summary_text())
                                 .font(ui_style(k, 12.0))
                                 .color(k.c.text_muted),
                         ),
                 )
-                .child(
-                    Button::new("Check for Updates")
+                .child(match &s.update_state {
+                    crate::updater::UpdateState::Checking => Button::new("Checking…")
+                        .variant(ButtonVariant::Neutral)
+                        .build(k),
+                    crate::updater::UpdateState::Available {
+                        installed: true, ..
+                    } => Button::new("Download Update")
                         .variant(ButtonVariant::Contrast)
                         .on_press(|s: &mut AppState| {
-                            s.update_status = "Checking for updates…".to_string();
                             if let Some(tx) = &s.cmd_tx {
-                                let _ = tx.send(RiotCommand::CheckUpdates);
-                            } else {
-                                s.update_status = format!(
-                                    "Up to date ({} · unpackaged build)",
-                                    env!("CARGO_PKG_VERSION")
-                                );
+                                let _ = tx.send(RiotCommand::DownloadUpdate);
                             }
                         })
                         .build(k),
-                ),
+                    crate::updater::UpdateState::Available {
+                        installed: false, ..
+                    } => Button::new("Open Releases")
+                        .variant(ButtonVariant::Contrast)
+                        .on_press(|s: &mut AppState| {
+                            if let Err(e) =
+                                crate::platform::open_external_url(crate::updater::RELEASES_PAGE_URL)
+                            {
+                                s.toast_message = Some(e);
+                            }
+                        })
+                        .build(k),
+                    crate::updater::UpdateState::Downloading { percent, .. } => {
+                        Button::new(format!("Downloading {percent}%"))
+                            .variant(ButtonVariant::Neutral)
+                            .build(k)
+                    }
+                    crate::updater::UpdateState::ReadyToRestart { .. } => {
+                        Button::new("Restart to Update")
+                            .variant(ButtonVariant::Contrast)
+                            .on_press(|s: &mut AppState| {
+                                if let Some(tx) = &s.cmd_tx {
+                                    let _ = tx.send(RiotCommand::ApplyUpdate);
+                                }
+                            })
+                            .build(k)
+                    }
+                    crate::updater::UpdateState::Idle
+                    | crate::updater::UpdateState::UpToDate
+                    | crate::updater::UpdateState::Error(_) => Button::new("Check for Updates")
+                        .variant(ButtonVariant::Contrast)
+                        .on_press(|s: &mut AppState| {
+                            s.update_state = crate::updater::UpdateState::Checking;
+                            if let Some(tx) = &s.cmd_tx {
+                                let _ = tx.send(RiotCommand::CheckUpdates);
+                            } else {
+                                s.update_state = crate::updater::UpdateState::UpToDate;
+                            }
+                        })
+                        .build(k),
+                }),
             row()
                 .justify_between()
                 .center_y()

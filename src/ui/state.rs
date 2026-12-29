@@ -179,7 +179,7 @@ pub struct AppState {
     pub toast_message: Option<String>,
     pub undo_dodge: Option<DodgeEntry>,
     pub rate_limit_banner: Option<u64>,
-    pub update_status: String,
+    pub update_state: crate::updater::UpdateState,
     pub config_path_display: String,
     pub db_path_display: String,
     pub notified_match_keys: HashSet<String>,
@@ -286,7 +286,7 @@ impl AppState {
             toast_message: None,
             undo_dodge: None,
             rate_limit_banner: None,
-            update_status: format!("Up to date ({})", env!("CARGO_PKG_VERSION")),
+            update_state: crate::updater::UpdateState::Idle,
             config_path_display,
             db_path_display,
             notified_match_keys: HashSet::new(),
@@ -1277,6 +1277,9 @@ impl AppState {
                         self.toast_message = Some("Reloaded config.toml".to_string());
                     }
                 }
+                RiotEvent::UpdateStatus(state) => {
+                    self.update_state = state;
+                }
                 RiotEvent::StatusMessage(msg) => {
                     self.toast_message = Some(msg);
                 }
@@ -1417,10 +1420,6 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
     }),
     ("friends", scene_friends),
     ("accounts", scene_accounts),
-    ("accounts_client_only", |s| {
-        scene_accounts(s);
-        s.settings.launch_valorant_on_switch = false;
-    }),
     ("accounts_logout", scene_accounts_logout),
     ("dodge_list", scene_dodge_list),
     ("settings", scene_settings_links),

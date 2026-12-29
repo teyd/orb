@@ -710,6 +710,27 @@ impl Storage {
         Ok(())
     }
 
+    pub fn clear_account_session(&self, puuid: &str) -> Result<bool> {
+        let mut stmt = self.conn.prepare_cached(
+            "UPDATE accounts SET session_blob_dpapi = NULL, session_saved_at = NULL WHERE LOWER(puuid) = LOWER(?1) AND session_blob_dpapi IS NOT NULL",
+        )?;
+        let changed = stmt.execute(params![puuid])?;
+        Ok(changed > 0)
+    }
+
+    pub fn update_account_session_if_saved(
+        &self,
+        puuid: &str,
+        session_blob_dpapi: &[u8],
+        now: i64,
+    ) -> Result<bool> {
+        let mut stmt = self.conn.prepare_cached(
+            "UPDATE accounts SET session_blob_dpapi = ?2, session_saved_at = ?3, last_used_at = MAX(last_used_at, ?3) WHERE LOWER(puuid) = LOWER(?1)",
+        )?;
+        let changed = stmt.execute(params![puuid, session_blob_dpapi, now])?;
+        Ok(changed > 0)
+    }
+
     /// Store an immutable Riot match-details JSON payload compressed with zstd.
     pub fn put_match_payload(
         &self,

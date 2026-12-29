@@ -283,28 +283,93 @@ pub fn riot_private_settings_path() -> std::path::PathBuf {
         .join("RiotGamesPrivateSettings.yaml")
 }
 
-/// Returns true if `RiotGamesPrivateSettings.yaml` contains either Riot Client's modern PSL
-/// OAuth persisted session (`refresh_token` / `id_token`) or legacy `ssid` session cookies.
-pub fn has_persisted_riot_session(yaml: &str) -> bool {
-    if yaml.contains("ssid") {
-        return true;
-    }
-    yaml.lines().any(|line| {
-        let trimmed = line.trim();
-        for key in ["refresh_token:", "id_token:"] {
-            if let Some(rest) = trimmed.strip_prefix(key) {
-                let val = rest.trim().trim_matches('"').trim_matches('\'');
-                if !val.is_empty() && val != "null" && val != "~" {
-                    return true;
-                }
-            }
-        }
-        false
-    })
+pub fn riot_lockfile_path() -> std::path::PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    base.join("Riot Games")
+        .join("Riot Client")
+        .join("Config")
+        .join("lockfile")
 }
 
-/// Read Riot Client's `RiotGamesPrivateSettings.yaml` and verify it contains a persisted session.
-pub fn snapshot_riot_private_settings() -> Result<Vec<u8>, String> {
+const RIOT_CLIENT_PROCS: &[&str] = &[
+    "RiotClientServices.exe",
+    "Riot Client.exe",
+    "RiotClientUx.exe",
+    "RiotClientUxRender.exe",
+    "RiotClientCrashHandler.exe",
+];
+
+fn parse_yaml_scalar(raw: &str) -> Option<&str> {
+    let val = raw.trim().trim_matches('"').trim_matches('\'');
+    if val.is_empty() || val.eq_ignore_ascii_case("null") || val == "~" {
+        None
+    } else {
+        Some(val)
+    }
+}
+
+/// Returns true if `RiotGamesPrivateSettings.yaml` contains either Riot Client's modern PSL
+/// OAuth `refresh_token` or a non-empty legacy `ssid` session cookie.
+pub fn has_persisted_riot_session(yaml: &str) -> bool {
+    let mut in_ssid_cookie = false;
+    for line in yaml.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("refresh_token:") {
+            if parse_yaml_scalar(rest).is_some() {
+                return true;
+            }
+        }
+        if let Some(rest) = trimmed.strip_prefix("- name:").or_else(|| trimmed.strip_prefix("name:")) {
+            in_ssid_cookie = parse_yaml_scalar(rest).is_some_and(|v| v == "ssid");
+            continue;
+        }
+        if in_ssid_cookie {
+            if trimmed.starts_with('-') {
+                in_ssid_cookie = false;
+            } else if let Some(rest) = trimmed.strip_prefix("value:") {
+                if parse_yaml_scalar(rest).is_some() {
+                    return true;
+                }
+                in_ssid_cookie = false;
+            }
+        }
+    }
+    false
+}
+
+/// Extract the account PUUID (`sub`) from `RiotGamesPrivateSettings.yaml` when present.
+pub fn extract_session_puuid(yaml: &str) -> Option<String> {
+    let mut in_sub_cookie = false;
+    for line in yaml.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("- name:").or_else(|| trimmed.strip_prefix("name:")) {
+            in_sub_cookie = parse_yaml_scalar(rest).is_some_and(|v| v == "sub");
+            continue;
+        }
+        if in_sub_cookie {
+            if trimmed.starts_with('-') {
+                in_sub_cookie = false;
+            } else if let Some(rest) = trimmed.strip_prefix("value:") {
+                return parse_yaml_scalar(rest).map(|s| s.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Check whether Riot Client currently has a persisted session written on disk.
+pub fn has_persisted_riot_session_on_disk() -> bool {
+    let Ok(bytes) = std::fs::read(riot_private_settings_path()) else {
+        return false;
+    };
+    has_persisted_riot_session(&String::from_utf8_lossy(&bytes))
+}
+
+/// Read Riot Client's `RiotGamesPrivateSettings.yaml`, verify it contains a persisted session,
+/// and verify its `sub` PUUID matches `expected_puuid` when present.
+pub fn snapshot_riot_private_settings(expected_puuid: Option<&str>) -> Result<Vec<u8>, String> {
     let path = riot_private_settings_path();
     let bytes = std::fs::read(&path)
         .map_err(|e| format!("Failed to read RiotGamesPrivateSettings.yaml: {e}"))?;
@@ -314,6 +379,11 @@ pub fn snapshot_riot_private_settings() -> Result<Vec<u8>, String> {
             "No persisted session found. Sign in to Riot Client with \"Stay signed in\" checked first."
                 .to_string(),
         );
+    }
+    if let (Some(expected), Some(actual)) = (expected_puuid, extract_session_puuid(&text))
+        && !actual.eq_ignore_ascii_case(expected)
+    {
+        return Err("Riot Client disk session belongs to a different account.".to_string());
     }
     Ok(bytes)
 }
@@ -341,40 +411,129 @@ pub fn resolve_riot_client_exe() -> std::path::PathBuf {
     std::path::PathBuf::from(r"C:\Riot Games\Riot Client\RiotClientServices.exe")
 }
 
-fn launch_args(launch_valorant: bool) -> &'static [&'static str] {
-    if launch_valorant {
-        &["--launch-product=valorant", "--launch-patchline=live"]
-    } else {
-        &[]
+/// Terminate all running processes matching any of `exe_names` using native Win32 APIs
+/// (`CreateToolhelp32Snapshot` + `OpenProcess` + `TerminateProcess` + `WaitForSingleObject`).
+/// Never spawns `taskkill.exe` or any console window.
+pub fn terminate_processes_native(exe_names: &[&str]) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
+            WaitForSingleObject,
+        };
+
+        #[inline]
+        fn utf16_eq_ascii_ignore_case(wide: &[u16], ascii: &str) -> bool {
+            let bytes = ascii.as_bytes();
+            if wide.len() != bytes.len() {
+                return false;
+            }
+            wide.iter().zip(bytes.iter()).all(|(&w, &b)| {
+                w <= 0x7F && (w as u8).eq_ignore_ascii_case(&b)
+            })
+        }
+
+        // SAFETY: Standard Win32 ToolHelp enumeration and process termination; all handles closed.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE {
+                return;
+            }
+            let mut pids = Vec::new();
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            if Process32FirstW(snap, &mut entry) != 0 {
+                loop {
+                    let len = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let wide = &entry.szExeFile[..len];
+                    if exe_names.iter().any(|&name| utf16_eq_ascii_ignore_case(wide, name)) {
+                        pids.push(entry.th32ProcessID);
+                    }
+                    if Process32NextW(snap, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+
+            let mut handles = Vec::with_capacity(pids.len());
+            for pid in pids {
+                let h = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
+                if !h.is_null() {
+                    let _ = TerminateProcess(h, 1);
+                    handles.push(h);
+                }
+            }
+            for h in handles {
+                let _ = WaitForSingleObject(h, 4000);
+                CloseHandle(h);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe_names;
     }
 }
 
-/// Switch accounts and start Riot Client with the selected launch target.
-/// Refuses to run if VALORANT is currently active.
-pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8], launch_valorant: bool) -> Result<(), String> {
-    if is_valorant_running() {
-        return Err("Close VALORANT before switching accounts.".to_string());
-    }
-
-    // Close Riot Client processes cleanly before swapping session YAML.
-    for proc_name in [
-        "RiotClientServices.exe",
-        "RiotClientUx.exe",
-        "RiotClientUxRender.exe",
-        "RiotClientCrashHandler.exe",
-    ] {
-        let _ = Command::new("taskkill")
-            .args(["/F", "/IM", proc_name])
-            .output();
-    }
-
-    // Wait up to 4s for RiotClientServices.exe to exit so it doesn't overwrite our YAML.
-    for _ in 0..20 {
-        if !is_process_running("RiotClientServices.exe") {
+fn close_riot_client_completely() -> Result<(), String> {
+    // Two passes catch Electron child helpers respawned during shutdown.
+    for _ in 0..2 {
+        terminate_processes_native(RIOT_CLIENT_PROCS);
+        if !is_any_process_running(RIOT_CLIENT_PROCS) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
+
+    for _ in 0..25 {
+        if !is_any_process_running(RIOT_CLIENT_PROCS) {
+            let _ = std::fs::remove_file(riot_lockfile_path());
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+
+    Err("Riot Client is still running. Close it and try again.".to_string())
+}
+
+/// Launch `RiotClientServices.exe` cleanly with zero console window flash.
+pub fn launch_riot_client() -> Result<(), String> {
+    let exe = resolve_riot_client_exe();
+    let mut cmd = Command::new(&exe);
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    }
+    cmd.spawn()
+        .map_err(|e| format!("Failed to launch Riot Client ({}): {e}", exe.display()))?;
+    Ok(())
+}
+
+/// Switch accounts and open Riot Client. Refuses to run if VALORANT is currently active.
+pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8]) -> Result<(), String> {
+    if is_valorant_running() {
+        return Err("Close VALORANT before switching accounts.".to_string());
+    }
+
+    close_riot_client_completely()?;
 
     let target = riot_private_settings_path();
     if let Some(parent) = target.parent() {
@@ -390,12 +549,26 @@ pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8], launch_valorant: bo
         let _ = std::fs::remove_file(&tmp);
     }
 
-    let exe = resolve_riot_client_exe();
-    Command::new(&exe)
-        .args(launch_args(launch_valorant))
-        .spawn()
-        .map_err(|e| format!("Failed to launch Riot Client ({}): {e}", exe.display()))?;
-    Ok(())
+    launch_riot_client()
+}
+
+/// Close Riot Client natively, clear only the local `RiotGamesPrivateSettings.yaml` (never
+/// clicking Sign Out so the previous account's server-side session stays valid), and open Riot
+/// Client at the sign-in screen to add another account.
+pub fn prepare_clean_riot_login() -> Result<(), String> {
+    if is_valorant_running() {
+        return Err("Close VALORANT before adding another account.".to_string());
+    }
+
+    close_riot_client_completely()?;
+
+    let target = riot_private_settings_path();
+    if target.exists() {
+        std::fs::remove_file(&target)
+            .map_err(|e| format!("Failed to clear local Riot Client session: {e}"))?;
+    }
+
+    launch_riot_client()
 }
 
 /// Configure Windows sign-in autostart via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
@@ -603,19 +776,6 @@ pub fn acquire_single_instance_guard() -> bool {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn account_switch_defaults_to_valorant_and_remembers_client_only() {
-        let mut settings: crate::models::AppSettings = toml::from_str("autostart = false").unwrap();
-        assert_eq!(
-            super::launch_args(settings.launch_valorant_on_switch),
-            &["--launch-product=valorant", "--launch-patchline=live"]
-        );
-        settings.launch_valorant_on_switch = false;
-        let saved = toml::to_string(&settings).unwrap();
-        let restored: crate::models::AppSettings = toml::from_str(&saved).unwrap();
-        assert!(super::launch_args(restored.launch_valorant_on_switch).is_empty());
-    }
-
     use super::*;
 
     #[test]
@@ -630,8 +790,21 @@ riot-login:
 "#;
         assert!(has_persisted_riot_session(modern));
 
-        let legacy = "riot-login:\n  persist:\n    session:\n      cookies:\n        - name: ssid\n";
-        assert!(has_persisted_riot_session(legacy));
+        let id_token_only = r#"
+psl:
+    authorization:
+        riot-client:
+            id_token: "eyJhbGciOiJSUzI1NiJ9.id"
+            refresh_token: ""
+"#;
+        assert!(!has_persisted_riot_session(id_token_only));
+
+        let legacy_valid = "riot-login:\n  persist:\n    session:\n      cookies:\n        - name: ssid\n          value: \"abc123\"\n        - name: sub\n          value: \"puuid-123\"\n";
+        assert!(has_persisted_riot_session(legacy_valid));
+        assert_eq!(extract_session_puuid(legacy_valid).as_deref(), Some("puuid-123"));
+
+        let legacy_empty = "riot-login:\n  persist:\n    session:\n      cookies:\n        - name: ssid\n          value: \"\"\n";
+        assert!(!has_persisted_riot_session(legacy_empty));
 
         let signed_out = "psl:\n  authorization:\n    riot-client:\n      refresh_token: \"\"\n";
         assert!(!has_persisted_riot_session(signed_out));

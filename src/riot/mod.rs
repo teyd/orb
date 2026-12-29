@@ -74,10 +74,13 @@ pub enum RiotCommand {
     LoadShop(String),
     LoadFriends,
     SaveCurrentAccount,
-    SwitchAccount { target_puuid: String, launch_valorant: bool },
+    SwitchAccount { target_puuid: String },
+    AddAccount,
     DeleteSavedAccount(String),
     RefreshStaticData,
     CheckUpdates,
+    DownloadUpdate,
+    ApplyUpdate,
     SetTrackRenames(bool),
     SetAccountManager(bool),
     CheckTwitchStreams(Vec<(String, String, String)>),
@@ -138,6 +141,7 @@ pub enum RiotEvent {
     RateLimitNotice(Option<u64>),
     LocalDirectoriesChanged,
     ConfigReloaded(AppSettings),
+    UpdateStatus(crate::updater::UpdateState),
     StatusMessage(String),
 }
 
@@ -525,6 +529,15 @@ async fn run_service_loop(
     let catalog_sync_timer = tokio::time::sleep(Duration::from_millis(1200));
     tokio::pin!(catalog_sync_timer);
 
+    // One-shot silent update check 8s after boot so startup stays fast.
+    let mut update_check_done = false;
+    let update_check_timer = tokio::time::sleep(Duration::from_secs(8));
+    tokio::pin!(update_check_timer);
+    let pending_update_info: Arc<Mutex<Option<velopack::UpdateInfo>>> =
+        Arc::new(Mutex::new(None));
+    let mut last_active_puuid: Option<String> = None;
+    let mut pending_switch: Option<(String, Instant)> = None;
+
     // Adaptive disconnected polling: 3s while connected; when disconnected and the Riot Config
     // directory is watched, rely on OS file events with a 30s fallback; otherwise back off 5->15->30s.
     let mut disconnected_polls: u32 = 0;
@@ -573,7 +586,22 @@ async fn run_service_loop(
             && let Some(remote) = get_remote(&mut remote_slot)
         {
             match bootstrap_session(&local, &remote, &catalog).await {
-                Ok(BootstrapResult::RiotClientOnly { alias }) => {
+                Ok(BootstrapResult::RiotClientOnly { puuid, alias }) => {
+                    pending_switch = None;
+                    last_active_puuid = Some(puuid.clone());
+                    if account_manager_enabled
+                        && let Ok(raw) = platform::snapshot_riot_private_settings(Some(&puuid))
+                        && let Ok(blob) = platform::dpapi_protect(&raw)
+                        && let Ok(db) = storage.lock()
+                    {
+                        if db
+                            .update_account_session_if_saved(&puuid, &blob, Utc::now().timestamp())
+                            .unwrap_or(false)
+                            && let Ok(accts) = db.list_saved_accounts()
+                        {
+                            push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
+                        }
+                    }
                     if !matches!(&current_phase, GamePhase::WaitingForValorant { local_alias } if *local_alias == alias) {
                         current_phase = GamePhase::WaitingForValorant {
                             local_alias: alias.clone(),
@@ -583,7 +611,7 @@ async fn run_service_loop(
                             &waker,
                             RiotEvent::PhaseChanged {
                                 phase: current_phase.clone(),
-                                self_puuid: None,
+                                self_puuid: Some(puuid),
                                 self_riot_id: alias,
                             },
                         );
@@ -595,10 +623,24 @@ async fn run_service_loop(
                     season_meta,
                     initial_phase,
                 }) => {
+                    pending_switch = None;
+                    last_active_puuid = Some(auth.self_puuid.clone());
                     auth_wait_logged = false;
                     info!("connected to local Riot Client & VALORANT session");
                     seasons = season_meta;
                     current_phase = initial_phase.clone();
+                    if account_manager_enabled
+                        && let Ok(raw) =
+                            platform::snapshot_riot_private_settings(Some(&auth.self_puuid))
+                        && let Ok(blob) = platform::dpapi_protect(&raw)
+                        && let Ok(db) = storage.lock()
+                    {
+                        let _ = db.update_account_session_if_saved(
+                            &auth.self_puuid,
+                            &blob,
+                            Utc::now().timestamp(),
+                        );
+                    }
                     if let Ok(mut db) = storage.lock()
                         && let Some((name, tag)) = self_riot_id.as_deref().and_then(|s| s.split_once('#'))
                     {
@@ -764,6 +806,47 @@ async fn run_service_loop(
                     if !auth_wait_logged {
                         debug!("waiting for a valid local session");
                         auth_wait_logged = true;
+                    }
+                    // Riot Client is running (lockfile readable), yet no active session exists.
+                    // If the disk YAML was also cleared, the user signed out or a restored token
+                    // was rejected (401 invalid_grant) — invalidate the stale DB snapshot.
+                    if account_manager_enabled && !platform::has_persisted_riot_session_on_disk() {
+                        if let Some(puuid) = last_active_puuid.take()
+                            && let Ok(db) = storage.lock()
+                            && db.clear_account_session(&puuid).unwrap_or(false)
+                        {
+                            if let Ok(accts) = db.list_saved_accounts() {
+                                push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
+                            }
+                            push_event(
+                                &events,
+                                &waker,
+                                RiotEvent::StatusMessage(
+                                    "Signed out of Riot Client — saved session cleared".to_string(),
+                                ),
+                            );
+                        }
+                        if let Some((target_puuid, started_at)) = &pending_switch
+                            && started_at.elapsed() >= Duration::from_secs(4)
+                        {
+                            let target = target_puuid.clone();
+                            pending_switch = None;
+                            if let Ok(db) = storage.lock()
+                                && db.clear_account_session(&target).unwrap_or(false)
+                            {
+                                if let Ok(accts) = db.list_saved_accounts() {
+                                    push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
+                                }
+                                push_event(
+                                    &events,
+                                    &waker,
+                                    RiotEvent::StatusMessage(
+                                        "Saved session expired — sign in with \"Stay signed in\" to re-link"
+                                            .to_string(),
+                                    ),
+                                );
+                            }
+                        }
                     }
                     reset_session = current_phase != GamePhase::WaitingForRiot;
                 }
@@ -969,29 +1052,41 @@ async fn run_service_loop(
                         });
                     }
                     RiotCommand::SaveCurrentAccount => {
-                        let Some(auth) = active_auth.clone() else {
+                        let Ok(lockfile) = LockfileData::read_default() else {
                             push_event(&events, &waker, RiotEvent::StatusMessage("Sign in to Riot Client first".to_string()));
                             continue;
                         };
-                        let Some(local) = &active_local else { continue };
-                        if verified_session(local, &auth.self_puuid).await.is_none() {
-                            warn!("account save cancelled: session changed");
-                            reset_session = true;
+                        let Ok(local) = LocalRiotClient::new(lockfile) else {
+                            push_event(&events, &waker, RiotEvent::StatusMessage("Sign in to Riot Client first".to_string()));
+                            continue;
+                        };
+                        let Ok(ent) = local.fetch_entitlements().await else {
+                            push_event(&events, &waker, RiotEvent::StatusMessage("Sign in to Riot Client first".to_string()));
+                            continue;
+                        };
+                        if !valid_identity(&ent, &ent.subject) {
+                            push_event(&events, &waker, RiotEvent::StatusMessage("Sign in to Riot Client first".to_string()));
                             continue;
                         }
+                        let save_puuid = ent.subject;
+                        let (region, shard) = active_auth
+                            .as_ref()
+                            .filter(|a| a.self_puuid.eq_ignore_ascii_case(&save_puuid))
+                            .map(|a| (a.region.clone(), a.shard.clone()))
+                            .unwrap_or_default();
                         debug!("saving current account");
-                        match platform::snapshot_riot_private_settings()
+                        match platform::snapshot_riot_private_settings(Some(&save_puuid))
                             .and_then(|raw| platform::dpapi_protect(&raw))
                         {
                             Ok(blob) => {
                                 let alias = local.fetch_active_alias().await.ok();
-                                if verified_session(local, &auth.self_puuid).await.is_none() {
+                                if verified_session(&local, &save_puuid).await.is_none() {
                                     reset_session = true;
                                     continue;
                                 }
                                 let (gname, gtag) = alias.map(|a| (a.game_name, a.tag_line)).unwrap_or_default();
                                 let (cur_tier, cur_rr, peak_tier) = mmr_cache
-                                    .get_with_freshness(&auth.self_puuid, MMR_CACHE_TTL)
+                                    .get_with_freshness(&save_puuid, MMR_CACHE_TTL)
                                     .map(|(c, p, _)| {
                                         (
                                             c.as_ref().map(|r| r.tier),
@@ -1002,11 +1097,11 @@ async fn run_service_loop(
                                     .unwrap_or((None, None, None));
                                 let saved = storage.lock().ok().is_some_and(|db| {
                                     let result = db.upsert_account(
-                                        &auth.self_puuid,
+                                        &save_puuid,
                                         &gname,
                                         &gtag,
-                                        &auth.region,
-                                        &auth.shard,
+                                        &region,
+                                        &shard,
                                         None,
                                         cur_tier,
                                         cur_rr,
@@ -1024,6 +1119,7 @@ async fn run_service_loop(
                                     push_event(&events, &waker, RiotEvent::StatusMessage("Could not save account to the local database".into()));
                                     continue;
                                 }
+                                last_active_puuid = Some(save_puuid);
                                 info!("account saved");
                                 push_event(&events, &waker, RiotEvent::StatusMessage("Account session saved (Windows DPAPI encrypted)".to_string()));
                             }
@@ -1033,7 +1129,20 @@ async fn run_service_loop(
                             }
                         }
                     }
-                    RiotCommand::SwitchAccount { target_puuid, launch_valorant } => {
+                    RiotCommand::SwitchAccount { target_puuid } => {
+                        // Refresh the outgoing account's rotating refresh_token before overwriting YAML.
+                        if let Some(outgoing) = last_active_puuid.as_deref()
+                            && !outgoing.eq_ignore_ascii_case(&target_puuid)
+                            && let Ok(raw) = platform::snapshot_riot_private_settings(Some(outgoing))
+                            && let Ok(fresh_blob) = platform::dpapi_protect(&raw)
+                            && let Ok(db) = storage.lock()
+                        {
+                            let _ = db.update_account_session_if_saved(
+                                outgoing,
+                                &fresh_blob,
+                                Utc::now().timestamp(),
+                            );
+                        }
                         let blob_opt = storage
                             .lock()
                             .ok()
@@ -1042,19 +1151,55 @@ async fn run_service_loop(
                             push_event(&events, &waker, RiotEvent::StatusMessage("Session missing — sign in through Riot Client first".to_string()));
                             continue;
                         };
+                        last_active_puuid = None;
+                        pending_switch = Some((target_puuid.clone(), Instant::now()));
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
                         tokio::task::spawn_blocking(move || {
                             match platform::dpapi_unprotect(&blob)
-                                .and_then(|yaml| platform::switch_riot_account_and_launch(&yaml, launch_valorant))
+                                .and_then(|yaml| platform::switch_riot_account_and_launch(&yaml))
                             {
                                 Ok(()) => {
-                                    let message = if launch_valorant {
-                                        "Switching accounts and launching VALORANT…"
-                                    } else {
-                                        "Switching accounts and opening Riot Client…"
-                                    };
-                                    push_event(&events_c, &waker_c, RiotEvent::StatusMessage(message.into()));
+                                    push_event(
+                                        &events_c,
+                                        &waker_c,
+                                        RiotEvent::StatusMessage(
+                                            "Switching accounts and opening Riot Client…".into(),
+                                        ),
+                                    );
+                                }
+                                Err(e) => push_event(&events_c, &waker_c, RiotEvent::StatusMessage(e)),
+                            }
+                        });
+                    }
+                    RiotCommand::AddAccount => {
+                        // Refresh the current account's token before clearing the local YAML so
+                        // the user never has to click Sign Out in Riot Client.
+                        if let Some(outgoing) = last_active_puuid.as_deref()
+                            && let Ok(raw) = platform::snapshot_riot_private_settings(Some(outgoing))
+                            && let Ok(fresh_blob) = platform::dpapi_protect(&raw)
+                            && let Ok(db) = storage.lock()
+                        {
+                            let _ = db.update_account_session_if_saved(
+                                outgoing,
+                                &fresh_blob,
+                                Utc::now().timestamp(),
+                            );
+                        }
+                        last_active_puuid = None;
+                        pending_switch = None;
+                        let events_c = Arc::clone(&events);
+                        let waker_c = waker.clone();
+                        tokio::task::spawn_blocking(move || {
+                            match platform::prepare_clean_riot_login() {
+                                Ok(()) => {
+                                    push_event(
+                                        &events_c,
+                                        &waker_c,
+                                        RiotEvent::StatusMessage(
+                                            "Opening Riot Client for sign-in — check \"Stay signed in\" then click Save Current Account".into(),
+                                        ),
+                                    );
                                 }
                                 Err(e) => push_event(&events_c, &waker_c, RiotEvent::StatusMessage(e)),
                             }
@@ -1069,8 +1214,118 @@ async fn run_service_loop(
                         }
                     }
                     RiotCommand::CheckUpdates => {
-                        push_event(&events, &waker, RiotEvent::StatusMessage("Checked for updates (unpackaged dev build)".to_string()));
+                        if let Some(remote) = get_remote(&mut remote_slot) {
+                            let http = remote.http().clone();
+                            let events_c = Arc::clone(&events);
+                            let waker_c = waker.clone();
+                            let pending_c = Arc::clone(&pending_update_info);
+                            tokio::spawn(async move {
+                                let (state, info) = crate::updater::check_for_updates(&http).await;
+                                if let Ok(mut guard) = pending_c.lock() {
+                                    *guard = info;
+                                }
+                                push_event(&events_c, &waker_c, RiotEvent::UpdateStatus(state));
+                            });
+                        }
                     }
+                    RiotCommand::DownloadUpdate => {
+                        let info_opt = pending_update_info
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.clone());
+                        let Some(info) = info_opt else {
+                            push_event(
+                                &events,
+                                &waker,
+                                RiotEvent::UpdateStatus(crate::updater::UpdateState::Error(
+                                    "Check for updates first".to_string(),
+                                )),
+                            );
+                            continue;
+                        };
+                        let version = info.TargetFullRelease.Version.clone();
+                        push_event(
+                            &events,
+                            &waker,
+                            RiotEvent::UpdateStatus(crate::updater::UpdateState::Downloading {
+                                version: version.clone(),
+                                percent: 0,
+                            }),
+                        );
+                        let events_c = Arc::clone(&events);
+                        let waker_c = waker.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let ev_p = Arc::clone(&events_c);
+                            let wk_p = waker_c.clone();
+                            let ver_p = version.clone();
+                            match crate::updater::download_update_blocking(&info, move |percent| {
+                                push_event(
+                                    &ev_p,
+                                    &wk_p,
+                                    RiotEvent::UpdateStatus(
+                                        crate::updater::UpdateState::Downloading {
+                                            version: ver_p.clone(),
+                                            percent,
+                                        },
+                                    ),
+                                );
+                            }) {
+                                Ok(ver) => push_event(
+                                    &events_c,
+                                    &waker_c,
+                                    RiotEvent::UpdateStatus(
+                                        crate::updater::UpdateState::ReadyToRestart { version: ver },
+                                    ),
+                                ),
+                                Err(e) => push_event(
+                                    &events_c,
+                                    &waker_c,
+                                    RiotEvent::UpdateStatus(crate::updater::UpdateState::Error(e)),
+                                ),
+                            }
+                        });
+                    }
+                    RiotCommand::ApplyUpdate => {
+                        let info_opt = pending_update_info
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.clone());
+                        let events_c = Arc::clone(&events);
+                        let waker_c = waker.clone();
+                        tokio::task::spawn_blocking(move || {
+                            if let Err(e) =
+                                crate::updater::apply_update_and_restart_blocking(info_opt.as_ref())
+                            {
+                                push_event(
+                                    &events_c,
+                                    &waker_c,
+                                    RiotEvent::UpdateStatus(crate::updater::UpdateState::Error(e)),
+                                );
+                            }
+                        });
+                    }
+                }
+            }
+            () = &mut update_check_timer, if !update_check_done => {
+                update_check_done = true;
+                if let Some(remote) = get_remote(&mut remote_slot) {
+                    let http = remote.http().clone();
+                    let events_c = Arc::clone(&events);
+                    let waker_c = waker.clone();
+                    let pending_c = Arc::clone(&pending_update_info);
+                    tokio::spawn(async move {
+                        let (state, info) = crate::updater::check_for_updates(&http).await;
+                        if let Ok(mut guard) = pending_c.lock() {
+                            *guard = info;
+                        }
+                        if matches!(
+                            state,
+                            crate::updater::UpdateState::Available { .. }
+                                | crate::updater::UpdateState::ReadyToRestart { .. }
+                        ) {
+                            push_event(&events_c, &waker_c, RiotEvent::UpdateStatus(state));
+                        }
+                    });
                 }
             }
             () = &mut catalog_sync_timer, if !catalog_sync_done => {
@@ -1318,6 +1573,7 @@ async fn verified_session(
 
 enum BootstrapResult {
     RiotClientOnly {
+        puuid: String,
         alias: Option<String>,
     },
     Connected {
@@ -1351,7 +1607,10 @@ async fn bootstrap_session(
 
     let log_info = ShooterLogInfo::read_default().unwrap_or_default();
     let Some(shard) = log_info.shard else {
-        return Ok(BootstrapResult::RiotClientOnly { alias });
+        return Ok(BootstrapResult::RiotClientOnly {
+            puuid: ent.subject,
+            alias,
+        });
     };
     let region = log_info.region.unwrap_or_else(|| shard.clone());
     let client_version = log_info
