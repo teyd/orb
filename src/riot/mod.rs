@@ -160,14 +160,16 @@ pub fn spawn_riot_service(
 }
 
 const MMR_CACHE_TTL: Duration = Duration::from_secs(60);
-const HTTP2_CONCURRENCY_LIMIT: usize = 4;
+const HTTP2_CONCURRENCY_LIMIT: usize = 2;
+const PD_MIN_REQUEST_GAP_MS: u64 = 160;
 
-/// Shared monotonic cooldown gate so any `429 Retry-After` pauses all concurrent HTTP/2 tasks
-/// without hammering Riot APIs.
+/// Shared monotonic cooldown & pacing gate so outgoing Riot PD requests stay under rate limits
+/// and any `429 Retry-After` pauses all concurrent HTTP/2 tasks cleanly.
 #[derive(Clone)]
 struct SharedRateLimiter {
     epoch: Instant,
     until_ms: Arc<AtomicU64>,
+    next_slot_ms: Arc<AtomicU64>,
 }
 
 impl SharedRateLimiter {
@@ -175,11 +177,34 @@ impl SharedRateLimiter {
         Self {
             epoch: Instant::now(),
             until_ms: Arc::new(AtomicU64::new(0)),
+            next_slot_ms: Arc::new(AtomicU64::new(0)),
         }
     }
 
     fn now_ms(&self) -> u64 {
         self.epoch.elapsed().as_millis() as u64
+    }
+
+    /// Reserve the next paced request slot so concurrent tasks do not burst Riot's PD rate limit.
+    async fn pace_request(&self, min_gap_ms: u64) {
+        self.wait_until_clear().await;
+        let wait_ms = loop {
+            let now = self.now_ms();
+            let prev = self.next_slot_ms.load(Ordering::Acquire);
+            let slot = prev.max(now);
+            let next = slot.saturating_add(min_gap_ms);
+            if self
+                .next_slot_ms
+                .compare_exchange(prev, next, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                break slot.saturating_sub(now);
+            }
+        };
+        if wait_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+        }
+        self.wait_until_clear().await;
     }
 
     /// Record a `429 Retry-After` cooldown (clamped to `[2, 30]` seconds) and return the clamped wait.
@@ -1571,6 +1596,7 @@ fn enrich_players(
                                     rate_limiter.wait_until_clear().await;
                                     push_event(&events, &waker, RiotEvent::RateLimitNotice(None));
                                 }
+                                rate_limiter.pace_request(PD_MIN_REQUEST_GAP_MS).await;
                                 match remote.get_player_ranks(&auth, &puuid, &seasons).await {
                                     Ok(ranks) => {
                                         mmr_cache.insert(
@@ -1636,7 +1662,10 @@ fn enrich_players(
             }
         };
 
-        tokio::join!(names_fut, mmr_fut);
+        // Always resolve Riot IDs FIRST (1–2 lightweight requests) so players never appear as
+        // `Unknown` before MMR fetching begins.
+        names_fut.await;
+        mmr_fut.await;
     });
 }
 
@@ -1825,6 +1854,7 @@ async fn load_player_history_on_demand(
                                     rate_limiter.wait_until_clear().await;
                                     push_event(&events, &waker, RiotEvent::RateLimitNotice(None));
                                 }
+                                rate_limiter.pace_request(PD_MIN_REQUEST_GAP_MS).await;
                                 match remote.get_match_details_raw(&auth, &match_id).await {
                                     Ok(bytes) => {
                                         if let Ok(db) = storage.lock() {
