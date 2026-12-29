@@ -1,3 +1,21 @@
+## Spot 0.3.0
+
+### new
+
+- twitch live detection: check whether players in your match are currently streaming VALORANT live on Twitch (`game.id == 516575`) via a single batched HTTP/2 `gql.twitch.tv` request, with a purple `LIVE` badge in Live Match, a clickable stream card (`Watch` + viewer count + title) in the Player Inspector, strict Streamer Mode suppression, and a toggle under Settings › Features
+- recorded match history: automatically persist every match observed while Spot is running across all accounts in `data.db`, with stats-first rows (`3px` outcome bar, Agent, K/D/A, Score, Map, Queue, Account), account/queue/search filters, and native Hex panel-header chevron drill-in to the full 10-player scoreboard
+
+### improvements
+
+- performance: replace sequential match-detail and MMR loading with 4-way HTTP/2 multiplexing, single-flight `match_id` deduplication, a 60-second MMR TTL cache, shared `429 Retry-After` cooldowns, and single-query SQLite batch hydration (~4–6× faster uncached history, ~1–5 ms cached)
+- live match: keep the banner and roster full-width with a fixed `220px` Player column and native `.truncate()` ellipsis so Current Rank, RR, Peak Rank, and Level sit immediately beside the player name
+- sidebar & shell: adopt authentic Hex neutral selection (`k.c.pressed` for Sidebar & Settings navigation, `k.c.layer_03` for selected table rows)
+
+### fixes
+
+- match history: fix uneven toolbar spacing and resolve queue mode from `mode_id` / FFA fallback when Riot omits `QueueID`
+- live match: hide trailing Dodge notes when the Player Inspector is open so narrow viewports never clip notes
+
 ## Spot 0.2.0
 
 ### new
