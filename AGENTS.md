@@ -26,4 +26,4 @@ Keep commits small and bundle related fixes and improvements into fewer, more su
 - **Auto-Updates:** Velopack (`velopack` crate + `vpk` packaging).
 
 ## Documentation
-See [`docs/`](docs/) for verified API specifications, UI/UX architecture, and subsystem design notes.
+See [`docs/`](docs/) for verified API specifications, UI/UX architecture, and benchmarks. Keep `docs/` clean and factual: only keep lasting technical reference docs — do not leave ephemeral per-release plans or temporary specs in `docs/`.
