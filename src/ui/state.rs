@@ -2730,7 +2730,7 @@ fn synthetic_recorded_matches() -> Vec<RecordedMatch> {
     ];
     vec![
         RecordedMatch {
-            match_id: "rec-1".into(),
+            match_id: "00000000-0000-4000-8000-000000000001".into(),
             self_puuid: "self-1".into(),
             self_riot_id: "Nova#EUW".into(),
             map_id: "Ascent".into(),
@@ -2821,5 +2821,5 @@ fn scene_match_history(s: &mut AppState) {
 
 fn scene_match_history_detail(s: &mut AppState) {
     scene_match_history(s);
-    s.selected_recorded_match = Some("rec-1:self-1".into());
+    s.selected_recorded_match = Some("00000000-0000-4000-8000-000000000001:self-1".into());
 }

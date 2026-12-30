@@ -386,6 +386,25 @@ fn view_panel_header(s: &AppState, k: &Kit) -> El {
             );
         }
 
+        if rec.finalized
+            && s.settings.external_tools.iter().any(|t| t.enabled && t.id == "tracker_gg")
+            && let Some(url) = match_history::tracker_match_url(&rec.match_id)
+        {
+            right = right.child(
+                Button::new("Match on Tracker.gg")
+                    .icon(&oc_icons::OPEN_FILE)
+                    .variant(ButtonVariant::Ghost)
+                    .help("Open this match in your browser. External sites may show player names.")
+                    .on_press(move |s: &mut AppState| {
+                        if let Err(error) = crate::platform::open_external_url(&url) {
+                            s.toast_message = Some(error);
+                        }
+                    })
+                    .build(k)
+                    .key("open-tracker-match"),
+            );
+        }
+
         return row()
             .key("orb-header")
             .h(46.0)

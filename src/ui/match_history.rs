@@ -32,6 +32,26 @@ pub fn selected_recorded_match(s: &AppState) -> Option<&RecordedMatch> {
     s.recorded_matches.iter().find(|r| match_key(r) == key)
 }
 
+pub(super) fn tracker_match_url(id: &str) -> Option<String> {
+    let valid = id.len() == 36 && id.bytes().enumerate().all(|(i, b)| match i {
+        8 | 13 | 18 | 23 => b == b'-',
+        _ => b.is_ascii_hexdigit(),
+    });
+    valid.then(|| format!("https://tracker.gg/valorant/match/{id}"))
+}
+
+#[test]
+fn tracker_links_use_only_the_match_id() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    assert_eq!(
+        tracker_match_url(id).unwrap(),
+        format!("https://tracker.gg/valorant/match/{id}")
+    );
+    assert!(tracker_match_url(&format!("{id}:self")).is_none());
+    assert!(tracker_match_url("00000000-0000-4000-8000-00000000000/").is_none());
+    assert!(tracker_match_url("").is_none());
+}
+
 pub fn match_key(rec: &RecordedMatch) -> String {
     format!("{}:{}", rec.match_id, rec.self_puuid)
 }
