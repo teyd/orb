@@ -2,7 +2,7 @@
 //!
 //! Works with zero memory injection and zero Vanguard interaction:
 //! 1. Local HTTP `ConfigProxy` forwards `clientconfig.rpg.riotgames.com` and redirects
-//!    `chat.host` / `chat.port` / `chat.affinities` to our local `XmppProxy` on `127.0.0.1`.
+//!    `chat.host` / `chat.port` / `chat.affinities` to our local `XmppProxy` on distinct loopback addresses.
 //! 2. Local `XmppProxy` auto-detects plaintext vs TLS from Riot Client (first byte `0x16`),
 //!    connects upstream to Riot's real XMPP server over verified TLS, and rewrites ONLY
 //!    global `<presence>` stanzas (without `to="..."`), leaving MUC party/team/agent-select
@@ -25,10 +25,51 @@ use crate::models::PresenceMode;
 
 const UPSTREAM_CONFIG_HOST: &str = "https://clientconfig.rpg.riotgames.com";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct UpstreamTarget {
     host: String,
     port: u16,
+}
+
+// Riot chooses a chat affinity after fetching the configuration. Preserve that
+// decision using a different loopback address per endpoint, all on chat.port.
+struct Routes {
+    port: u16,
+    endpoints: std::collections::HashMap<UpstreamTarget, std::net::Ipv4Addr>,
+    listeners: tokio::sync::mpsc::UnboundedSender<(TcpListener, UpstreamTarget)>,
+}
+
+impl Routes {
+    fn address(&mut self, host: &str, port: u16) -> Result<String, String> {
+        let host = host.to_ascii_lowercase();
+        if host.is_empty() || host == "unconfigured.chat.si.riotgames.com" {
+            return Ok("127.0.0.1".into());
+        }
+        let region = host
+            .strip_suffix(".chat.si.riotgames.com")
+            .ok_or("Unexpected chat domain")?;
+        if region.is_empty()
+            || !region
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        {
+            return Err("Invalid chat region".into());
+        }
+        let endpoint = UpstreamTarget { host, port };
+        if let Some(ip) = self.endpoints.get(&endpoint) {
+            return Ok(ip.to_string());
+        }
+        let slot = u8::try_from(self.endpoints.len() + 2).map_err(|_| "Too many chat routes")?;
+        let ip = std::net::Ipv4Addr::new(127, 0, 0, slot);
+        let socket = std::net::TcpListener::bind((ip, self.port)).map_err(|e| e.to_string())?;
+        socket.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let listener = TcpListener::from_std(socket).map_err(|e| e.to_string())?;
+        self.listeners
+            .send((listener, endpoint.clone()))
+            .map_err(|_| "Chat router stopped")?;
+        self.endpoints.insert(endpoint, ip);
+        Ok(ip.to_string())
+    }
 }
 
 #[derive(Clone)]
@@ -102,7 +143,12 @@ pub async fn start_presence_proxy(
     let mode = Arc::new(AtomicU8::new(mode_to_u8(initial_mode)));
     let active_sessions = Arc::new(AtomicUsize::new(0));
     let (mode_tx, _) = broadcast::channel::<PresenceMode>(16);
-    let upstream_target: Arc<Mutex<Option<UpstreamTarget>>> = Arc::new(Mutex::new(None));
+    let (listeners, mut incoming) = tokio::sync::mpsc::unbounded_channel();
+    let routes = Arc::new(Mutex::new(Routes {
+        port: xmpp_port,
+        endpoints: Default::default(),
+        listeners,
+    }));
 
     // Build self-signed TLS acceptor for Riot Client connections that insist on TLS.
     let tls_acceptor = build_local_tls_acceptor().ok();
@@ -110,7 +156,7 @@ pub async fn start_presence_proxy(
 
     // Spawn HTTP ConfigProxy
     {
-        let target_map = Arc::clone(&upstream_target);
+        let target_map = routes;
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(12))
             .build()
@@ -123,7 +169,7 @@ pub async fn start_presence_proxy(
                 let http_c = http.clone();
                 let target_c = Arc::clone(&target_map);
                 tokio::spawn(async move {
-                    if let Err(err) = handle_config_http(stream, &http_c, xmpp_port, &target_c).await {
+                    if let Err(err) = handle_config_http(stream, &http_c, &target_c).await {
                         debug!("ConfigProxy connection ended: {err}");
                     }
                 });
@@ -131,49 +177,48 @@ pub async fn start_presence_proxy(
         });
     }
 
-    // Spawn XMPP Proxy
-    {
-        let mode_c = Arc::clone(&mode);
-        let active_c = Arc::clone(&active_sessions);
-        let mode_tx_c = mode_tx.clone();
-        let target_c = Arc::clone(&upstream_target);
-        tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = xmpp_listener.accept().await else {
-                    break;
-                };
-                let mode_i = Arc::clone(&mode_c);
-                let active_i = Arc::clone(&active_c);
-                let mode_rx = mode_tx_c.subscribe();
-                let target_i = Arc::clone(&target_c);
-                let acceptor_i = tls_acceptor.clone();
-                let connector_i = tls_connector.clone();
-                let cb = Arc::clone(&on_sessions_changed);
-                tokio::spawn(async move {
-                    let count = active_i.fetch_add(1, Ordering::Relaxed) + 1;
-                    cb(count);
-                    if let Err(err) = handle_xmpp_client(
-                        stream,
-                        acceptor_i,
-                        connector_i,
-                        target_i,
-                        mode_i,
-                        mode_rx,
-                    )
-                    .await
-                    {
-                        debug!("XmppProxy session ended: {err}");
-                    }
-                    let count = active_i.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
-                    cb(count);
-                });
-            }
-        });
-    }
+    // Reserve the placeholder address, but never forward it to a guessed region.
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = xmpp_listener.accept().await {
+            drop(socket);
+            debug!("Riot chat has not selected an affinity yet");
+        }
+    });
+    let mode_c = mode.clone();
+    let active_c = active_sessions.clone();
+    let mode_tx_c = mode_tx.clone();
+    tokio::spawn(async move {
+        while let Some((listener, target)) = incoming.recv().await {
+            let mode = mode_c.clone();
+            let active = active_c.clone();
+            let tx = mode_tx_c.clone();
+            let acceptor = tls_acceptor.clone();
+            let connector = tls_connector.clone();
+            let notify = on_sessions_changed.clone();
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let mode = mode.clone();
+                    let active = active.clone();
+                    let rx = tx.subscribe();
+                    let target = target.clone();
+                    let acceptor = acceptor.clone();
+                    let connector = connector.clone();
+                    let notify = notify.clone();
+                    tokio::spawn(async move {
+                        notify(active.fetch_add(1, Ordering::Relaxed) + 1);
+                        if let Err(err) =
+                            handle_xmpp_client(stream, acceptor, connector, target, mode, rx).await
+                        {
+                            debug!("XmppProxy session ended: {err}");
+                        }
+                        notify(active.fetch_sub(1, Ordering::Relaxed) - 1);
+                    });
+                }
+            });
+        }
+    });
 
-    info!(
-        "Presence proxy listening (config=127.0.0.1:{config_port}, xmpp=127.0.0.1:{xmpp_port})"
-    );
+    info!("Presence proxy listening (config=127.0.0.1:{config_port}, xmpp=127.0.0.1:{xmpp_port})");
 
     Ok(PresenceProxyHandle {
         config_port,
@@ -184,8 +229,9 @@ pub async fn start_presence_proxy(
 }
 
 fn build_local_tls_acceptor() -> Result<TlsAcceptor, String> {
-    let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string(), "localhost".to_string()])
-        .map_err(|e| format!("rcgen failed: {e}"))?;
+    let cert =
+        rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string(), "localhost".to_string()])
+            .map_err(|e| format!("rcgen failed: {e}"))?;
     let cert_der = cert.cert.der().clone();
     let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into());
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -213,13 +259,15 @@ fn build_upstream_tls_connector() -> Result<TlsConnector, String> {
 async fn handle_config_http(
     mut stream: TcpStream,
     http: &reqwest::Client,
-    xmpp_port: u16,
-    upstream_target: &Arc<Mutex<Option<UpstreamTarget>>>,
+    routes: &Arc<Mutex<Routes>>,
 ) -> Result<(), String> {
     let mut buf = vec![0u8; 16384];
     let mut total = 0usize;
     let header_end = loop {
-        let n = stream.read(&mut buf[total..]).await.map_err(|e| e.to_string())?;
+        let n = stream
+            .read(&mut buf[total..])
+            .await
+            .map_err(|e| e.to_string())?;
         if n == 0 {
             return Ok(());
         }
@@ -270,7 +318,8 @@ async fn handle_config_http(
     let raw_body = resp.bytes().await.map_err(|e| e.to_string())?;
 
     let final_body = if content_type.contains("json") {
-        rewrite_client_config_json(&raw_body, xmpp_port, upstream_target).unwrap_or_else(|| raw_body.to_vec())
+        let mut routes = routes.lock().map_err(|_| "Chat routes unavailable")?;
+        rewrite_client_config_json(&raw_body, &mut routes)?.unwrap_or_else(|| raw_body.to_vec())
     } else {
         raw_body.to_vec()
     };
@@ -282,88 +331,81 @@ async fn handle_config_http(
         content_type,
         final_body.len()
     );
-    stream.write_all(resp_header.as_bytes()).await.map_err(|e| e.to_string())?;
-    stream.write_all(&final_body).await.map_err(|e| e.to_string())?;
+    stream
+        .write_all(resp_header.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    stream
+        .write_all(&final_body)
+        .await
+        .map_err(|e| e.to_string())?;
     let _ = stream.shutdown().await;
     Ok(())
 }
 
-/// Rewrite Riot Client config JSON so chat connects to `127.0.0.1:{xmpp_port}` while capturing
-/// the real upstream chat host and port.
-fn rewrite_client_config_json(
-    raw: &[u8],
-    xmpp_port: u16,
-    upstream_target: &Arc<Mutex<Option<UpstreamTarget>>>,
-) -> Option<Vec<u8>> {
-    let mut val: serde_json::Value = serde_json::from_slice(raw).ok()?;
-    let obj = val.as_object_mut()?;
-
-    let mut discovered_host: Option<String> = None;
-    let discovered_port: u16 = obj
+fn rewrite_client_config_json(raw: &[u8], routes: &mut Routes) -> Result<Option<Vec<u8>>, String> {
+    let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(raw) else {
+        return Ok(None);
+    };
+    let Some(obj) = val.as_object_mut() else {
+        return Ok(None);
+    };
+    if !obj.contains_key("chat.host") && !obj.contains_key("chat.affinities") {
+        return Ok(None);
+    }
+    let port = obj
         .get("chat.port")
         .and_then(|v| v.as_u64())
-        .map(|p| p as u16)
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|p| *p != 0)
         .unwrap_or(5223);
-
-    if let Some(h) = obj.get("chat.host").and_then(|v| v.as_str())
-        && !h.is_empty()
-        && h != "127.0.0.1"
+    if let Some(host) = obj
+        .get_mut("chat.host")
+        .and_then(|v| v.as_str().map(str::to_owned))
     {
-        discovered_host = Some(h.to_string());
+        obj.insert("chat.host".into(), routes.address(&host, port)?.into());
     }
-
-    if let Some(affinities) = obj.get_mut("chat.affinities").and_then(|v| v.as_object_mut()) {
-        for (_region, host_val) in affinities.iter_mut() {
-            if let Some(h) = host_val.as_str()
-                && !h.is_empty()
-                && h != "127.0.0.1"
-            {
-                if discovered_host.is_none() {
-                    discovered_host = Some(h.to_string());
-                }
-                *host_val = serde_json::Value::String("127.0.0.1".to_string());
+    if let Some(map) = obj
+        .get_mut("chat.affinities")
+        .and_then(|v| v.as_object_mut())
+    {
+        for value in map.values_mut() {
+            if let Some(host) = value.as_str() {
+                *value = routes.address(host, port)?.into();
             }
         }
     }
-
-    if let Some(host) = discovered_host {
-        if let Ok(mut lock) = upstream_target.lock() {
-            *lock = Some(UpstreamTarget {
-                host,
-                port: discovered_port,
-            });
-        }
-        obj.insert("chat.host".to_string(), serde_json::Value::String("127.0.0.1".to_string()));
-        obj.insert("chat.port".to_string(), serde_json::Value::Number(xmpp_port.into()));
-        obj.insert("chat.allow_bad_cert.enabled".to_string(), serde_json::Value::Bool(true));
-        obj.insert("chat.use_tls.enabled".to_string(), serde_json::Value::Bool(false));
-        return serde_json::to_vec(&val).ok();
-    }
-
-    None
+    obj.insert("chat.port".into(), routes.port.into());
+    obj.insert("chat.allow_bad_cert.enabled".into(), true.into());
+    obj.insert("chat.use_tls.enabled".into(), false.into());
+    serde_json::to_vec(&val)
+        .map(Some)
+        .map_err(|e| e.to_string())
 }
 
 async fn handle_xmpp_client(
     stream: TcpStream,
     acceptor: Option<TlsAcceptor>,
     connector: TlsConnector,
-    upstream_target: Arc<Mutex<Option<UpstreamTarget>>>,
+    target: UpstreamTarget,
     mode: Arc<AtomicU8>,
     mode_rx: broadcast::Receiver<PresenceMode>,
 ) -> Result<(), String> {
-    let target = upstream_target
-        .lock()
-        .ok()
-        .and_then(|t| t.clone())
-        .ok_or_else(|| "No upstream Riot chat host discovered yet".to_string())?;
-
     // Auto-detect TLS ClientHello (0x16) vs plaintext XML on localhost.
     let mut first = [0u8; 1];
-    stream.peek(&mut first).await.map_err(|e| e.to_string())?;
+    let peeked = stream.peek(&mut first).await.map_err(|e| e.to_string())?;
+    if peeked == 0 {
+        return Ok(());
+    }
 
     let upstream_tcp = TcpStream::connect((target.host.as_str(), target.port))
         .await
-        .map_err(|e| format!("Upstream XMPP connect failed ({}:{}): {e}", target.host, target.port))?;
+        .map_err(|e| {
+            format!(
+                "Upstream XMPP connect failed ({}:{}): {e}",
+                target.host, target.port
+            )
+        })?;
     let server_name = ServerName::try_from(target.host.clone())
         .map_err(|e| format!("Invalid upstream SNI {}: {e}", target.host))?;
     let upstream_tls = connector
@@ -399,7 +441,7 @@ where
     let last_presence: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
     // Task 1: Upstream -> Client (passthrough)
-    let u2c = tokio::spawn(async move {
+    let mut u2c = tokio::spawn(async move {
         let mut buf = vec![0u8; 16384];
         loop {
             match up_read.read(&mut buf).await {
@@ -411,6 +453,7 @@ where
                 }
             }
         }
+        let _ = client_write.shutdown().await;
     });
 
     // Task 2: Live mode-switch injector (writes rewritten cached presence immediately to upstream)
@@ -434,23 +477,28 @@ where
     let mut buf = vec![0u8; 16384];
     let mut pending = String::new();
     loop {
-        match client_read.read(&mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                let chunk = String::from_utf8_lossy(&buf[..n]);
-                pending.push_str(&chunk);
-                let cur_mode = u8_to_mode(mode.load(Ordering::Relaxed));
-                let (out, remainder, maybe_global) = process_xmpp_client_buffer(&pending, cur_mode);
-                pending = remainder;
-                if let Some(raw_global) = maybe_global
-                    && let Ok(mut guard) = last_presence.lock()
-                {
-                    *guard = Some(raw_global);
-                }
-                if !out.is_empty() {
-                    let mut w = up_write.lock().await;
-                    if w.write_all(out.as_bytes()).await.is_err() {
-                        break;
+        tokio::select! {
+            _ = &mut u2c => break,
+            res = client_read.read(&mut buf) => {
+                match res {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let chunk = String::from_utf8_lossy(&buf[..n]);
+                        pending.push_str(&chunk);
+                        let cur_mode = u8_to_mode(mode.load(Ordering::Relaxed));
+                        let (out, remainder, maybe_global) = process_xmpp_client_buffer(&pending, cur_mode);
+                        pending = remainder;
+                        if let Some(raw_global) = maybe_global
+                            && let Ok(mut guard) = last_presence.lock()
+                        {
+                            *guard = Some(raw_global);
+                        }
+                        if !out.is_empty() {
+                            let mut w = up_write.lock().await;
+                            if w.write_all(out.as_bytes()).await.is_err() {
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -563,12 +611,15 @@ fn strip_xml_element(xml: &str, tag: &str) -> String {
     let open_prefix = format!("<{tag}");
     let close_tag = format!("</{tag}>");
     let mut out = xml.to_string();
-    while let Some(start) = out.find(&open_prefix) {
+    let mut search_from = 0usize;
+    while let Some(rel) = out[search_from..].find(&open_prefix) {
+        let start = search_from + rel;
         let after = start + open_prefix.len();
         if let Some(ch) = out[after..].chars().next()
             && !matches!(ch, '>' | '/' | ' ' | '\t' | '\r' | '\n')
         {
-            break;
+            search_from = after;
+            continue;
         }
         let Some(open_end_rel) = out[start..].find('>') else {
             break;
@@ -576,9 +627,11 @@ fn strip_xml_element(xml: &str, tag: &str) -> String {
         let open_end = start + open_end_rel;
         if out[..open_end].ends_with('/') {
             out.replace_range(start..=open_end, "");
+            search_from = start;
         } else if let Some(close_rel) = out[open_end + 1..].find(&close_tag) {
             let end = open_end + 1 + close_rel + close_tag.len();
             out.replace_range(start..end, "");
+            search_from = start;
         } else {
             break;
         }
@@ -606,7 +659,10 @@ mod tests {
         assert!(off_out.contains(muc));
 
         let mobile_out = rewrite_global_presence_stanza(global, PresenceMode::Mobile);
-        assert_eq!(mobile_out, r#"<presence id="p1"><show>mobile</show></presence>"#);
+        assert_eq!(
+            mobile_out,
+            r#"<presence id="p1"><show>mobile</show></presence>"#
+        );
 
         let online_out = rewrite_global_presence_stanza(global, PresenceMode::Online);
         assert_eq!(online_out, global);
@@ -626,32 +682,80 @@ mod tests {
         let (out2, rem2, cached2) = process_xmpp_client_buffer(&next, PresenceMode::Offline);
         assert!(rem2.is_empty());
         assert!(cached2.is_some());
-        assert_eq!(out2, "<presence id='p2'><show>offline</show></presence><message/>");
+        assert_eq!(
+            out2,
+            "<presence id='p2'><show>offline</show></presence><message/>"
+        );
     }
 
-    #[test]
-    fn rewrites_client_config_json_and_captures_upstream_host() {
-        let raw = serde_json::json!({
-            "chat.host": "eu1.chat.si.riotgames.com",
-            "chat.port": 5223,
-            "chat.affinities": {
-                "eu1": "eu1.chat.si.riotgames.com",
-                "eu2": "eu2.chat.si.riotgames.com"
-            },
-            "chat.use_tls.enabled": true
-        });
-        let target = Arc::new(Mutex::new(None));
-        let rewritten = rewrite_client_config_json(raw.to_string().as_bytes(), 54321, &target)
-            .expect("config rewritten");
-        let parsed: serde_json::Value = serde_json::from_slice(&rewritten).unwrap();
-        assert_eq!(parsed["chat.host"], "127.0.0.1");
-        assert_eq!(parsed["chat.port"], 54321);
-        assert_eq!(parsed["chat.affinities"]["eu1"], "127.0.0.1");
-        assert_eq!(parsed["chat.use_tls.enabled"], false);
-        assert_eq!(parsed["chat.allow_bad_cert.enabled"], true);
+    #[tokio::test]
+    #[ignore = "Opt-in connectivity check against a real Riot chat endpoint"]
+    async fn verify_chat_tls() {
+        let host = std::env::var("ORB_TEST_CHAT_HOST").unwrap();
+        assert!(host.ends_with(".chat.si.riotgames.com"));
+        let socket = TcpStream::connect((host.as_str(), 5223)).await.unwrap();
+        let name = ServerName::try_from(host).unwrap();
+        let mut tls = build_upstream_tls_connector().unwrap().connect(name, socket).await.unwrap();
+        tls.shutdown().await.unwrap();
+    }
 
-        let captured = target.lock().unwrap().clone().unwrap();
-        assert_eq!(captured.host, "eu1.chat.si.riotgames.com");
-        assert_eq!(captured.port, 5223);
+    #[tokio::test]
+    async fn riot_selects_the_correct_region_even_after_config_refresh() {
+        let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = reservation.local_addr().unwrap().port();
+        let (listeners, mut incoming) = tokio::sync::mpsc::unbounded_channel();
+        let mut routes = Routes {
+            port,
+            endpoints: Default::default(),
+            listeners,
+        };
+        let raw = serde_json::json!({
+            "chat.host":"unconfigured.chat.si.riotgames.com",
+            "chat.port":5223,
+            "chat.affinities":{"asia":"jp1.chat.si.riotgames.com","eu":"euw1.chat.si.riotgames.com","euw1":"euw1.chat.si.riotgames.com"},
+            "chat.affinity_domains":{"asia":"jp1","eu":"eu1"}
+        });
+        let config = |value: serde_json::Value, routes: &mut Routes| -> serde_json::Value {
+            serde_json::from_slice(
+                &rewrite_client_config_json(value.to_string().as_bytes(), routes)
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let parsed = config(raw.clone(), &mut routes);
+        assert_eq!(parsed["chat.port"], port);
+        assert_eq!(
+            parsed["chat.affinity_domains"],
+            raw["chat.affinity_domains"]
+        );
+        let map = &parsed["chat.affinities"];
+        assert_ne!(map["eu"], map["asia"]);
+        assert_eq!(map["eu"], map["euw1"]);
+        assert_eq!(config(raw, &mut routes), parsed);
+        let other = config(
+            serde_json::json!({"chat.host":"na2.chat.si.riotgames.com"}),
+            &mut routes,
+        );
+        assert_ne!(other["chat.host"], map["eu"]);
+        assert_eq!(routes.endpoints.len(), 3);
+        for _ in 0..3 {
+            let (listener, target) = incoming.try_recv().unwrap();
+            let addr = listener.local_addr().unwrap();
+            assert!(addr.ip().is_loopback());
+            let ip = match target.host.as_str() {
+                "jp1.chat.si.riotgames.com" => &map["asia"],
+                "euw1.chat.si.riotgames.com" => &map["eu"],
+                "na2.chat.si.riotgames.com" => &other["chat.host"],
+                _ => panic!("unexpected destination"),
+            };
+            assert_eq!(target.port, 5223);
+            let client = TcpStream::connect((ip.as_str().unwrap(), port))
+                .await
+                .unwrap();
+            assert_eq!(client.peer_addr().unwrap(), addr);
+            let _ = listener.accept().await.unwrap();
+        }
+        assert!(routes.address("example.org", 5223).is_err());
     }
 }
