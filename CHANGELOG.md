@@ -1,3 +1,12 @@
+## Orb 0.9.1
+
+### fixes
+
+- Preserve Riot's regional chat server selection in Invisible and Mobile modes. Fully exit Riot Client and Orb after updating, then launch Riot Client from Orb to reload the chat configuration.
+- Show a retry action when the friends list fails to load. Keep the roster available if only presence details fail.
+- Clear stale social data on account changes and improve tray window handling.
+- Recognize remakes separately in match history and improve scrolling in long lists.
+
 ## Orb 0.9.0
 
 ### new
