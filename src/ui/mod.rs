@@ -462,6 +462,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
         let toast_pill = row()
             .key("toast-bar")
+            .pin(None, None, Some(20.0), Some(20.0))
+            .max_w(560.0)
             .px(14.0)
             .py(8.0)
             .gap(12.0)
@@ -469,17 +471,16 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .fill(k.c.layer_02)
             .border(0.5, k.c.border_base)
             .radius(k.radius.lg)
-            .child(text(msg).font(ui_style(k, 12.5)).color(k.c.text_base))
+            .child(
+                text(msg)
+                    .min_w(0.0)
+                    .shrink()
+                    .wrap()
+                    .font(ui_style(k, 12.5))
+                    .color(k.c.text_base),
+            )
             .child(actions);
-
-        overlays.push(
-            col()
-                .grow(1.0)
-                .justify_end()
-                .items_end()
-                .padding(20.0)
-                .child(toast_pill),
-        );
+        overlays.push(toast_pill);
     }
 
     let window = row()

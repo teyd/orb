@@ -53,7 +53,7 @@ try {
     Test-OrbScene riot_client_only @('self-summary-card') -Without 'party-card|Party unavailable|404'
     Test-OrbScene menu_party @('party-card','party-access-seg')
     Test-OrbScene whisper_long_name @('whisper-panel','whisper-encounters')
-    Test-OrbScene settings_general @('setting-Windows Autostart') -Script autostart
+    Test-OrbScene settings_general @('setting-Windows Autostart','toast-bar') -Script autostart
     Test-OrbScene match_history_detail @('search-history','filter-chip-0','filter-chip-1') -Script history -Without 'HiddenPro'
     Test-OrbScene ingame @('orb-sidebar','roster-p-2','roster-self-1') -Without 'HiddenPro' -Scale 2
 } finally {
