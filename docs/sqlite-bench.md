@@ -10,15 +10,15 @@ is loaded from git into a temporary test module.
 
 ## Reproducible command
 
-Run from the repository root in PowerShell:
+Run the native Rust SQLite scale benchmark directly via Cargo:
 
-```powershell
-./scripts/bench-storage.ps1
+```console
+cargo test-scale
 ```
 
-The script reads the tagged source from Git and creates a temporary integration test.
-It uses the same unoptimized ci-test profile for both implementations. Absolute
-timings are diagnostic and do not represent the installed application.
+Absolute timings are diagnostic and depend on the machine. The benchmark runs in
+`tests/sqlite_scale_bench.rs` against temporary WAL SQLite databases and never
+touches `%LOCALAPPDATA%\Orb\data.db`.
 
 ## Method
 

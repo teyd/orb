@@ -55,8 +55,8 @@ Enable the local pre-push hook once per clone with `git config --local core.hook
 
 ## Verify a release locally
 
-1. Run `./scripts/release.ps1 -DryRun` with Windows bsdtar with libzstd support. The script builds the Windows executable, checks its version, builds Orb-Setup.exe with Rune, extracts the installer and update bundle, compares both copies of orb.exe and verifies the update manifest under `artifacts/release/`. It never tags or uploads files.
-2. Run `./scripts/bench.ps1 -Runs 3` after the dry run for startup, CPU and memory. This opens and closes benchmark windows with a temporary profile. The installed Orb can stay open. Use `-Legacy` for older binaries without profile support.
+1. Run `./scripts/release.ps1 -DryRun` with Windows bsdtar with libzstd support. The script builds `orb.exe` and the lightweight `orb-setup.exe` stub, checks the version, builds `Orb-Setup.exe`, extracts both the installer and update bundle, compares both copies of `orb.exe`, and validates `latest.json` with `rune-update`'s parser under `artifacts/release/`. It never tags or uploads files.
+2. Run `cargo test-scale` for the SQLite scale benchmark and `./scripts/test-sessions.ps1 -Runs 200` for Tear session verification.
 3. On a test PC, run Orb-Setup.exe, check the Start menu shortcut and Windows uninstall entry, then verify the Orbit icon, window, tray menu, minimize, restore and exit at 100% and 150% scaling.
 4. Check the actual release build on a test account. Verify Riot Client alone, VALORANT startup, agent select, match recording, reconnect and account changes. Check streamer masking in results and links. Only exercise chat and account mutations with consenting test accounts.
 5. For an update, verify that the previous version can read the Rune feed, preserve settings and history, recover from an interrupted download and restart on the new version. Portable builds may direct the user to GitHub Releases.

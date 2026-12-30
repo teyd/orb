@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Replace the dual-mode Windows installer stub with a dedicated 0.64 MB native Windows 11 dark-mode setup stub (`crates/orb-setup`), cutting `Orb-Setup.exe` from ~41 MB to ~15 MB and suppressing window flicker on fast installs.
+- Fix `latest.json` update manifest generation to emit valid `rune-update` `schema: 1` manifests and verify them with `rune-update`'s real parser during packaging and unit tests.
+- Populate the Menu recent games and last-match summary from local recorded matches in live sessions, support in-place Saved View updates/renaming, preserve multi-value filter chip editing, search PUUIDs and rename history in bare quick search, and compute Encounter Inspector counts across the full SQLite database.
+- Remove legacy PowerShell benchmark scripts (`scripts/bench.ps1`, `scripts/bench-storage.ps1`) in favor of `cargo test-scale` and Tear session tests.
 - Edit Match History chips, save named views and sort by newest, oldest, kills, K/D or RR change. Search by server, deaths, assists and RR. When a combination returns no results, Orb can suggest a single filter to remove.
 - Find older matches using player aliases and PUUIDs while respecting Streamer Mode. Open match details directly from sorted results beyond the recent match cache.
 
