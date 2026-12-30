@@ -1,5 +1,5 @@
 use chrono::{DateTime, Local, Utc};
-use rune::{Color, El, ScrollSpec, TextEdit, col, el, icon, row, text};
+use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, col, el, icon, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
     Placement, Popover, ScrollBar, TextInput,
@@ -320,6 +320,9 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
 
     let q = s.history_popover_search.text.trim().to_ascii_lowercase();
 
+    let mut first_facet: Option<HistoryFilterFacet> = None;
+    let mut first_option: Option<FilterRule> = None;
+
     let body = match step {
         HistoryFilterStep::Facets => {
             let groups: &[(&str, &[HistoryFilterFacet])] = &[
@@ -363,6 +366,9 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                 if visible.is_empty() {
                     continue;
                 }
+                if first_facet.is_none() {
+                    first_facet = visible.first().copied();
+                }
                 list = list.child(
                     el().px(8.0)
                         .pt(6.0)
@@ -377,6 +383,7 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                             .radius(k.radius.sm)
                             .justify_between()
                             .center_y()
+                            .focusable(true)
                             .hover(k.c.hover)
                             .on_press(move |s: &mut AppState| {
                                 if facet == HistoryFilterFacet::Overtime {
@@ -386,6 +393,18 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                                     s.history_popover_search = TextEdit::default();
                                 }
                             })
+                            .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
+                                if ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " ") {
+                                    if facet == HistoryFilterFacet::Overtime {
+                                        s.add_history_rule(FilterRule::Overtime(true));
+                                    } else {
+                                        s.history_popover = Some(HistoryFilterStep::PickValues(facet));
+                                        s.history_popover_search = TextEdit::default();
+                                    }
+                                    return true;
+                                }
+                                false
+                            })
                             .child(text(facet.label()).font(ui_style(k, 12.5)).color(k.c.text_base)),
                     );
                 }
@@ -393,22 +412,45 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
             list
         }
         HistoryFilterStep::PickValues(facet) => {
-            let mut list = col().gap(2.0).padding(6.0);
-            list = list.child(
-                row()
-                    .h(28.0)
-                    .px(6.0)
-                    .gap(6.0)
-                    .center_y()
-                    .radius(k.radius.sm)
-                    .hover(k.c.hover)
-                    .on_press(|s: &mut AppState| {
-                        s.history_popover = Some(HistoryFilterStep::Facets);
-                        s.history_popover_search = TextEdit::default();
-                    })
-                    .child(icon(&oc_icons::ARROW_LEFT, 13.0).color(k.c.text_muted))
-                    .child(text(facet.label()).font(ui_medium_style(k, 12.5)).color(k.c.text_base)),
+            let is_multi = matches!(
+                facet,
+                HistoryFilterFacet::Map
+                    | HistoryFilterFacet::Queue
+                    | HistoryFilterFacet::Outcome
+                    | HistoryFilterFacet::Account
+                    | HistoryFilterFacet::MyAgent
+                    | HistoryFilterFacet::AllyAgent
+                    | HistoryFilterFacet::EnemyAgent
+                    | HistoryFilterFacet::Party
             );
+            let mut list = col().gap(2.0).padding(6.0);
+            let back_btn = row()
+                .h(28.0)
+                .px(6.0)
+                .gap(6.0)
+                .center_y()
+                .radius(k.radius.sm)
+                .focusable(true)
+                .hover(k.c.hover)
+                .on_press(|s: &mut AppState| {
+                    s.history_popover = Some(HistoryFilterStep::Facets);
+                    s.history_popover_search = TextEdit::default();
+                })
+                .child(icon(&oc_icons::ARROW_LEFT, 13.0).color(k.c.text_muted))
+                .child(text(facet.label()).font(ui_medium_style(k, 12.5)).color(k.c.text_base));
+            let mut step_header = row().justify_between().center_y().child(back_btn);
+            if is_multi {
+                step_header = step_header.child(
+                    Button::new("Done")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut AppState| {
+                            s.history_popover = None;
+                            s.history_popover_search = TextEdit::default();
+                        })
+                        .build(k),
+                );
+            }
+            list = list.child(step_header);
             list = list.child(el().h(0.5).my(4.0).fill(k.c.border_muted));
 
             let options: Vec<(String, FilterRule)> = build_facet_options(s, facet, &q);
@@ -421,17 +463,39 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                     ),
                 );
             } else {
+                first_option = options.first().map(|(_, r)| r.clone());
                 for (label, rule) in options {
-                    list = list.child(
-                        row()
-                            .h(28.0)
-                            .px(8.0)
-                            .radius(k.radius.sm)
-                            .center_y()
-                            .hover(k.c.hover)
-                            .on_press(move |s: &mut AppState| s.add_history_rule(rule.clone()))
-                            .child(text(label).font(ui_style(k, 12.5)).color(k.c.text_base)),
-                    );
+                    let checked = s.is_history_rule_selected(&rule);
+                    let rule_press = rule.clone();
+                    let rule_key = rule.clone();
+                    let mut opt_row = row()
+                        .h(28.0)
+                        .px(8.0)
+                        .radius(k.radius.sm)
+                        .justify_between()
+                        .center_y()
+                        .focusable(true)
+                        .hover(k.c.hover)
+                        .on_press(move |s: &mut AppState| s.toggle_or_add_history_rule(rule_press.clone()))
+                        .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
+                            if ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " ") {
+                                s.toggle_or_add_history_rule(rule_key.clone());
+                                return true;
+                            }
+                            false
+                        })
+                        .child(
+                            text(label)
+                                .min_w(0.0)
+                                .shrink()
+                                .truncate()
+                                .font(ui_style(k, 12.5))
+                                .color(k.c.text_base),
+                        );
+                    if checked {
+                        opt_row = opt_row.child(icon(&oc_icons::CHECK, 13.0).color(k.c.text_accent));
+                    }
+                    list = list.child(opt_row);
                 }
             }
             list
@@ -440,10 +504,23 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
 
     let content = col()
         .child(
-            el().px(8.0).py(6.0).child(
+            el().px(8.0).py(6.0).min_w(0.0).child(
                 TextInput::new(&s.history_popover_search)
+                    .width(None)
                     .placeholder("Search…")
                     .on_edit(|s: &mut AppState| &mut s.history_popover_search)
+                    .on_submit(move |s: &mut AppState, _| {
+                        if let Some(facet) = first_facet {
+                            if facet == HistoryFilterFacet::Overtime {
+                                s.add_history_rule(FilterRule::Overtime(true));
+                            } else {
+                                s.history_popover = Some(HistoryFilterStep::PickValues(facet));
+                                s.history_popover_search = TextEdit::default();
+                            }
+                        } else if let Some(rule) = &first_option {
+                            s.toggle_or_add_history_rule(rule.clone());
+                        }
+                    })
                     .build(k),
             ),
         )
@@ -974,7 +1051,11 @@ fn detail_columns_header(k: &Kit, m: DensityMetrics) -> El {
         .gap(6.0)
         .center_y()
         .child(el().w(36.0).child(text("Agent").font(ui_style(k, 11.0)).color(k.c.text_faint)))
-        .child(el().w(220.0).child(text("Player").font(ui_style(k, 11.0)).color(k.c.text_faint)))
+        .child(
+            el().grow(1.0)
+                .min_w(200.0)
+                .child(text("Player").font(ui_style(k, 11.0)).color(k.c.text_faint)),
+        )
         .child(el().w(110.0).child(text("Rank").font(ui_style(k, 11.0)).color(k.c.text_faint)))
         .child(el().w(100.0).child(text("K/D/A").font(ui_style(k, 11.0)).color(k.c.text_faint)))
 }
@@ -1004,9 +1085,13 @@ fn detail_player_row(
         s.settings.streamer_mode,
     );
 
-    let mut name_row = row().w(220.0).gap(5.0).center_y().clip_soft(0.0);
-    if proj.is_masked {
-        name_row = name_row
+    let mut name_row = row().grow(1.0).min_w(200.0).gap(6.0).center_y();
+    let name_part = if proj.is_masked {
+        row()
+            .min_w(0.0)
+            .shrink()
+            .gap(5.0)
+            .center_y()
             .child(
                 text(&proj.display_name)
                     .min_w(0.0)
@@ -1015,33 +1100,32 @@ fn detail_player_row(
                     .font(ui_style(k, 13.0))
                     .color(k.c.text_muted),
             )
-            .child(icon(&oc_icons::OUTLINE_EYE_SLASH, 13.0).color(k.c.text_faint));
+            .child(icon(&oc_icons::OUTLINE_EYE_SLASH, 13.0).color(k.c.text_faint))
     } else if let Some((name, tag)) = proj.display_name.split_once('#') {
-        name_row = name_row.child(
-            row()
-                .min_w(0.0)
-                .shrink()
-                .center_y()
-                .child(
-                    text(name)
-                        .min_w(0.0)
-                        .shrink()
-                        .truncate()
-                        .font(ui_medium_style(k, 13.0))
-                        .color(k.c.text_base),
-                )
-                .child(text(format!("#{tag}")).font(ui_style(k, 12.0)).color(k.c.text_faint)),
-        );
+        row()
+            .min_w(0.0)
+            .shrink()
+            .center_y()
+            .child(
+                text(name)
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
+                    .font(ui_medium_style(k, 13.0))
+                    .color(k.c.text_base),
+            )
+            .child(text(format!("#{tag}")).font(ui_style(k, 12.0)).color(k.c.text_faint))
     } else {
-        name_row = name_row.child(
+        row().min_w(0.0).shrink().center_y().child(
             text(&proj.display_name)
                 .min_w(0.0)
                 .shrink()
                 .truncate()
                 .font(ui_medium_style(k, 13.0))
                 .color(k.c.text_base),
-        );
-    }
+        )
+    };
+    name_row = name_row.child(name_part);
     if p.is_self {
         name_row = name_row.child(text("You").font(ui_style(k, 11.0)).color(k.c.text_accent));
     }

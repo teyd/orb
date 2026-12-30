@@ -532,6 +532,259 @@ impl AppState {
         self.trigger_history_query();
     }
 
+    pub fn is_history_rule_selected(&self, rule: &crate::filter::FilterRule) -> bool {
+        use crate::filter::FilterRule;
+        match rule {
+            FilterRule::Map { map_ids, .. } => map_ids.first().is_some_and(|id| {
+                self.history_rules.iter().any(|r| {
+                    matches!(r, FilterRule::Map { map_ids: ids, .. } if ids.iter().any(|x| x.eq_ignore_ascii_case(id)))
+                })
+            }),
+            FilterRule::Queue { queue_ids, .. } => queue_ids.first().is_some_and(|id| {
+                self.history_rules.iter().any(|r| {
+                    matches!(r, FilterRule::Queue { queue_ids: ids, .. } if ids.iter().any(|x| x.eq_ignore_ascii_case(id)))
+                })
+            }),
+            FilterRule::Outcome { outcomes, .. } => outcomes.first().is_some_and(|o| {
+                self.history_rules.iter().any(|r| {
+                    matches!(r, FilterRule::Outcome { outcomes: os, .. } if os.contains(o))
+                })
+            }),
+            FilterRule::Account { accounts, .. } => accounts.first().is_some_and(|a| {
+                self.history_rules.iter().any(|r| {
+                    matches!(r, FilterRule::Account { accounts: accs, .. } if accs.iter().any(|x| x.eq_ignore_ascii_case(a)))
+                })
+            }),
+            FilterRule::Agent {
+                relation,
+                agent_ids,
+                ..
+            } => agent_ids.first().is_some_and(|id| {
+                self.history_rules.iter().any(|r| {
+                    matches!(r, FilterRule::Agent { relation: rel, agent_ids: ids, .. } if rel == relation && ids.iter().any(|x| x.eq_ignore_ascii_case(id)))
+                })
+            }),
+            FilterRule::Party { buckets, .. } => buckets.first().is_some_and(|b| {
+                self.history_rules.iter().any(|r| {
+                    matches!(r, FilterRule::Party { buckets: bs, .. } if bs.contains(b))
+                })
+            }),
+            other => self.history_rules.iter().any(|r| r == other),
+        }
+    }
+
+    pub fn toggle_or_add_history_rule(&mut self, rule: crate::filter::FilterRule) {
+        use crate::filter::FilterRule;
+        let mut is_multi_select = true;
+        match rule {
+            FilterRule::Map {
+                op,
+                map_ids,
+                labels,
+            } => {
+                if let (Some(id), Some(lbl)) = (map_ids.into_iter().next(), labels.into_iter().next())
+                {
+                    if let Some(pos) = self
+                        .history_rules
+                        .iter()
+                        .position(|r| matches!(r, FilterRule::Map { .. }))
+                    {
+                        if let FilterRule::Map { map_ids, labels, .. } = &mut self.history_rules[pos]
+                        {
+                            if let Some(i) = map_ids.iter().position(|x| x.eq_ignore_ascii_case(&id))
+                            {
+                                map_ids.remove(i);
+                                if i < labels.len() {
+                                    labels.remove(i);
+                                }
+                                if map_ids.is_empty() {
+                                    self.history_rules.remove(pos);
+                                }
+                            } else {
+                                map_ids.push(id);
+                                labels.push(lbl);
+                            }
+                        }
+                    } else {
+                        self.history_rules.push(FilterRule::Map {
+                            op,
+                            map_ids: vec![id],
+                            labels: vec![lbl],
+                        });
+                    }
+                }
+            }
+            FilterRule::Queue {
+                op,
+                queue_ids,
+                labels,
+            } => {
+                if let (Some(id), Some(lbl)) =
+                    (queue_ids.into_iter().next(), labels.into_iter().next())
+                {
+                    if let Some(pos) = self
+                        .history_rules
+                        .iter()
+                        .position(|r| matches!(r, FilterRule::Queue { .. }))
+                    {
+                        if let FilterRule::Queue {
+                            queue_ids, labels, ..
+                        } = &mut self.history_rules[pos]
+                        {
+                            if let Some(i) =
+                                queue_ids.iter().position(|x| x.eq_ignore_ascii_case(&id))
+                            {
+                                queue_ids.remove(i);
+                                if i < labels.len() {
+                                    labels.remove(i);
+                                }
+                                if queue_ids.is_empty() {
+                                    self.history_rules.remove(pos);
+                                }
+                            } else {
+                                queue_ids.push(id);
+                                labels.push(lbl);
+                            }
+                        }
+                    } else {
+                        self.history_rules.push(FilterRule::Queue {
+                            op,
+                            queue_ids: vec![id],
+                            labels: vec![lbl],
+                        });
+                    }
+                }
+            }
+            FilterRule::Outcome { op, outcomes } => {
+                if let Some(o) = outcomes.into_iter().next() {
+                    if let Some(pos) = self
+                        .history_rules
+                        .iter()
+                        .position(|r| matches!(r, FilterRule::Outcome { .. }))
+                    {
+                        if let FilterRule::Outcome { outcomes, .. } = &mut self.history_rules[pos] {
+                            if let Some(i) = outcomes.iter().position(|x| *x == o) {
+                                outcomes.remove(i);
+                                if outcomes.is_empty() {
+                                    self.history_rules.remove(pos);
+                                }
+                            } else {
+                                outcomes.push(o);
+                            }
+                        }
+                    } else {
+                        self.history_rules.push(FilterRule::Outcome {
+                            op,
+                            outcomes: vec![o],
+                        });
+                    }
+                }
+            }
+            FilterRule::Account { op, accounts } => {
+                if let Some(acc) = accounts.into_iter().next() {
+                    if let Some(pos) = self
+                        .history_rules
+                        .iter()
+                        .position(|r| matches!(r, FilterRule::Account { .. }))
+                    {
+                        if let FilterRule::Account { accounts, .. } = &mut self.history_rules[pos] {
+                            if let Some(i) =
+                                accounts.iter().position(|x| x.eq_ignore_ascii_case(&acc))
+                            {
+                                accounts.remove(i);
+                                if accounts.is_empty() {
+                                    self.history_rules.remove(pos);
+                                }
+                            } else {
+                                accounts.push(acc);
+                            }
+                        }
+                    } else {
+                        self.history_rules.push(FilterRule::Account {
+                            op,
+                            accounts: vec![acc],
+                        });
+                    }
+                }
+            }
+            FilterRule::Agent {
+                relation,
+                op,
+                agent_ids,
+                labels,
+            } => {
+                if let (Some(id), Some(lbl)) =
+                    (agent_ids.into_iter().next(), labels.into_iter().next())
+                {
+                    if let Some(pos) = self.history_rules.iter().position(|r| {
+                        matches!(r, FilterRule::Agent { relation: rel, .. } if *rel == relation)
+                    }) {
+                        if let FilterRule::Agent {
+                            agent_ids, labels, ..
+                        } = &mut self.history_rules[pos]
+                        {
+                            if let Some(i) =
+                                agent_ids.iter().position(|x| x.eq_ignore_ascii_case(&id))
+                            {
+                                agent_ids.remove(i);
+                                if i < labels.len() {
+                                    labels.remove(i);
+                                }
+                                if agent_ids.is_empty() {
+                                    self.history_rules.remove(pos);
+                                }
+                            } else {
+                                agent_ids.push(id);
+                                labels.push(lbl);
+                            }
+                        }
+                    } else {
+                        self.history_rules.push(FilterRule::Agent {
+                            relation,
+                            op,
+                            agent_ids: vec![id],
+                            labels: vec![lbl],
+                        });
+                    }
+                }
+            }
+            FilterRule::Party { op, buckets } => {
+                if let Some(b) = buckets.into_iter().next() {
+                    if let Some(pos) = self
+                        .history_rules
+                        .iter()
+                        .position(|r| matches!(r, FilterRule::Party { .. }))
+                    {
+                        if let FilterRule::Party { buckets, .. } = &mut self.history_rules[pos] {
+                            if let Some(i) = buckets.iter().position(|x| *x == b) {
+                                buckets.remove(i);
+                                if buckets.is_empty() {
+                                    self.history_rules.remove(pos);
+                                }
+                            } else {
+                                buckets.push(b);
+                            }
+                        }
+                    } else {
+                        self.history_rules.push(FilterRule::Party {
+                            op,
+                            buckets: vec![b],
+                        });
+                    }
+                }
+            }
+            other => {
+                is_multi_select = false;
+                self.history_rules.push(other);
+            }
+        }
+        if !is_multi_select {
+            self.history_popover = None;
+            self.history_popover_search = TextEdit::default();
+        }
+        self.trigger_history_query();
+    }
+
     pub fn remove_history_rule(&mut self, idx: usize) {
         if idx < self.history_rules.len() {
             self.history_rules.remove(idx);
@@ -3024,5 +3277,40 @@ mod whisper_tests {
         assert!(!w.sending);
         assert_eq!(w.send_error.as_deref(), Some("HTTP 503"));
         assert_eq!(w.draft.text, "On my way!");
+    }
+
+    #[test]
+    fn toggle_or_add_history_rule_supports_multi_select_and_removal() {
+        use crate::filter::{FilterRule, SetOp};
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        s.is_fixture_scene = true;
+        s.history_popover = Some(HistoryFilterStep::PickValues(HistoryFilterFacet::Map));
+
+        let ascent = FilterRule::Map {
+            op: SetOp::IsAnyOf,
+            map_ids: vec!["ascent".into()],
+            labels: vec!["Ascent".into()],
+        };
+        let haven = FilterRule::Map {
+            op: SetOp::IsAnyOf,
+            map_ids: vec!["haven".into()],
+            labels: vec!["Haven".into()],
+        };
+
+        s.toggle_or_add_history_rule(ascent.clone());
+        assert!(s.history_popover.is_some());
+        assert!(s.is_history_rule_selected(&ascent));
+
+        s.toggle_or_add_history_rule(haven.clone());
+        assert_eq!(s.history_rules.len(), 1);
+        assert!(s.is_history_rule_selected(&ascent));
+        assert!(s.is_history_rule_selected(&haven));
+
+        s.toggle_or_add_history_rule(ascent.clone());
+        assert!(!s.is_history_rule_selected(&ascent));
+        assert!(s.is_history_rule_selected(&haven));
+
+        s.toggle_or_add_history_rule(haven.clone());
+        assert!(s.history_rules.is_empty());
     }
 }

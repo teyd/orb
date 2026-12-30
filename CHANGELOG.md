@@ -1,5 +1,17 @@
 ## Unreleased
 
+### ui & ux
+
+- Unify centered, minimalist empty states across Live Match, Friends, and Shop (`Waiting for Riot Client` with a single `Launch Riot Client` action).
+- Add multi-select filtering with checkmarks and keyboard submit in the Match History `+ Filter` popover, and fix the popover search input width overflow.
+- Protect party badges (`P1`, `P2`, …) from colliding with long player names in Match History details, and clean up sidebar offline indicators and header spacing.
+
+### fixes
+
+- Receive incoming Friends whisper messages automatically via local chat events and active-drawer polling, preserve unsent drafts when re-clicking or switching friends, wrap long chat messages, show local message timestamps, and surface send failures cleanly.
+- Fix Windows `Ctrl+1..8` / `Ctrl+,` navigation shortcuts and make `Esc` close popovers, menus, and drawers even while a text input is focused.
+- Resolve player names from recorded matches and the active account in the Player Inspector instead of falling back to `"Player"`, and close external-link menus on outside clicks and sidebar re-selection.
+
 ## Orb 0.9.2
 
 ### new
