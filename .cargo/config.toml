@@ -1,3 +1,8 @@
+[alias]
+lint = "clippy --locked --profile ci-test --all-targets -- -D warnings"
+test-fast = "test --locked --profile ci-test -- --skip sqlite_5k_matches_50k_players_scale_benchmark"
+test-scale = "test --locked --test sqlite_scale_bench -- --nocapture"
+
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld"
 rustflags = [

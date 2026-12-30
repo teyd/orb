@@ -6,14 +6,15 @@ Push-Location "$PSScriptRoot/.."
 try {
     Initialize-OrbBuild
     Invoke-OrbCargo fmt --all '--' --check
-    Invoke-OrbCargo clippy --locked --profile ci-test --all-targets '--' -D warnings
+    Invoke-OrbCargo lint
     # Discover every integration test. Live probes are individually marked #[ignore].
-    Invoke-OrbCargo test --locked --profile ci-test '--' --skip sqlite_5k_matches_50k_players_scale_benchmark
+    Invoke-OrbCargo test-fast
     if ($Full) {
+        Invoke-OrbRune check --pins-only
         Invoke-OrbCargo clippy --locked --all-targets --all-features '--' -D warnings
         Invoke-OrbCargo test --locked --features tooling --test dev_profile
         & "$PSScriptRoot/test-sessions.ps1" -Runs 200
-        Invoke-OrbCargo test --locked --test sqlite_scale_bench '--' --nocapture
+        Invoke-OrbCargo test-scale
         & "$PSScriptRoot/test-ui.ps1"
     }
     Write-Host 'Local checks passed.'

@@ -42,6 +42,10 @@ Each command runs one deterministic test and exits. The client-only replay cover
 
 ## Check and push
 
+From a Visual Studio x64 developer shell, use `cargo lint`, `cargo test-fast` or `cargo test-scale` to run a single check. The fast suite skips the SQLite scale benchmark. The PowerShell entry points below also initialize MSVC for ordinary terminals.
+
+To diagnose Rune, run `. ./scripts/build-env.ps1` and then `Invoke-OrbRune doctor` from the repository root. The helper builds the CLI from the Rune checkout selected by Cargo.lock under `target/rune-cli`. Full verification runs `Invoke-OrbRune check --pins-only`. Use Orb's watcher for everyday work because it keeps the last successful build open during compilation.
+
 Enable the local pre-push hook once per clone with `git config --local core.hooksPath .githooks` if you have no custom hooks. It checks the current working tree on ordinary pushes and runs the full checks plus packaging on version tag pushes. Commit the changes you want tested first. The hook never creates a branch or tag.
 
 - Run `./scripts/check.ps1` for formatting, strict Clippy and offline tests. Cargo discovers integration tests automatically. Live probes remain ignored.
