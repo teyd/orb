@@ -69,21 +69,51 @@ impl TrayHandle {
 }
 
 #[cfg(windows)]
-fn show_orb_window(show: bool) {
+pub(crate) fn show_orb_window(show: bool) {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+        EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, SW_HIDE,
+        SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
     };
-    let title: Vec<u16> = "Orb\0".encode_utf16().collect();
-    // SAFETY: Null-terminated UTF-16 window title.
-    let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
-    if !hwnd.is_null() {
+
+    struct FindCtx {
+        pid: u32,
+        found: HWND,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         unsafe {
+            let ctx = &mut *(lparam as *mut FindCtx);
+            let mut win_pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut win_pid);
+            if win_pid == ctx.pid {
+                let len = GetWindowTextLengthW(hwnd);
+                if len == 3 {
+                    let mut buf = [0u16; 4];
+                    GetWindowTextW(hwnd, buf.as_mut_ptr(), 4);
+                    if &buf[..3] == [b'O' as u16, b'r' as u16, b'b' as u16] {
+                        ctx.found = hwnd;
+                        return 0;
+                    }
+                }
+            }
+            1
+        }
+    }
+
+    let mut ctx = FindCtx {
+        pid: std::process::id(),
+        found: std::ptr::null_mut(),
+    };
+    unsafe {
+        EnumWindows(Some(enum_proc), &mut ctx as *mut FindCtx as LPARAM);
+        if !ctx.found.is_null() {
             if show {
-                ShowWindow(hwnd, SW_SHOW);
-                ShowWindow(hwnd, SW_RESTORE);
-                SetForegroundWindow(hwnd);
+                ShowWindow(ctx.found, SW_SHOW);
+                ShowWindow(ctx.found, SW_RESTORE);
+                SetForegroundWindow(ctx.found);
             } else {
-                ShowWindow(hwnd, SW_HIDE);
+                ShowWindow(ctx.found, SW_HIDE);
             }
         }
     }
@@ -314,7 +344,16 @@ mod win32_impl {
                 CMD_ONLINE => (ctx.on_action)(TrayAction::SetPresenceMode(PresenceMode::Online)),
                 CMD_OFFLINE => (ctx.on_action)(TrayAction::SetPresenceMode(PresenceMode::Offline)),
                 CMD_MOBILE => (ctx.on_action)(TrayAction::SetPresenceMode(PresenceMode::Mobile)),
-                CMD_QUIT => (ctx.on_action)(TrayAction::Quit),
+                CMD_QUIT => {
+                    // Remove the tray icon cleanly BEFORE invoking Quit so Windows Explorer
+                    // never keeps a ghost notification icon.
+                    let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+                    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+                    nid.hWnd = hwnd;
+                    nid.uID = TRAY_UID;
+                    Shell_NotifyIconW(NIM_DELETE, &nid);
+                    (ctx.on_action)(TrayAction::Quit);
+                }
                 _ => {}
             }
         }

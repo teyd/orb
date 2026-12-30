@@ -1,5 +1,5 @@
 use rune::{El, ScrollSpec, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, Kit, ScrollBar, TextInput};
 
 use crate::models::{BlockedPlayer, GamePhase};
 use crate::riot::RiotCommand;
@@ -57,7 +57,7 @@ pub fn view_blocklist(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 )
                 .child(
                     Button::new("Block")
-                        .variant(ButtonVariant::Neutral)
+                        .variant(ButtonVariant::Contrast)
                         .on_press(|s: &mut AppState| s.submit_block_player())
                         .build(k),
                 ),
@@ -132,7 +132,7 @@ pub fn view_blocklist(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             let puuid = b.puuid.clone();
             let pid = b.pid.clone();
             let display_name = if b.game_name.is_empty() {
-                b.puuid.clone()
+                "Player".to_string()
             } else {
                 b.game_name.clone()
             };
@@ -187,6 +187,7 @@ pub fn view_blocklist(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .child(body),
+                .child(body)
+                .scroll_bar(k),
         )
 }

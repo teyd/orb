@@ -1,6 +1,7 @@
 use rune::{Color, El, ScrollSpec, col, el, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, IconButton, IconButtonVariant, Kit, TextInput,
+    Badge, BadgeVariant, Button, ButtonVariant, Collapsible, IconButton, IconButtonVariant, Kit,
+    ScrollBar, SegmentedControl, TextInput,
 };
 use rune_theme_opencode::icons as oc_icons;
 
@@ -47,7 +48,7 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             ),
             FriendsStatus::Failed => (
                 "Couldn’t load friends",
-                "Riot Client didn’t respond to the local chat request.",
+                "Riot chat is unavailable. Retry once the friends list loads in Riot Client.",
                 vec![
                     Button::new("Retry")
                         .variant(ButtonVariant::Neutral)
@@ -56,8 +57,8 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 ],
             ),
             FriendsStatus::Loaded => (
-                "No friends yet",
-                "Your Riot friends list is currently empty.",
+                "No friends returned",
+                "If you expected friends here, check Riot chat and refresh.",
                 vec![
                     Button::new("Refresh")
                         .variant(ButtonVariant::Neutral)
@@ -169,34 +170,17 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     }
     if !offline.is_empty() {
         let show_offline = s.friends_offline_open || !query.is_empty();
-        let header = row()
-            .px(10.0)
-            .py(6.0)
-            .radius(k.radius.md)
-            .justify_between()
-            .center_y()
-            .hover(k.c.hover)
-            .on_press(|s: &mut AppState| s.friends_offline_open = !s.friends_offline_open)
-            .child(
-                text(format!("Offline ({})", offline.len()))
-                    .font(ui_medium_style(k, 12.0))
-                    .color(k.c.text_faint),
-            )
-            .child(
-                text(if show_offline { "Hide" } else { "Show" })
-                    .font(ui_style(k, 11.0))
-                    .color(k.c.text_faint),
-            );
-        if show_offline {
-            content = content
-                .child(header)
-                .child(friend_rows_card(&offline, s, k, m));
-        } else {
-            content = content.child(header);
-        }
+        content = content.child(
+            Collapsible::new(format!("Offline ({})", offline.len()), show_offline)
+                .key("offline-friends-section")
+                .ghost()
+                .on_toggle(|s: &mut AppState| s.friends_offline_open = !s.friends_offline_open)
+                .child(friend_rows_card(&offline, s, k, m))
+                .build(k),
+        );
     }
 
-    content
+    content.scroll_bar(k)
 }
 
 fn friend_group(
@@ -304,21 +288,27 @@ fn presence_status_card(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         GamePhase::Menu | GamePhase::InQueue { .. } | GamePhase::PreGame | GamePhase::InGame | GamePhase::PostGame
     );
 
-    let mode_btn = |mode: PresenceMode| {
-        let active = cur == mode;
-        Button::new(mode.label())
-            .variant(if active {
-                ButtonVariant::Contrast
-            } else {
-                ButtonVariant::Ghost
-            })
-            .on_press(move |s: &mut AppState| s.set_presence_mode(mode))
-            .build(k)
+    let selected_idx = match cur {
+        PresenceMode::Online => 0,
+        PresenceMode::Offline => 1,
+        PresenceMode::Mobile => 2,
     };
+    let mode_control = SegmentedControl::new(&["Online", "Invisible", "Mobile"], Some(selected_idx))
+        .key("presence-mode-seg")
+        .fit()
+        .on_pick(|s: &mut AppState, idx: usize, _tx| {
+            let mode = match idx {
+                1 => PresenceMode::Offline,
+                2 => PresenceMode::Mobile,
+                _ => PresenceMode::Online,
+            };
+            s.set_presence_mode(mode);
+        })
+        .build(k);
 
     let status_pill = if proxied {
         let label = match cur {
-            PresenceMode::Online => "Proxy active · Online",
+            PresenceMode::Online => "Online (active)",
             PresenceMode::Offline => "Invisible active",
             PresenceMode::Mobile => "Mobile active",
         };
@@ -366,14 +356,7 @@ fn presence_status_card(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         .font(ui_medium_style(k, 13.0))
                         .color(k.c.text_base),
                 )
-                .child(
-                    row()
-                        .gap(4.0)
-                        .center_y()
-                        .child(mode_btn(PresenceMode::Online))
-                        .child(mode_btn(PresenceMode::Offline))
-                        .child(mode_btn(PresenceMode::Mobile)),
-                ),
+                .child(mode_control),
         )
         .child(status_pill)
 }
@@ -382,7 +365,7 @@ fn presence_status_card(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 pub fn view_whisper_panel(w: &ActiveWhisperState, k: &Kit, _m: DensityMetrics) -> El {
     let cid_refresh = w.cid.clone();
     let header = row()
-        .h(48.0)
+        .h(46.0)
         .px(16.0)
         .justify_between()
         .center_y()
@@ -421,6 +404,7 @@ pub fn view_whisper_panel(w: &ActiveWhisperState, k: &Kit, _m: DensityMetrics) -
                     IconButton::new(&oc_icons::CLOSE)
                         .variant(IconButtonVariant::GhostMuted)
                         .label("Close whisper chat")
+                        .help("Close (Esc)")
                         .on_press(|s: &mut AppState| s.active_whisper = None)
                         .build(k),
                 ),
@@ -497,10 +481,12 @@ pub fn view_whisper_panel(w: &ActiveWhisperState, k: &Kit, _m: DensityMetrics) -
         .child(el().h(0.5).fill(k.c.border_muted))
         .child(
             col()
+                .key("whisper-transcript-scroll")
                 .grow(1.0)
                 .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(msg_list),
+                .scroll(ScrollSpec::stick_bottom())
+                .child(msg_list)
+                .scroll_bar(k),
         )
         .child(el().h(0.5).fill(k.c.border_muted))
         .child(composer)

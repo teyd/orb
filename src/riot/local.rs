@@ -215,8 +215,13 @@ pub struct LocalAlias {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct FriendsResponse {
-    #[serde(default)]
     pub friends: Vec<LocalFriend>,
+}
+
+#[test]
+fn friends_response_requires_an_explicit_list() {
+    assert!(serde_json::from_str::<FriendsResponse>(r#"{"errorCode":"CHAT_DISCONNECTED"}"#).is_err());
+    assert!(serde_json::from_str::<FriendsResponse>(r#"{"friends":[]}"#).unwrap().friends.is_empty());
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -254,9 +259,26 @@ pub struct LocalChatMessage {
     #[serde(default)]
     pub body: String,
     #[serde(default)]
-    pub time: String,
+    pub time: serde_json::Value,
     #[serde(rename = "type", default)]
     pub msg_type: String,
+}
+
+impl LocalChatMessage {
+    pub fn timestamp_ms(&self) -> i64 {
+        if let Some(n) = self.time.as_i64() {
+            return n;
+        }
+        if let Some(s) = self.time.as_str() {
+            if let Ok(n) = s.parse::<i64>() {
+                return n;
+            }
+            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+                return dt.timestamp_millis();
+            }
+        }
+        0
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -560,6 +582,9 @@ impl LocalRiotClient {
             .await?;
         if resp.status().is_success() {
             return Ok(());
+        }
+        if puuid.trim().is_empty() {
+            return Err(LocalError::Status(resp.status().as_u16()));
         }
         // Fallback path variant used on some Riot Client builds.
         let fallback_url = format!("{}/chat/v4/blocked/{}", self.lockfile.http_base_url(), puuid);

@@ -425,20 +425,7 @@ impl AppState {
                 match action {
                     crate::tray::TrayAction::OpenWindow => {
                         #[cfg(windows)]
-                        {
-                            use windows_sys::Win32::UI::WindowsAndMessaging::{
-                                FindWindowW, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
-                            };
-                            let title: Vec<u16> = "Orb\0".encode_utf16().collect();
-                            let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
-                            if !hwnd.is_null() {
-                                unsafe {
-                                    ShowWindow(hwnd, SW_SHOW);
-                                    ShowWindow(hwnd, SW_RESTORE);
-                                    SetForegroundWindow(hwnd);
-                                }
-                            }
-                        }
+                        crate::tray::show_orb_window(true);
                     }
                     crate::tray::TrayAction::SetPresenceMode(mode) => {
                         let _ = cmd_tx_tray.send(RiotCommand::SetPresenceMode(mode));
@@ -1346,11 +1333,6 @@ impl AppState {
         {
             return Some(rec.clone());
         }
-        if let Some(st) = &self.storage
-            && let Ok(db) = st.lock()
-        {
-            return db.get_player_record(puuid).ok().flatten();
-        }
         None
     }
 
@@ -1548,6 +1530,10 @@ impl AppState {
                         self.friends_status = FriendsStatus::Idle;
                         self.friends_search_edit.text.clear();
                         self.friends_offline_open = false;
+                        self.active_whisper = None;
+                        self.blocked_players.clear();
+                        self.blocklist_status = FriendsStatus::Idle;
+                        self.block_search.text.clear();
                     }
                     if matches!(phase, GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. })
                         || account_changed
@@ -1591,6 +1577,12 @@ impl AppState {
                         && self.friends.is_empty()
                     {
                         self.request_friends();
+                    }
+                    if self.route == Route::Blocklist && !matches!(self.phase, GamePhase::WaitingForRiot)
+                        && self.blocklist_status != FriendsStatus::Loading
+                        && self.blocked_players.is_empty()
+                    {
+                        self.request_blocklist();
                     }
                     self.hydrate_visible_icons();
                     // Wait for Menu to avoid duplicate lookups during PostGame.
@@ -1805,14 +1797,21 @@ impl AppState {
                     }
                 }
                 RiotEvent::PartiesUpdated { match_id, parties } => {
+                    let mut updated = false;
                     if let Some(lm) = &mut self.live_match
                         && lm.match_id == match_id
                     {
                         for p in &mut lm.players {
-                            if let Some(pid) = parties.get(&p.puuid.to_ascii_lowercase()) {
+                            if let Some(pid) = parties.get(&p.puuid.to_ascii_lowercase())
+                                && p.party_id.as_deref() != Some(pid.as_str())
+                            {
                                 p.party_id = Some(pid.clone());
+                                updated = true;
                             }
                         }
+                    }
+                    if updated {
+                        self.record_live_match_snapshot();
                     }
                 }
                 RiotEvent::PresenceProxyStatus {
@@ -1994,6 +1993,11 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
         s.shop_status = ShopStatus::Failed;
     }),
     ("friends", scene_friends),
+    ("friends_failed", |s| {
+        scene_friends(s);
+        s.friends.clear();
+        s.friends_status = FriendsStatus::Failed;
+    }),
     ("friends_offline", |s| {
         init_fixture_base(s);
         s.route = Route::Friends;

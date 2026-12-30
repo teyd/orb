@@ -1169,8 +1169,11 @@ async fn run_service_loop(
                             if let Ok(lf) = LockfileData::read_default()
                                 && let Ok(local) = LocalRiotClient::new(lf)
                             {
-                                let friends = load_friends_with_presences(&local, &cat_c).await;
-                                push_event(&events_c, &waker_c, RiotEvent::FriendsLoaded(friends));
+                                let event = match load_friends_with_presences(&local, &cat_c).await {
+                                    Ok(friends) => RiotEvent::FriendsLoaded(friends),
+                                    Err(_) => RiotEvent::FriendsFailed,
+                                };
+                                push_event(&events_c, &waker_c, event);
                             } else {
                                 push_event(&events_c, &waker_c, RiotEvent::FriendsFailed);
                             }
@@ -1196,6 +1199,15 @@ async fn run_service_loop(
                                     RiotEvent::WhisperLoaded {
                                         cid,
                                         messages: mapped,
+                                    },
+                                );
+                            } else {
+                                push_event(
+                                    &events_c,
+                                    &waker_c,
+                                    RiotEvent::WhisperLoaded {
+                                        cid,
+                                        messages: Vec::new(),
                                     },
                                 );
                             }
@@ -2338,11 +2350,13 @@ fn build_coregame_snapshot(
 async fn load_friends_with_presences(
     local: &LocalRiotClient,
     catalog: &StaticCatalog,
-) -> Vec<FriendEntry> {
+) -> Result<Vec<FriendEntry>, local::LocalError> {
     let (friends_res, presences_res) = tokio::join!(local.fetch_friends(), local.fetch_presences());
-    let Ok(friends) = friends_res else {
-        return Vec::new();
-    };
+    let friends = friends_res?;
+    if friends.friends.is_empty() {
+        presences_res?;
+        return Ok(Vec::new());
+    }
     let presence_map: HashMap<String, local::LocalPresence> = presences_res
         .map(|p| {
             p.presences
@@ -2433,7 +2447,7 @@ async fn load_friends_with_presences(
             .cmp(&b.status)
             .then_with(|| a.game_name.to_ascii_lowercase().cmp(&b.game_name.to_ascii_lowercase()))
     });
-    list
+    Ok(list)
 }
 
 fn map_whisper_messages(
@@ -2450,7 +2464,7 @@ fn map_whisper_messages(
                 format!("{}#{}", m.game_name, m.game_tag)
             };
             let is_self = !self_puuid.is_empty() && m.puuid.eq_ignore_ascii_case(self_puuid);
-            let time_ms = m.time.parse::<i64>().unwrap_or(0);
+            let time_ms = m.timestamp_ms();
             WhisperMessage {
                 id: m.id,
                 cid: m.cid,
