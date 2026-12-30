@@ -1,0 +1,27 @@
+[
+  {
+    "t": 0.2,
+    "type": "click",
+    "key": "setting-Friends"
+  },
+  {
+    "t": 0.4,
+    "type": "click",
+    "key": "setting-Blocklist"
+  },
+  {
+    "t": 0.6,
+    "type": "click",
+    "key": "setting-Players"
+  },
+  {
+    "t": 0.8,
+    "type": "click",
+    "key": "setting-Shop"
+  },
+  {
+    "t": 1,
+    "type": "click",
+    "key": "setting-Shop"
+  }
+]
