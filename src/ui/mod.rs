@@ -90,41 +90,90 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-pub fn on_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+fn matches_shortcut(ev: &KeyEvent, c: char) -> bool {
+    if ev.is_command(c) {
+        return true;
+    }
     if ev.mods.ctrl
         && let Key::Text(ref ch) = ev.key
     {
-        match ch.as_str() {
-            "1" => {
-                navigate_to(s, Route::LiveMatch);
-                return true;
-            }
-            "2" if s.settings.dodge_list_enabled => {
-                navigate_to(s, Route::DodgeList);
-                return true;
-            }
-            "3" => {
-                navigate_to(s, Route::PlayersHistory);
-                return true;
-            }
-            "4" => {
-                navigate_to(s, Route::Shop);
-                return true;
-            }
-            "5" => {
-                navigate_to(s, Route::Friends);
-                return true;
-            }
-            "6" if s.settings.account_manager_enabled => {
-                navigate_to(s, Route::Accounts);
-                return true;
-            }
-            "," => {
-                navigate_to(s, Route::Settings);
-                return true;
-            }
-            _ => {}
-        }
+        return ch.len() == 1 && ch.eq_ignore_ascii_case(&c.to_string());
+    }
+    false
+}
+
+fn handle_escape(s: &mut AppState) -> bool {
+    if s.history_popover.is_some() {
+        s.history_popover = None;
+        s.history_popover_search = rune::TextEdit::default();
+        return true;
+    }
+    if s.batch_open_menu.is_some() {
+        s.batch_open_menu = None;
+        return true;
+    }
+    if s.tool_editor.is_some() {
+        s.tool_editor = None;
+        return true;
+    }
+    if let Some(ins) = &mut s.inspector
+        && ins.open_in_open
+    {
+        ins.open_in_open = false;
+        return true;
+    }
+    if s.route == Route::Friends && s.active_whisper.is_some() {
+        s.active_whisper = None;
+        return true;
+    }
+    if s.inspector.is_some() {
+        s.close_inspector();
+        return true;
+    }
+    if s.route == Route::MatchHistory && s.selected_recorded_match.is_some() {
+        s.batch_open_menu = None;
+        s.selected_recorded_match = None;
+        return true;
+    }
+    false
+}
+
+pub fn on_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    if matches_shortcut(ev, '1') {
+        navigate_to(s, Route::LiveMatch);
+        return true;
+    }
+    if matches_shortcut(ev, '2') {
+        navigate_to(s, Route::MatchHistory);
+        return true;
+    }
+    if matches_shortcut(ev, '3') && s.settings.dodge_list_enabled {
+        navigate_to(s, Route::DodgeList);
+        return true;
+    }
+    if matches_shortcut(ev, '4') {
+        navigate_to(s, Route::PlayersHistory);
+        return true;
+    }
+    if matches_shortcut(ev, '5') {
+        navigate_to(s, Route::Shop);
+        return true;
+    }
+    if matches_shortcut(ev, '6') {
+        navigate_to(s, Route::Friends);
+        return true;
+    }
+    if matches_shortcut(ev, '7') {
+        navigate_to(s, Route::Blocklist);
+        return true;
+    }
+    if matches_shortcut(ev, '8') && s.settings.account_manager_enabled {
+        navigate_to(s, Route::Accounts);
+        return true;
+    }
+    if matches_shortcut(ev, ',') {
+        navigate_to(s, Route::Settings);
+        return true;
     }
     if ev.mods.alt && ev.key == Key::Left {
         if s.route == Route::MatchHistory && s.selected_recorded_match.is_some() {
@@ -135,36 +184,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
         }
     }
     if ev.key == Key::Escape {
-        if s.history_popover.is_some() {
-            s.history_popover = None;
-            s.history_popover_search = rune::TextEdit::default();
-            return true;
-        }
-        if s.batch_open_menu.is_some() {
-            s.batch_open_menu = None;
-            return true;
-        }
-        if s.tool_editor.is_some() {
-            s.tool_editor = None;
-            return true;
-        }
-        if s.route == Route::Friends && s.active_whisper.is_some() {
-            s.active_whisper = None;
-            return true;
-        }
-        if let Some(ins) = &mut s.inspector {
-            if ins.open_in_open {
-                ins.open_in_open = false;
-                return true;
-            }
-            s.close_inspector();
-            return true;
-        }
-        if s.route == Route::MatchHistory && s.selected_recorded_match.is_some() {
-            s.batch_open_menu = None;
-            s.selected_recorded_match = None;
-            return true;
-        }
+        return handle_escape(s);
     }
     false
 }
@@ -244,7 +264,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
 
     if let Some(menu) = link_menu {
-        panel = panel.child(row().justify_end().px(12.0).pt(10.0).child(menu.w(260.0)));
+        panel = panel.child(row().justify_end().px(16.0).pt(10.0).child(menu.w(260.0)));
+    }
+    if s.batch_open_menu.is_some() {
+        panel_body = panel_body.on_press(|s: &mut AppState| {
+            s.batch_open_menu = None;
+        });
     }
     panel = panel.child(panel_body);
 
@@ -302,6 +327,17 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .key("orb-window")
         .fill(shell_bg)
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
+        .on_key_preview(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+            // Intercept Escape and Ctrl/Cmd navigation chords before focused text inputs consume them.
+            if ev.key == Key::Escape
+                || ev.mods.ctrl
+                || ev.mods.cmd
+                || (ev.mods.alt && ev.key == Key::Left)
+            {
+                return on_key(s, ev, tx);
+            }
+            false
+        })
         .child(sidebar)
         .child(panel);
 
@@ -391,7 +427,7 @@ fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
         return row()
             .key("orb-header")
             .h(46.0)
-            .px(12.0)
+            .px(16.0)
             .justify_between()
             .center_y()
             .child(left)
@@ -597,12 +633,22 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 }
 
 fn navigate_to(s: &mut AppState, target: Route) {
-    if target == Route::Accounts && !s.settings.account_manager_enabled { return; }
+    if target == Route::Accounts && !s.settings.account_manager_enabled {
+        return;
+    }
+    if target == Route::DodgeList && !s.settings.dodge_list_enabled {
+        return;
+    }
+    s.history_popover = None;
+    s.history_popover_search = rune::TextEdit::default();
+    s.batch_open_menu = None;
+    s.tool_editor = None;
     if s.route != target {
         s.close_inspector();
-        s.history_popover = None;
-        s.batch_open_menu = None;
-        s.tool_editor = None;
+    } else if target == Route::MatchHistory && s.selected_recorded_match.is_some() {
+        // Clicking Match History while viewing a match returns to the list.
+        s.selected_recorded_match = None;
+        s.close_inspector();
     }
     s.route = target;
     if s.is_fixture_scene {
@@ -672,9 +718,6 @@ fn nav_item(
         })
         .on_press(move |s: &mut AppState| navigate_to(s, target))
         .child(leading);
-    if is_offline && !active {
-        item = item.child(el().w(6.0).h(6.0).radius(3.0).border(1.0, k.c.text_faint));
-    }
     if let Some(hint) = offline_hint {
         item = item.help(hint);
     }

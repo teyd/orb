@@ -25,12 +25,40 @@ fn format_date_short(ts: i64) -> String {
 /// and Match History detail views.
 pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: super::theme::DensityMetrics) -> El {
     let record = s.find_player_record(&ins.puuid);
-    let riot_id = s.player_name(&ins.puuid, record.as_ref().map(|r| r.riot_id()));
-    let incognito = record.as_ref().map(|r| r.last_incognito);
+    let recorded_player = s.recorded_matches.iter().find_map(|m| {
+        m.players
+            .iter()
+            .find(|p| p.puuid.eq_ignore_ascii_case(&ins.puuid))
+    });
+    let fallback_riot_id = record
+        .as_ref()
+        .map(|r| r.riot_id())
+        .filter(|id| !id.trim().is_empty())
+        .or_else(|| {
+            recorded_player
+                .and_then(|p| p.riot_id.clone())
+                .filter(|id| !id.trim().is_empty())
+        })
+        .or_else(|| {
+            if s.self_puuid
+                .as_deref()
+                .is_some_and(|me| me.eq_ignore_ascii_case(&ins.puuid))
+            {
+                s.self_riot_id.clone()
+            } else {
+                None
+            }
+        });
+    let riot_id = s.player_name(&ins.puuid, fallback_riot_id);
+    let agent_name = recorded_player.and_then(|p| s.resolve_agent_name(&p.character_id));
+    let incognito = record
+        .as_ref()
+        .map(|r| r.last_incognito)
+        .or_else(|| recorded_player.and_then(|p| p.incognito));
 
     let proj = ProjectedIdentity::project(
         riot_id.as_deref(),
-        None,
+        agent_name.as_deref(),
         incognito,
         None,
         None,
@@ -103,6 +131,13 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: super::th
 
     if let Some(menu) = link_menu {
         body = body.child(menu);
+    }
+    if ins.open_in_open {
+        body = body.on_press(|s: &mut AppState| {
+            if let Some(i) = &mut s.inspector {
+                i.open_in_open = false;
+            }
+        });
     }
 
     // Collect local recorded encounters with this player across all accounts
