@@ -39,7 +39,7 @@ try {
     $work = (New-Item -ItemType Directory "target/pack-$([guid]::NewGuid())").FullName
     $bundle = "orb-$version-windows-x64.tar.zst"
     $tarPath = Join-Path $dist $bundle
-    $setupPath = Join-Path $dist 'Orb-Setup.exe'
+    $setupPath = Join-Path $dist 'OrbSetup.exe'
     & $tar --zstd -cf $tarPath -C $exe.DirectoryName orb.exe
     if ($LASTEXITCODE) { throw 'Cannot create update bundle.' }
     Invoke-OrbCargo run --locked --profile ci-test --example windows_setup '--' $stub.FullName $exe.FullName $tarPath $setupPath "$work/setup"
@@ -83,7 +83,7 @@ try {
     }
     Remove-Item -LiteralPath "$work/orb.exe"
     [IO.Directory]::Delete($work)
-    Write-Host "Verified Orb $version, Orb-Setup.exe, update bundle and latest.json in $dist"
+    Write-Host "Verified Orb $version, OrbSetup.exe, update bundle and latest.json in $dist"
 } finally {
     Pop-Location
 }

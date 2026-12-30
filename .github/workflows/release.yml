@@ -98,7 +98,7 @@ jobs:
         with:
           name: windows-release
           path: |
-            dist/Orb-Setup.exe
+            dist/OrbSetup.exe
             dist/latest.json
             dist/*.tar.zst
             release-notes.md
@@ -122,7 +122,7 @@ jobs:
         run: |
           set -euo pipefail
           test -f dist/latest.json
-          test -s dist/Orb-Setup.exe
+          test -s dist/OrbSetup.exe
           compgen -G 'dist/*.tar.zst' >/dev/null
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Orb ${GITHUB_REF_NAME#v}" --notes-file release-notes.md

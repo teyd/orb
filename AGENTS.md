@@ -11,7 +11,7 @@
 5. **Keep the README short.** Limit it to 150 visible words, 45 per section including headings, and three screenshots. Use Rune scenes with sample data, descriptive alt text and stable download links. Keep technical detail in `docs/`.
 
 ## Release Cadence
-Keep commits small and bundle related fixes and improvements into fewer, more substantial releases. Accumulate tested changes under `Unreleased` in the changelog. Bump the version and create a release tag only when the batch is ready. Reserve single-fix releases for urgent regressions, security issues, or an explicit user request.
+Keep commits small and bundle related fixes and improvements into fewer, more substantial releases. Accumulate tested changes under `Unreleased` in the changelog. Before bumping the version and tagging a release, organize the release section in `CHANGELOG.md` into user-facing `### new`, `### improvements`, and `### fixes` subsections (omitting empty subsections and keeping internal dev/tooling trivia out of release notes). Ship the stable Windows installer as `OrbSetup.exe` so `README.md` download links stay stable across releases. Reserve single-fix releases for urgent regressions, security issues, or an explicit user request.
 
 ## Model Routing Policy
 - **UI/UX Design & Architecture:** GPT Astra 6.3 (`gpt-6.3-astra`, Medium reasoning effort).

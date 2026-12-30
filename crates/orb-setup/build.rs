@@ -16,7 +16,7 @@ fn main() {
         .set_icon("../../assets/windows/orb.ico")
         .set("ProductName", "Orb")
         .set("FileDescription", "Orb Setup")
-        .set("OriginalFilename", "Orb-Setup.exe")
+        .set("OriginalFilename", "OrbSetup.exe")
         .compile()
         .expect("Failed to embed Windows icon and version resources for orb-setup");
 

@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let [stub_exe, app_exe, bundle, output, scratch] = args.as_slice() else {
         return Err(
-            "usage: windows_setup orb-setup.exe orb.exe archive.tar.zst Orb-Setup.exe scratch\n       windows_setup --verify-manifest latest.json <version>"
+            "usage: windows_setup orb-setup.exe orb.exe archive.tar.zst OrbSetup.exe scratch\n       windows_setup --verify-manifest latest.json <version>"
                 .into(),
         );
     };

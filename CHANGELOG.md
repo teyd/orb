@@ -2,27 +2,26 @@
 
 ## Orb 0.9.5
 
-- Replace the dual-mode Windows installer stub with a dedicated 0.64 MB native Windows 11 dark-mode setup stub (`crates/orb-setup`), cutting `Orb-Setup.exe` from ~41 MB to ~15 MB and suppressing window flicker on fast installs.
-- Fix `latest.json` update manifest generation to emit valid `rune-update` `schema: 1` manifests and verify them with `rune-update`'s real parser during packaging and unit tests.
-- Populate the Menu recent games and last-match summary from local recorded matches in live sessions, support in-place Saved View updates/renaming, preserve multi-value filter chip editing, search PUUIDs and rename history in bare quick search, and compute Encounter Inspector counts across the full SQLite database.
-- Remove legacy PowerShell benchmark scripts (`scripts/bench.ps1`, `scripts/bench-storage.ps1`) in favor of `cargo test-scale` and Tear session tests.
-- Edit Match History chips, save named views and sort by newest, oldest, kills, K/D or RR change. Search by server, deaths, assists and RR. When a combination returns no results, Orb can suggest a single filter to remove.
-- Find older matches using player aliases and PUUIDs while respecting Streamer Mode. Open match details directly from sorted results beyond the recent match cache.
+### new
 
-- Keep Friends, Requests, Whispers, Blocklist and Shop current automatically. Retry failed reads inline or use F5. Preserve messages, drafts and send errors when a read fails.
+- **Filter System v2 in Match History:** Edit filter chips directly (including multi-value toggling), save/update/rename named Saved Views, sort full SQLite results by newest, oldest, kills, K/D, or RR change, filter by server, deaths, assists, and RR, and get single-filter removal suggestions when a query returns zero matches.
+- **Direct Live Match blocking:** Block or unblock players on Riot directly from the Live Match roster during Agent Select and in-game with inline confirmation.
+- **Switchable feature pages:** Choose whether Players, Shop, Friends, and Blocklist appear in the sidebar without losing saved matches or Riot account data.
+- **Lightweight Windows 11 setup stub (`OrbSetup.exe`):** Replace the 41 MB dual-mode installer with a dedicated 0.64 MB High-DPI dark-mode native Windows 11 stub (`~14.2 MiB` total installer) that suppresses window flicker on fast installs.
 
-- Show the Riot blocklist when the client returns both a current and a legacy player name.
+### improvements
 
-- Block or unblock players on Riot directly from the Live Match table during agent select and in game.
+- **Automatic background sync:** Remove all seven generic Refresh buttons across Friends, Requests, Whispers, Blocklist, Shop, and Static Data. Views stay current automatically via Riot WebSocket events and focused polling, pause when Orb loses focus, offer inline `Retry` actions on failure, and support `F5` for manual sync.
+- **Full-history search & inspector:** Match PUUIDs and rename history in bare quick search (while respecting Streamer Mode), open match details beyond the recent 200-match cache, and compute Encounter Inspector ally/enemy records across the entire SQLite database.
+- **Menu recent games:** Populate the Menu recent-match strip and last-match summary directly from local recorded matches in live sessions.
+- **Remove legacy Match History Depth setting:** Recorded matches remain permanently available in Match History.
 
-- Install Orb with the native Rune Windows setup executable. Future releases ship the installer and automatic update files without a separate portable ZIP.
+### fixes
 
-- Choose whether Players, Shop, Friends and Blocklist appear in Orb. Turning them off preserves saved matches and Riot account data.
-- Remove the unused Match History Depth setting. Recorded matches remain available in Match History.
-- Run Orb Dev alongside Orb with separate settings, storage, logs and tray identity. Use sample scenes offline or inspect a signed-in Riot session in read-only mode.
-- Test changes locally with automatic restarts, offline replays, Rune interaction and layout checks, and a Windows packaging dry run.
-- Isolate benchmarks from the installed app and discover integration tests automatically during release checks.
-- Keep status messages and their actions inside the window, including at the minimum window size.
+- **Auto-updater manifest (`latest.json`):** Emit valid `rune-update` `schema: 1` manifests validated by `rune-update`'s parser during packaging and unit tests, and support `schema: 1` in the portable update check fallback.
+- **Riot blocklist decoding:** Display the Riot blocklist cleanly when the client returns both `name` and `game_name` fields on the same row.
+- **Whisper reliability:** Preserve loaded messages, unsent drafts, and send errors when a background message read fails.
+- **Toast layout:** Keep status notifications and action buttons inside the window at all sizes, including minimum width.
 
 ## Orb 0.9.4
 

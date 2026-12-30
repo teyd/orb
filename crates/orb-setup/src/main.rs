@@ -62,7 +62,7 @@ fn main() {
         Ok(Some(info)) => info,
         Ok(None) => {
             ui::show_error(
-                "This Orb Setup binary has no attached installer payload.\nDownload the full Orb-Setup.exe from GitHub Releases.",
+                "This Orb Setup binary has no attached installer payload.\nDownload the full OrbSetup.exe from GitHub Releases.",
             );
             std::process::exit(1);
         }
