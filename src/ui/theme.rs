@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use rune::{Color, El, Family, Icon, Image, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{ButtonVariant, CopyButton, CopyButtonState, IconButtonVariant, Kit};
 use rune_theme_opencode::icons as oc_icons;
@@ -6,7 +8,21 @@ use crate::models::{UiDensity, UiFont};
 
 /// Build Orb's high-contrast Solid Dark `Kit` (grounded in `rune-theme-opencode` + `anomalyco/hex`
 /// deep neutral surfaces: `#080808` shell, `#121212` panel, `#161616` cards, `#FAFAFA` / `#AEAEAE` text).
-pub fn app_kit(font: UiFont) -> Kit {
+/// Cached per `UiFont` to avoid cloning `Kit` on every frame.
+pub fn app_kit(font: UiFont) -> &'static Kit {
+    static INTER: OnceLock<Kit> = OnceLock::new();
+    static SEGOE: OnceLock<Kit> = OnceLock::new();
+    static CALIBRI: OnceLock<Kit> = OnceLock::new();
+
+    let slot = match font {
+        UiFont::Inter => &INTER,
+        UiFont::SegoeUi => &SEGOE,
+        UiFont::Calibri => &CALIBRI,
+    };
+    slot.get_or_init(|| build_app_kit(font))
+}
+
+fn build_app_kit(font: UiFont) -> Kit {
     let mut k = rune_theme_opencode::kit(true).clone();
     // Rune resolves installed families on demand and falls back to our bundled Inter.
     if font != UiFont::Inter {

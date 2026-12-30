@@ -248,16 +248,16 @@ pub struct RoundStats {
 
 impl RoundStats {
     pub fn kast_pct(self) -> Option<f64> {
-        (self.rounds > 0).then(|| 100.0 * self.kast as f64 / self.rounds as f64)
+        (self.rounds > 0).then_some(100.0 * self.kast as f64 / self.rounds as f64)
     }
 
     pub fn opening_pct(self) -> Option<f64> {
         let attempts = self.first_bloods + self.first_deaths;
-        (attempts > 0).then(|| 100.0 * self.first_bloods as f64 / attempts as f64)
+        (attempts > 0).then_some(100.0 * self.first_bloods as f64 / attempts as f64)
     }
 
     pub fn dd_per_round(self) -> Option<f64> {
-        (self.damage_rounds > 0).then(|| self.damage_delta as f64 / self.damage_rounds as f64)
+        (self.damage_rounds > 0).then_some(self.damage_delta as f64 / self.damage_rounds as f64)
     }
 }
 
@@ -519,6 +519,8 @@ const ALLOWED_TEMPLATE_VARS: &[&str] = &[
     "name_plus",
 ];
 
+const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
 /// RFC 3986 percent-encoding for UTF-8 bytes (spaces -> %20, # -> %23).
 pub fn percent_encode_rfc3986(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 8);
@@ -528,7 +530,8 @@ pub fn percent_encode_rfc3986(input: &str) -> String {
             out.push(b as char);
         } else {
             out.push('%');
-            out.push_str(&format!("{b:02X}"));
+            out.push(HEX_UPPER[(b >> 4) as usize] as char);
+            out.push(HEX_UPPER[(b & 0x0F) as usize] as char);
         }
     }
     out
@@ -547,7 +550,8 @@ pub fn percent_encode_plus(input: &str) -> String {
                 out.push(b as char);
             } else {
                 out.push('%');
-                out.push_str(&format!("{b:02X}"));
+                out.push(HEX_UPPER[(b >> 4) as usize] as char);
+                out.push(HEX_UPPER[(b & 0x0F) as usize] as char);
             }
         }
     }

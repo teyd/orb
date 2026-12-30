@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use chrono::{DateTime, Local, Utc};
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, col, el, icon, row, text};
 use rune_kit::{
@@ -59,19 +61,18 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let has_active_filters = !s.history_rules.is_empty()
         || !s.history_search_edit.text.trim().is_empty();
 
-    let (stats, filtered_owned): (HistoryAggregateStats, Vec<RecordedMatch>) =
+    let (stats, filtered): (HistoryAggregateStats, Vec<&RecordedMatch>) =
         if let Some(cached) = &s.history_filtered_matches {
             let st = s.history_stats.unwrap_or_default();
-            (st, cached.clone())
+            (st, cached.iter().collect())
         } else {
             let query = s.active_history_query();
-            let (st, refs) = crate::filter::filter_matches_in_memory(
+            crate::filter::filter_matches_in_memory(
                 &s.recorded_matches,
                 &query,
                 &s.catalog,
                 s.settings.streamer_mode,
-            );
-            (st, refs.into_iter().cloned().collect())
+            )
         };
 
     let summary_text = stats.format_summary();
@@ -242,7 +243,7 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         Some(wrap)
     };
 
-    let list_body = if s.recorded_matches.is_empty() && filtered_owned.is_empty() {
+    let list_body = if s.recorded_matches.is_empty() && filtered.is_empty() {
         col()
             .fill(k.c.layer_01)
             .border(0.5, k.c.border_muted)
@@ -253,7 +254,7 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     .font(ui_style(k, 13.0))
                     .color(k.c.text_muted),
             )
-    } else if filtered_owned.is_empty() {
+    } else if filtered.is_empty() {
         row()
             .fill(k.c.layer_01)
             .border(0.5, k.c.border_muted)
@@ -262,7 +263,7 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             .justify_between()
             .center_y()
             .child(
-                text("No matches fit these filters.")
+                text("No matches match these filters.")
                     .font(ui_style(k, 13.0))
                     .color(k.c.text_muted),
             )
@@ -273,16 +274,17 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     .build(k),
             )
     } else {
+        let now_ts = Utc::now().timestamp();
         let mut card = col()
             .fill(k.c.layer_01)
             .border(0.5, k.c.border_muted)
             .radius(k.radius.lg)
             .clip_soft(0.0);
-        for (idx, rec) in filtered_owned.iter().enumerate() {
+        for (idx, rec) in filtered.iter().enumerate() {
             if idx > 0 {
                 card = card.child(el().h(0.5).mx(10.0).fill(k.c.border_muted));
             }
-            card = card.child(recorded_match_row(s, rec, k));
+            card = card.child(recorded_match_row(s, rec, now_ts, k));
         }
         card
     };
@@ -328,19 +330,20 @@ fn view_history_insights(
     k: &Kit,
     m: DensityMetrics,
 ) -> El {
-    let insights_owned = if let Some(cached) = &s.history_insights {
-        Some(cached.clone())
-    } else if s.is_fixture_scene {
-        let query = s.active_history_query();
-        Some(crate::filter::compute_insights_in_memory(
-            &s.recorded_matches,
-            &query,
-            &s.catalog,
-            s.settings.streamer_mode,
-        ))
-    } else {
-        None
-    };
+    let insights: Option<Cow<'_, crate::models::HistoryInsights>> =
+        if let Some(cached) = &s.history_insights {
+            Some(Cow::Borrowed(cached))
+        } else if s.is_fixture_scene {
+            let query = s.active_history_query();
+            Some(Cow::Owned(crate::filter::compute_insights_in_memory(
+                &s.recorded_matches,
+                &query,
+                &s.catalog,
+                s.settings.streamer_mode,
+            )))
+        } else {
+            None
+        };
 
     let mut scroll_inner = col().gap(m.group_gap);
 
@@ -365,7 +368,7 @@ fn view_history_insights(
                         .build(k),
                 ),
         );
-    } else if s.history_insights_loading && insights_owned.is_none() {
+    } else if s.history_insights_loading && insights.is_none() {
         scroll_inner = scroll_inner.child(
             el().fill(k.c.layer_01)
                 .border(0.5, k.c.border_muted)
@@ -377,7 +380,7 @@ fn view_history_insights(
                         .color(k.c.text_muted),
                 ),
         );
-    } else if let Some(ins) = insights_owned {
+    } else if let Some(ins) = insights.as_deref() {
         if ins.decided_games == 0 {
             let msg = if s.recorded_matches.is_empty() && !has_active_filters {
                 "No matches recorded yet. Keep Orb open while you play."
@@ -697,6 +700,7 @@ fn view_history_insights(
         .scroll_bar(k)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn insights_section_block(
     title: &str,
     context_col: &str,
@@ -765,6 +769,8 @@ fn insights_section_block(
     col().gap(4.0).child(hdr).child(card)
 }
 
+type DrillCallback = Box<dyn Fn(&mut AppState) + 'static>;
+
 #[allow(clippy::too_many_arguments)]
 fn insights_ledger_row(
     key: String,
@@ -776,7 +782,7 @@ fn insights_ledger_row(
     wr_pct: u32,
     kd_txt: String,
     small: bool,
-    on_drill: Option<Box<dyn Fn(&mut AppState) + 'static>>,
+    on_drill: Option<DrillCallback>,
     k: &Kit,
     m: DensityMetrics,
 ) -> El {
@@ -1396,12 +1402,12 @@ fn recorded_outcome_mark(outcome: MatchOutcome, finalized: bool, k: &Kit) -> Opt
 
 /// Stats-first full-width Match History row:
 /// `[Agent 32] [K/D/A 100] [Outcome + Score 72] [Map + Queue/Time 196] ... [Account 132]`
-fn recorded_match_row(s: &AppState, rec: &RecordedMatch, k: &Kit) -> El {
+fn recorded_match_row(s: &AppState, rec: &RecordedMatch, now_ts: i64, k: &Kit) -> El {
     let map_name = s
         .resolve_map_name(&rec.map_id)
         .unwrap_or_else(|| "Unknown".to_string());
     let q_label = queue_label(s, rec);
-    let rel_time = format_relative_time(rec.started_at);
+    let rel_time = format_relative_time(rec.started_at, now_ts);
     let subline = if q_label.is_empty() {
         rel_time
     } else {
@@ -1840,8 +1846,7 @@ pub(super) fn queue_label(s: &AppState, rec: &RecordedMatch) -> String {
     }
 }
 
-fn format_relative_time(ts: i64) -> String {
-    let now = Utc::now().timestamp();
+fn format_relative_time(ts: i64, now: i64) -> String {
     let diff = (now - ts).max(0);
     if diff < 60 {
         "Just now".to_string()

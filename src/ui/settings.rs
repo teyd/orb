@@ -166,7 +166,7 @@ fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 k,
             ),
             setting_toggle_row(
-                "Automatic updates",
+                "Automatic Updates",
                 "Check for updates on startup and every 6 hours from GitHub Releases.",
                 s.settings.auto_updates,
                 |s: &mut AppState| {
@@ -331,7 +331,7 @@ fn view_appearance(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         vec![
             setting_toggle_row(
                 "Respect Streamer Mode",
-                "Masks Incognito players as their Agent name across Live Match, directories, search, and links. Turn Off to reveal real Riot IDs.",
+                "Masks Incognito players as their Agent name across Live Match, directories, search, and links. Turn off to reveal real Riot IDs.",
                 s.settings.streamer_mode,
                 |s: &mut AppState| {
                     s.settings.streamer_mode = !s.settings.streamer_mode;
@@ -475,7 +475,7 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 row()
                     .gap(8.0)
                     .child(
-                        Button::new("Restore missing sites")
+                        Button::new("Restore Defaults")
                             .variant(ButtonVariant::Ghost)
                             .on_press(|s: &mut AppState| {
                                 for def in ExternalTool::defaults() {
@@ -489,7 +489,7 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                             .build(k),
                     )
                     .child(
-                        Button::new("Add site")
+                        Button::new("Add Site")
                             .variant(ButtonVariant::Contrast)
                             .on_press(|s: &mut AppState| {
                                 s.tool_editor = Some(ToolEditorState {
@@ -710,9 +710,9 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .gap(10.0)
                 .child(
                     text(if editor.editing_id.is_some() {
-                        "Edit website"
+                        "Edit Site"
                     } else {
-                        "Add website"
+                        "Add Site"
                     })
                     .font(ui_medium_style(k, 14.0))
                     .color(k.c.text_base),
@@ -814,8 +814,8 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     };
     let cfg_path = s.config_path_display.clone();
     let cfg_path_copy = cfg_path.clone();
+    let cfg_path_prompt = cfg_path.clone();
     let cfg_path_open = PathBuf::from(&cfg_path);
-    let ai_prompt_copy = build_ai_agent_prompt(&cfg_path);
 
     let db_path = s.db_path_display.clone();
     let db_path_open = PathBuf::from(&db_path);
@@ -1045,17 +1045,17 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         .build(k),
                 ),
             prompt_row(
-                "Diagnose a problem",
+                "Diagnose a Problem",
                 "Ask a local AI agent to review Orb logs and draft a GitHub issue. Only instructions are copied. Publishing requires your approval.",
                 s, CopyTarget::DiagnosticsPrompt, "Copy diagnostics prompt",
                 crate::config::log_triage_prompt,
                 k,
             ),
             prompt_row(
-                "Edit configuration",
+                "Edit Configuration",
                 "Ask an AI agent to update your config.toml. The prompt includes the file path and available settings.",
                 s, CopyTarget::ConfigPrompt, "Copy config prompt",
-                move || ai_prompt_copy.clone(),
+                move || build_ai_agent_prompt(&cfg_path_prompt),
                 k,
             ),
         ],

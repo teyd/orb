@@ -189,14 +189,16 @@ fn handle_escape(s: &mut AppState) -> bool {
         s.selected_recorded_match = None;
         return true;
     }
-    if s.route == Route::MatchHistory && s.insights_drill_return.is_some() && !s.history_insights_tab {
-        if let Some((prev_rules, prev_text)) = s.insights_drill_return.take() {
-            s.history_rules = prev_rules;
-            s.history_search_edit = rune::TextEdit::new(prev_text);
-            s.history_insights_tab = true;
-            s.trigger_history_query();
-            return true;
-        }
+    if s.route == Route::MatchHistory
+        && s.insights_drill_return.is_some()
+        && !s.history_insights_tab
+        && let Some((prev_rules, prev_text)) = s.insights_drill_return.take()
+    {
+        s.history_rules = prev_rules;
+        s.history_search_edit = rune::TextEdit::new(prev_text);
+        s.history_insights_tab = true;
+        s.trigger_history_query();
+        return true;
     }
     if s.route == Route::LiveMatch && s.party_join_open {
         s.party_join_open = false;
@@ -289,13 +291,15 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         navigate_to(s, Route::Settings);
         return true;
     }
-    if ev.mods.alt && ev.key == Key::Left {
-        if s.route == Route::MatchHistory && s.selected_recorded_match.is_some() {
-            s.batch_open_menu = None;
-            s.selected_recorded_match = None;
-            s.close_inspector();
-            return true;
-        }
+    if ev.mods.alt
+        && ev.key == Key::Left
+        && s.route == Route::MatchHistory
+        && s.selected_recorded_match.is_some()
+    {
+        s.batch_open_menu = None;
+        s.selected_recorded_match = None;
+        s.close_inspector();
+        return true;
     }
     if ev.key == Key::Escape {
         return handle_escape(s);
@@ -313,22 +317,22 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         k.c.bg_deep
     };
 
-    let sidebar = view_sidebar(s, &k, m);
+    let sidebar = view_sidebar(s, k, m);
     let mut link_menu = None;
-    let panel_header = view_panel_header(s, &k, &mut link_menu);
+    let panel_header = view_panel_header(s, k, &mut link_menu);
 
     let main_route = match s.route {
-        Route::LiveMatch => view_live_match(s, &k, m),
-        Route::MatchHistory => view_match_history(s, &k, m),
-        Route::DodgeList if s.settings.dodge_list_enabled => view_dodge_list(s, &k, m),
-        Route::DodgeList => view_live_match(s, &k, m),
-        Route::PlayersHistory => view_players_history(s, &k, m),
-        Route::Shop => view_shop(s, &k, m),
-        Route::Friends => view_friends(s, &k, m),
-        Route::Blocklist => view_blocklist(s, &k, m),
-        Route::Accounts if s.settings.account_manager_enabled => view_accounts(s, &k, m),
-        Route::Accounts => view_live_match(s, &k, m),
-        Route::Settings => view_settings(s, &k, m),
+        Route::LiveMatch => view_live_match(s, k, m),
+        Route::MatchHistory => view_match_history(s, k, m),
+        Route::DodgeList if s.settings.dodge_list_enabled => view_dodge_list(s, k, m),
+        Route::DodgeList => view_live_match(s, k, m),
+        Route::PlayersHistory => view_players_history(s, k, m),
+        Route::Shop => view_shop(s, k, m),
+        Route::Friends => view_friends(s, k, m),
+        Route::Blocklist => view_blocklist(s, k, m),
+        Route::Accounts if s.settings.account_manager_enabled => view_accounts(s, k, m),
+        Route::Accounts => view_live_match(s, k, m),
+        Route::Settings => view_settings(s, k, m),
     };
 
     let mut panel_body = row().grow(1.0).min_h(0.0).child(main_route);
@@ -338,11 +342,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         {
             panel_body = panel_body
                 .child(el().w(0.5).fill(k.c.border_muted))
-                .child(view_inspector(s, ins, &k, m));
+                .child(view_inspector(s, ins, k, m));
         } else if let Some(w) = &s.active_whisper {
             panel_body = panel_body
                 .child(el().w(0.5).fill(k.c.border_muted))
-                .child(view_whisper_panel(w, &k, m));
+                .child(view_whisper_panel(w, k, m));
         }
     } else if s.route != Route::LiveMatch
         && s.route != Route::Friends
@@ -350,7 +354,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     {
         panel_body = panel_body
             .child(el().w(0.5).fill(k.c.border_muted))
-            .child(view_inspector(s, ins, &k, m));
+            .child(view_inspector(s, ins, k, m));
     }
 
     // Hex Two-Tone Shell: raised rounded content panel over deep window canvas.
@@ -377,7 +381,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .fill(k.c.warning.bg)
                 .child(
                     text(format!("Riot is limiting requests · retrying in {secs}s"))
-                        .font(ui_style(&k, 12.0))
+                        .font(ui_style(k, 12.0))
                         .color(k.c.warning.fg),
                 ),
         );
@@ -395,7 +399,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     let mut overlays = Vec::new();
 
-    match_history::build_history_filter_overlay(s, &k, &mut overlays);
+    match_history::build_history_filter_overlay(s, k, &mut overlays);
     if let Some(msg) = &s.toast_message {
         let mut actions = row().gap(6.0).center_y();
         if s.undo_dodge.is_some() {
@@ -406,7 +410,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                         s.undo_last_dodge_removal();
                         s.toast_shown_at = None;
                     })
-                    .build(&k),
+                    .build(k),
             );
         }
         actions = actions.child(
@@ -418,7 +422,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                     s.toast_shown_at = None;
                     s.undo_dodge = None;
                 })
-                .build(&k),
+                .build(k),
         );
 
         let toast_pill = row()
@@ -430,7 +434,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .fill(k.c.layer_02)
             .border(0.5, k.c.border_base)
             .radius(k.radius.lg)
-            .child(text(msg).font(ui_style(&k, 12.5)).color(k.c.text_base))
+            .child(text(msg).font(ui_style(k, 12.5)).color(k.c.text_base))
             .child(actions);
 
         overlays.push(
