@@ -81,6 +81,41 @@ Full history reads still parse roster JSON. Rank changes and Dodge List edits
 now avoid those reads. The benchmark excludes rendering, network traffic,
 OS cache eviction, crash recovery and concurrent writers.
 
+## Results for 5,000 Matches / 50,000 Players (Schema v3 Scale Benchmark)
+
+Reproducible command (temporary file-backed WAL DB, never touches `%LOCALAPPDATA%\Orb\data.db`):
+
+```powershell
+cargo test --test sqlite_scale_bench -- --nocapture
+```
+
+Dataset: 50,000 players (10,000 with alias history, 500 flagged in `dodge_list`), 5,000 finalized recorded matches (50,000 `recorded_match_players` rows). Unoptimized `test` profile on Windows `x86_64-pc-windows-msvc` (bundled SQLite 3.49.1).
+
+### Targets vs. Measured Latencies & Query Plans
+
+| Query | Target p95 | Measured Median | Measured p95 | Query Plan |
+| --- | ---: | ---: | ---: | --- |
+| Unfiltered recent (`limit 150`) | <= 50 ms | 17.07 ms | 17.35 ms | `SCAN m USING COVERING INDEX idx_recorded_matches_started` |
+| Ranked wins on Haven | <= 40 ms | 22.51 ms | 23.30 ms | `SCAN m USING INDEX idx_recorded_matches_started` |
+| Jett games with 20+ kills | <= 40 ms | 24.68 ms | 25.14 ms | `SCAN m USING INDEX idx_recorded_matches_started` |
+| Flagged players in last 30d | <= 60 ms | 7.35 ms | 7.42 ms | `SEARCH m USING COVERING INDEX idx_recorded_matches_started (started_at>?) \| SEARCH rmp (...) \| SEARCH dl USING COVERING INDEX sqlite_autoindex_dodge_list_1 (puuid=?)` |
+| Overtime Duo matches | <= 40 ms | 29.01 ms | 32.53 ms | `SCAN m USING INDEX idx_recorded_matches_started` |
+| Quick text player search | <= 80 ms | 74.40 ms | 79.24 ms | `SCAN m USING INDEX idx_recorded_matches_started \| SEARCH rmp (...)` |
+| `list_all_players(500)` @ 50k | <= 30 ms | 0.94 ms | 0.96 ms | `idx_players_last_seen` |
+| `list_dodged_players()` @ 500 | <= 20 ms | 0.39 ms | 0.40 ms | `dodge_list JOIN players` |
+
+### Storage, WAL, and SQLite Heap Memory
+
+| Metric | Target | Measured |
+| --- | ---: | ---: |
+| Bulk seed time (50k players + 5k matches) | < 5,000 ms | 871.4 ms |
+| Final DB size (14,335 x 4,096 B pages) | < 100 MiB | 56.00 MiB |
+| WAL checkpoint (`TRUNCATE`) | < 25 ms | 0.49 ms (0 B remaining) |
+| SQLite heap RAM (peak during queries) | < 16 MiB | 2.13 MiB |
+| SQLite heap RAM (after `shrink_memory()`) | < 2 MiB | 0.09 MiB |
+
+Removing the redundant `lower(...)` wrapper around already-normalized `dodge_list.puuid` in `compile_match_filter` turned a 500-row table scan per player into a primary-key covering index lookup, reducing the 30-day flagged-player query p95 from 671.39 ms to 7.42 ms.
+
 ## References
 
 [SQLite partial indexes](https://www.sqlite.org/partialindex.html) ·

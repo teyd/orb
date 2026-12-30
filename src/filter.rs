@@ -814,7 +814,7 @@ pub fn compile_match_filter(
                        AND rmp.role = 'Player' {rel_cond} {privacy_cond} \
                        AND (lower(rmp.riot_id) LIKE {pat} ESCAPE '\\' \
                             OR EXISTS (SELECT 1 FROM riot_id_history h \
-                                       WHERE lower(h.puuid) = rmp.player_puuid \
+                                       WHERE h.puuid = rmp.player_puuid \
                                          AND lower(h.game_name || '#' || h.tag_line) LIKE {pat} ESCAPE '\\')))"
                 ));
             }
@@ -827,7 +827,7 @@ pub fn compile_match_filter(
                 };
                 let exists = format!(
                     "EXISTS (SELECT 1 FROM recorded_match_players rmp \
-                     INNER JOIN dodge_list dl ON lower(dl.puuid) = rmp.player_puuid \
+                     INNER JOIN dodge_list dl ON dl.puuid = rmp.player_puuid \
                      WHERE rmp.match_id = m.match_id AND rmp.self_puuid = m.self_puuid \
                        AND rmp.role = 'Player' AND rmp.is_self = 0 {rel})"
                 );
