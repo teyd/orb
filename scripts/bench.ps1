@@ -26,7 +26,7 @@ Measures:
 # Benchmark the v0.4.2 baseline binary (clean & seeded profiles)
 powershell -ExecutionPolicy Bypass -File scripts/bench.ps1 `
     -Exe artifacts\bench\v0.4.2\extracted\current\orb.exe `
-    -Label v0.4.2-clean -Profile clean -Runs 5
+    -Label v0.4.2-clean -Profile clean -Runs 5 -Legacy
 
 # Compare two JSON reports
 powershell -ExecutionPolicy Bypass -File scripts/bench.ps1 `
@@ -36,7 +36,8 @@ powershell -ExecutionPolicy Bypass -File scripts/bench.ps1 `
 [CmdletBinding()]
 param(
     [string]$Exe = "target\release\orb.exe",
-    [string]$Label = "current",
+    [switch]$Legacy,
+    [ValidatePattern('^[a-zA-Z0-9_.-]+$')][string]$Label = "current",
     [ValidateSet("clean", "seeded")]
     [string]$Profile = "clean",
     [int]$Warmup = 1,
@@ -100,10 +101,10 @@ if (-not (Test-Path $exePath)) {
     throw "Executable not found: $Exe"
 }
 
-$existing = Get-Process -Name "orb" -ErrorAction SilentlyContinue
-if ($existing) {
-    throw "An existing orb.exe process is already running (PID: $($existing.Id -join ', ')). Close it before benchmarking to avoid single-instance exit."
+if ($Legacy -and (Get-Process -Name "orb" -ErrorAction SilentlyContinue)) {
+    throw "Legacy builds share the installed Orb mutex. Benchmark the current build to run side by side."
 }
+$profileFolder = if ($Legacy) { 'Orb' } else { 'OrbDev' }
 
 # --- Embedded Win32 P/Invoke + Loopback Proxy Helper ---
 $csharp = @"
@@ -373,6 +374,7 @@ public static class OrbBenchProbe
                 UseShellExecute = false,
             };
             psi.EnvironmentVariables["APPDATA"] = appData;
+            psi.EnvironmentVariables["ORB_DEV"] = "bench";
             psi.EnvironmentVariables["LOCALAPPDATA"] = localAppData;
             psi.EnvironmentVariables["USERPROFILE"] = userProfile;
             psi.EnvironmentVariables["HTTP_PROXY"] = proxyUrl;
@@ -456,7 +458,7 @@ public static class OrbBenchProbe
 "@
 
 if (-not ("OrbBenchProbe" -as [type])) {
-    Add-Type -TypeDefinition $csharp -ReferencedAssemblies @("System.dll", "System.Core.dll")
+    Add-Type -TypeDefinition $csharp
 }
 
 # --- Isolated fixture seeding ---
@@ -477,15 +479,22 @@ function Write-SyntheticPng([string]$Path, [int]$Width, [int]$Height, [int]$Seed
     $bmp.Dispose()
 }
 
-function Prepare-ProfileTemplate([string]$TemplateRoot, [string]$ProfileName) {
-    if (Test-Path $TemplateRoot) {
-        Remove-Item -Recurse -Force $TemplateRoot
+function Remove-OrbBenchProfile([string]$Path) {
+    if (!(Test-Path -LiteralPath $Path)) { return }
+    $item = Get-Item -LiteralPath $Path
+    if ($item.Parent.FullName -ne $scratch.FullName -or $item.Name -notin 'template','work' -or
+        ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected benchmark profile path: $Path"
     }
+    Remove-Item -LiteralPath $item.FullName -Recurse -Force
+}
+
+function Prepare-ProfileTemplate([string]$TemplateRoot, [string]$ProfileName) {
     $roaming = Join-Path $TemplateRoot "Roaming"
     $local = Join-Path $TemplateRoot "Local"
     $userProf = Join-Path $TemplateRoot "UserProfile"
-    $orbRoaming = Join-Path $roaming "Orb"
-    $orbLocal = Join-Path $local "Orb"
+    $orbRoaming = Join-Path $roaming $profileFolder
+    $orbLocal = Join-Path $local $profileFolder
     New-Item -ItemType Directory -Force -Path $orbRoaming, $orbLocal, $userProf | Out-Null
 
     # Deterministic config.toml (SolidDark, diagnostic_logging off, no external side effects)
@@ -737,8 +746,8 @@ CREATE INDEX IF NOT EXISTS idx_recorded_matches_started ON recorded_matches(star
 }
 
 function Copy-ProfileToWork([string]$TemplateRoot, [string]$WorkRoot) {
-    if (Test-Path $WorkRoot) { Remove-Item -Recurse -Force $WorkRoot }
-    Copy-Item -Recurse -Force $TemplateRoot $WorkRoot
+    Remove-OrbBenchProfile $WorkRoot
+    Copy-Item -Recurse -Force -LiteralPath $TemplateRoot -Destination $WorkRoot
 }
 
 function Compute-Stats([double[]]$Values) {
@@ -760,8 +769,9 @@ function Compute-Stats([double[]]$Values) {
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $outDirAbs = (Resolve-Path $OutDir).Path
-$templateRoot = Join-Path $outDirAbs "template-$Profile"
-$workRoot = Join-Path $outDirAbs "work-active"
+$scratch = New-Item -ItemType Directory -Path (Join-Path $outDirAbs "profile-$([guid]::NewGuid())")
+$templateRoot = Join-Path $scratch.FullName 'template'
+$workRoot = Join-Path $scratch.FullName 'work'
 
 Write-Host "Preparing isolated '$Profile' profile template..." -ForegroundColor Cyan
 Prepare-ProfileTemplate -TemplateRoot $templateRoot -ProfileName $Profile
@@ -881,8 +891,9 @@ $report = [ordered]@{
 $reportPath = Join-Path $outDirAbs "$Label.json"
 $report | ConvertTo-Json -Depth 6 | Set-Content -Path $reportPath -Encoding UTF8
 
-# Clean temporary active work dir
-if (Test-Path $workRoot) { Remove-Item -Recurse -Force $workRoot }
+Remove-OrbBenchProfile $workRoot
+Remove-OrbBenchProfile $templateRoot
+[IO.Directory]::Delete($scratch.FullName)
 
 Write-Host ""
 Write-Host "=== Summary: $Label ($Profile, n=$Runs) ===" -ForegroundColor Green
