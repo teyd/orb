@@ -4,9 +4,7 @@ use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{PlayerRecord, ProjectedIdentity};
 use crate::ui::state::AppState;
-use crate::ui::theme::{
-    DensityMetrics, ICON_FLAG, selected_row_bg, ui_medium_style, ui_style,
-};
+use crate::ui::theme::{DensityMetrics, ICON_FLAG, selected_row_bg, ui_medium_style, ui_style};
 
 pub fn view_dodge_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let query = s.search_edit.text.trim().to_ascii_lowercase();
@@ -49,8 +47,11 @@ pub fn view_dodge_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             "No players match your search."
         };
         list = list.child(
-            el().padding(m.page_inset)
-                .child(text(empty_msg).font(ui_style(k, 13.0)).color(k.c.text_muted)),
+            el().padding(m.page_inset).child(
+                text(empty_msg)
+                    .font(ui_style(k, 13.0))
+                    .color(k.c.text_muted),
+            ),
         );
     } else {
         for (idx, rec) in filtered.iter().enumerate() {
@@ -107,13 +108,16 @@ pub fn view_players_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let mut filter_row = row().gap(6.0).center_y();
     if s.settings.rename_history_enabled {
         filter_row = filter_row.child(
-            SegmentedControl::new(&["All", "Renamed"], Some(usize::from(s.players_renamed_only)))
-                .key("players-filter-seg")
-                .fit()
-                .on_pick(|s: &mut AppState, idx: usize, _tx| {
-                    s.players_renamed_only = idx == 1;
-                })
-                .build(k),
+            SegmentedControl::new(
+                &["All", "Renamed"],
+                Some(usize::from(s.players_renamed_only)),
+            )
+            .key("players-filter-seg")
+            .fit()
+            .on_pick(|s: &mut AppState, idx: usize, _tx| {
+                s.players_renamed_only = idx == 1;
+            })
+            .build(k),
         );
     }
 
@@ -173,19 +177,15 @@ pub fn view_players_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .padding(m.page_inset)
         .gap(m.group_gap)
         .child(
-            row()
-                .justify_between()
-                .center_y()
-                .child(filter_row)
-                .child(
-                    TextInput::new(&s.search_edit)
-                        .label("Search players")
-                        .width(Some(260.0))
-                        .placeholder("Search current or previous Riot IDs…")
-                        .on_edit(|s: &mut AppState| &mut s.search_edit)
-                        .build(k)
-                        .key("search-players"),
-                ),
+            row().justify_between().center_y().child(filter_row).child(
+                TextInput::new(&s.search_edit)
+                    .label("Search players")
+                    .width(Some(260.0))
+                    .placeholder("Search current or previous Riot IDs…")
+                    .on_edit(|s: &mut AppState| &mut s.search_edit)
+                    .build(k)
+                    .key("search-players"),
+            ),
         )
         .child(list)
         .scroll_bar(k)
@@ -221,14 +221,22 @@ fn dodge_row(s: &AppState, rec: &PlayerRecord, k: &Kit, m: DensityMetrics) -> El
         row()
             .gap(6.0)
             .center_y()
-            .child(text(&proj.display_name).font(ui_style(k, 13.0)).color(k.c.text_muted))
+            .child(
+                text(&proj.display_name)
+                    .font(ui_style(k, 13.0))
+                    .color(k.c.text_muted),
+            )
             .child(icon(&oc_icons::OUTLINE_EYE_SLASH, 13.0).color(k.c.text_faint))
     } else {
         row()
             .gap(6.0)
             .center_y()
             .child(icon(&ICON_FLAG, 13.0).color(k.c.warning.fg))
-            .child(text(&proj.display_name).font(ui_medium_style(k, 13.0)).color(k.c.text_base))
+            .child(
+                text(&proj.display_name)
+                    .font(ui_medium_style(k, 13.0))
+                    .color(k.c.text_base),
+            )
     };
 
     row()
@@ -300,23 +308,35 @@ fn history_row(s: &AppState, rec: &PlayerRecord, k: &Kit, m: DensityMetrics) -> 
         .hover(k.c.hover)
         .on_press(move |s: &mut AppState| s.open_inspector(puuid.clone()))
         .child(
-            el().grow(1.0)
-                .child(text(&proj.display_name).font(ui_medium_style(k, 13.0)).color(k.c.text_base)),
+            el().grow(1.0).child(
+                text(&proj.display_name)
+                    .font(ui_medium_style(k, 13.0))
+                    .color(k.c.text_base),
+            ),
         )
         .child(
-            el().w(180.0)
-                .child(text(prev_count).font(ui_style(k, 12.0)).color(k.c.text_muted)),
+            el().w(180.0).child(
+                text(prev_count)
+                    .font(ui_style(k, 12.0))
+                    .color(k.c.text_muted),
+            ),
         )
-        .child(el().w(44.0).child(
-            if s.settings.dodge_list_enabled && rec.dodge.is_some() {
-                icon(&ICON_FLAG, 14.0).color(k.c.warning.fg)
-            } else {
-                el()
-            },
-        ))
+        .child(
+            el().w(44.0)
+                .child(if s.settings.dodge_list_enabled && rec.dodge.is_some() {
+                    icon(&ICON_FLAG, 14.0).color(k.c.warning.fg)
+                } else {
+                    el()
+                }),
+        )
 }
 
-fn matches_search(rec: &PlayerRecord, query: &str, streamer_mode: bool, include_notes: bool) -> bool {
+fn matches_search(
+    rec: &PlayerRecord,
+    query: &str,
+    streamer_mode: bool,
+    include_notes: bool,
+) -> bool {
     if query.is_empty() {
         return true;
     }

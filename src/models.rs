@@ -318,7 +318,10 @@ impl AggregateStats {
         let mut total_headshots: u64 = 0;
         let mut total_shots: u64 = 0;
 
-        for m in matches.into_iter().filter(|m| m.outcome != MatchOutcome::Remake) {
+        for m in matches
+            .into_iter()
+            .filter(|m| m.outcome != MatchOutcome::Remake)
+        {
             agg.sample_count += 1;
             agg.combat.rounds += m.combat.rounds;
             agg.combat.kast += m.combat.kast;
@@ -348,7 +351,9 @@ impl AggregateStats {
             }
         }
 
-        if agg.sample_count == 0 { return agg; }
+        if agg.sample_count == 0 {
+            return agg;
+        }
         agg.kd = Some(total_kills as f64 / total_deaths.max(1) as f64);
         if total_rounds_for_acs > 0 {
             agg.acs = Some(total_score as f64 / total_rounds_for_acs as f64);
@@ -471,7 +476,11 @@ impl ExternalTool {
             return template;
         }
         // Never attach a built-in destination to a user-repurposed preset.
-        match (self.is_builtin, self.id.as_str(), self.url_template.as_str()) {
+        match (
+            self.is_builtin,
+            self.id.as_str(),
+            self.url_template.as_str(),
+        ) {
             (true, "tracker_gg", Self::TRACKER_PROFILE) => Self::TRACKER_MATCH,
             (true, "vtl_lol", Self::VTL_PROFILE) => Self::VTL_MATCH,
             _ => "",
@@ -488,15 +497,20 @@ impl ExternalTool {
 
 pub fn expand_match_template(template: &str, id: &str, puuid: &str) -> Result<String, String> {
     let template = template.trim();
-    let valid_id = id.len() == 36 && id.bytes().enumerate().all(|(i, b)| match i {
-        8 | 13 | 18 | 23 => b == b'-',
-        _ => b.is_ascii_hexdigit(),
-    });
+    let valid_id = id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        });
     if !valid_id {
         return Err("Invalid match ID".into());
     }
-    let authority = template.strip_prefix("https://").unwrap_or_default()
-        .split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = template
+        .strip_prefix("https://")
+        .unwrap_or_default()
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
     if authority.is_empty() || authority.contains(['{', '}', '@', '\\']) {
         return Err("Use a fixed HTTPS host without credentials.".into());
     }
@@ -510,14 +524,8 @@ pub fn expand_match_template(template: &str, id: &str, puuid: &str) -> Result<St
     expand_template(&expanded, puuid, "", "")
 }
 
-const ALLOWED_TEMPLATE_VARS: &[&str] = &[
-    "puuid",
-    "name",
-    "tag",
-    "name_url",
-    "tag_url",
-    "name_plus",
-];
+const ALLOWED_TEMPLATE_VARS: &[&str] =
+    &["puuid", "name", "tag", "name_url", "tag_url", "name_plus"];
 
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
@@ -544,8 +552,7 @@ pub fn percent_encode_plus(input: &str) -> String {
         if b == b' ' {
             out.push('+');
         } else {
-            let is_unreserved =
-                b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
+            let is_unreserved = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
             if is_unreserved {
                 out.push(b as char);
             } else {
@@ -661,7 +668,9 @@ pub fn expand_template(
                     return Err("Missing Riot ID name".to_string());
                 }
                 if game_name.contains(['/', '?', '#', '@', '\\']) {
-                    return Err("Raw {name} cannot contain URL delimiters; use {name_url}".to_string());
+                    return Err(
+                        "Raw {name} cannot contain URL delimiters; use {name_url}".to_string()
+                    );
                 }
                 out.push_str(game_name);
             }
@@ -670,7 +679,9 @@ pub fn expand_template(
                     return Err("Missing Riot ID tag".to_string());
                 }
                 if tag_line.contains(['/', '?', '#', '@', '\\']) {
-                    return Err("Raw {tag} cannot contain URL delimiters; use {tag_url}".to_string());
+                    return Err(
+                        "Raw {tag} cannot contain URL delimiters; use {tag_url}".to_string()
+                    );
                 }
                 out.push_str(tag_line);
             }
@@ -1153,7 +1164,10 @@ pub struct PartyState {
 
 impl PartyState {
     pub fn ready_count(&self) -> usize {
-        self.members.iter().filter(|m| m.is_ready == Some(true)).count()
+        self.members
+            .iter()
+            .filter(|m| m.is_ready == Some(true))
+            .count()
     }
 
     pub fn is_full(&self) -> bool {

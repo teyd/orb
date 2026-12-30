@@ -1,11 +1,11 @@
 use std::time::Duration;
 
-use rune::{App, AppSpec, ColorScheme, CpuFirst, WindowBackdrop, WindowOptions};
 use orb::config::ConfigFile;
 use orb::models::WindowMaterial;
 use orb::platform::acquire_single_instance_guard;
-use orb::ui::state::{SCENES, AppState};
+use orb::ui::state::{AppState, SCENES};
 use orb::ui::{on_key, poll, setup, view};
+use rune::{App, AppSpec, ColorScheme, CpuFirst, WindowBackdrop, WindowOptions};
 
 fn main() {
     // Fast-path `--version` used by `rune-update` to verify replacement binaries on Windows.

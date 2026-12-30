@@ -20,13 +20,16 @@ use crate::dev_capture::{
 };
 use crate::models::{
     AppSettings, BlockedPlayer, FriendEntry, FriendStatus, GamePhase, MatchSummary,
-    ParticipantRole, PlayerRecord, RankInfo, RecordedMatch, SavedAccount,
-    SelectionState, ShopSnapshot, TeamSide, TwitchStreamInfo, WhisperMessage,
+    ParticipantRole, PlayerRecord, RankInfo, RecordedMatch, SavedAccount, SelectionState,
+    ShopSnapshot, TeamSide, TwitchStreamInfo, WhisperMessage,
 };
 use crate::platform;
-use crate::riot::api::{RemoteRiotClient, RiotApiError, RiotSessionAuth, SeasonMetadata, parse_match_summary};
+use crate::riot::api::{
+    RemoteRiotClient, RiotApiError, RiotSessionAuth, SeasonMetadata, parse_match_summary,
+};
 use crate::riot::local::{
-    LocalRiotClient, LockfileData, ShooterLogInfo, connect_local_ws, parse_valorant_private_presence,
+    LocalRiotClient, LockfileData, ShooterLogInfo, connect_local_ws,
+    parse_valorant_private_presence,
 };
 use crate::riot::static_data::{StaticCatalog, download_shop_icons, sync_static_catalog};
 use crate::storage::{PlayerObservation, Storage};
@@ -77,14 +80,27 @@ pub enum RiotCommand {
     CloseInspector,
     LoadShop(String),
     LoadFriends,
-    LoadWhisper { cid: String },
-    SendWhisper { cid: String, body: String },
+    LoadWhisper {
+        cid: String,
+    },
+    SendWhisper {
+        cid: String,
+        body: String,
+    },
     LoadBlocklist,
-    BlockPlayer { game_name: String, tag_line: String },
-    UnblockPlayer { puuid: String, pid: String },
+    BlockPlayer {
+        game_name: String,
+        tag_line: String,
+    },
+    UnblockPlayer {
+        puuid: String,
+        pid: String,
+    },
     LaunchRiotClient,
     SaveCurrentAccount,
-    SwitchAccount { target_puuid: String },
+    SwitchAccount {
+        target_puuid: String,
+    },
     AddAccount,
     DeleteSavedAccount(String),
     RefreshStaticData,
@@ -399,36 +415,34 @@ pub fn spawn_riot_service(
                 let _ = crate::migration::import_legacy_data();
             }
 
-            let storage = Storage::open_default().ok().map(|s| Arc::new(Mutex::new(s)));
-            let (dodged_players, all_players, recorded_matches, saved_accounts, catalog, db_path_display) =
-                if let Some(st) = &storage {
-                    if let Ok(db) = st.lock() {
-                        let res = (
-                            db.list_dodged_players().unwrap_or_default(),
-                            db.list_all_players(500).unwrap_or_default(),
-                            db.list_recorded_matches(200).unwrap_or_default(),
-                            if account_manager_enabled {
-                                db.list_saved_accounts().unwrap_or_default()
-                            } else {
-                                Vec::new()
-                            },
-                            StaticCatalog::load_from_storage(&db).unwrap_or_default(),
-                            db.db_path()
-                                .map(|p| p.display().to_string())
-                                .unwrap_or_else(|| Storage::default_db_path().display().to_string()),
-                        );
-                        db.shrink_memory();
-                        res
-                    } else {
-                        (
-                            Vec::new(),
-                            Vec::new(),
-                            Vec::new(),
-                            Vec::new(),
-                            StaticCatalog::default(),
-                            Storage::default_db_path().display().to_string(),
-                        )
-                    }
+            let storage = Storage::open_default()
+                .ok()
+                .map(|s| Arc::new(Mutex::new(s)));
+            let (
+                dodged_players,
+                all_players,
+                recorded_matches,
+                saved_accounts,
+                catalog,
+                db_path_display,
+            ) = if let Some(st) = &storage {
+                if let Ok(db) = st.lock() {
+                    let res = (
+                        db.list_dodged_players().unwrap_or_default(),
+                        db.list_all_players(500).unwrap_or_default(),
+                        db.list_recorded_matches(200).unwrap_or_default(),
+                        if account_manager_enabled {
+                            db.list_saved_accounts().unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        },
+                        StaticCatalog::load_from_storage(&db).unwrap_or_default(),
+                        db.db_path()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| Storage::default_db_path().display().to_string()),
+                    );
+                    db.shrink_memory();
+                    res
                 } else {
                     (
                         Vec::new(),
@@ -438,7 +452,17 @@ pub fn spawn_riot_service(
                         StaticCatalog::default(),
                         Storage::default_db_path().display().to_string(),
                     )
-                };
+                }
+            } else {
+                (
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    StaticCatalog::default(),
+                    Storage::default_db_path().display().to_string(),
+                )
+            };
 
             push_event(
                 &event_queue_bg,
@@ -525,9 +549,16 @@ impl SharedRateLimiter {
                 tokio::time::sleep(Duration::from_millis(prev - now)).await;
                 continue;
             }
-            if self.next_slot_ms.compare_exchange(
-                prev, now.saturating_add(min_gap_ms), Ordering::AcqRel, Ordering::Acquire,
-            ).is_ok() {
+            if self
+                .next_slot_ms
+                .compare_exchange(
+                    prev,
+                    now.saturating_add(min_gap_ms),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+            {
                 return;
             }
         }
@@ -623,10 +654,7 @@ impl Drop for MatchFlightGuard {
 
 impl MatchInFlightDeduper {
     fn acquire(&self, match_id: &str) -> MatchFlightRole {
-        let mut guard = self
-            .in_flight
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rx) = guard.get(match_id) {
             return MatchFlightRole::Follower(rx.clone());
         }
@@ -688,7 +716,9 @@ impl MmrTtlCache {
             if guard.len() >= MAX_ENTRIES && !guard.contains_key(&key) {
                 guard.retain(|_, entry| entry.fetched_at.elapsed() < MMR_CACHE_TTL);
                 if guard.len() >= MAX_ENTRIES
-                    && let Some(oldest) = guard.iter().min_by_key(|(_, entry)| entry.fetched_at)
+                    && let Some(oldest) = guard
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.fetched_at)
                         .map(|(id, _)| id.clone())
                 {
                     guard.remove(&oldest);
@@ -832,16 +862,11 @@ async fn run_service_loop(
             } else {
                 CaptureDisconnectReason::AuthExpired
             };
-            record_session_disconnect(
-                &mut current_phase,
-                reason,
-                &dev_capture,
-                &events,
-                &waker,
-            );
+            record_session_disconnect(&mut current_phase, reason, &dev_capture, &events, &waker);
         }
         // Attempt auto-auth whenever disconnected.
-        if !crate::runtime::is_benchmark() && active_auth.is_none()
+        if !crate::runtime::is_benchmark()
+            && active_auth.is_none()
             && let Ok(lockfile) = LockfileData::read_default()
             && let Ok(local) = LocalRiotClient::new(lockfile.clone())
             && let Some(remote) = get_remote(&mut remote_slot)
@@ -863,7 +888,8 @@ async fn run_service_loop(
                     {
                         push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
                     }
-                    if !matches!(&current_phase, GamePhase::WaitingForValorant { local_alias } if *local_alias == alias) {
+                    if !matches!(&current_phase, GamePhase::WaitingForValorant { local_alias } if *local_alias == alias)
+                    {
                         let next_phase = GamePhase::WaitingForValorant {
                             local_alias: alias.clone(),
                         };
@@ -918,7 +944,8 @@ async fn run_service_loop(
                         );
                     }
                     if let Ok(mut db) = storage.lock()
-                        && let Some((name, tag)) = self_riot_id.as_deref().and_then(|s| s.split_once('#'))
+                        && let Some((name, tag)) =
+                            self_riot_id.as_deref().and_then(|s| s.split_once('#'))
                     {
                         let _ = db.observe_player(
                             &auth.self_puuid,
@@ -1009,10 +1036,24 @@ async fn run_service_loop(
                                         last_queue_id = pg.queue_id.clone();
                                     }
                                     let local_parties = fetch_local_party_map(&local).await;
-                                    let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &mmr_cache, &storage, &local_parties);
+                                    let snap = build_pregame_snapshot(
+                                        &pg,
+                                        &auth.self_puuid,
+                                        &mmr_cache,
+                                        &storage,
+                                        &local_parties,
+                                    );
                                     let match_id = snap.match_id.clone();
-                                    let roster = snap.players.iter().map(|p| (p.puuid.clone(), p.incognito)).collect();
-                                    let team_roster: Vec<(String, TeamSide)> = snap.players.iter().map(|p| (p.puuid.clone(), p.team)).collect();
+                                    let roster = snap
+                                        .players
+                                        .iter()
+                                        .map(|p| (p.puuid.clone(), p.incognito))
+                                        .collect();
+                                    let team_roster: Vec<(String, TeamSide)> = snap
+                                        .players
+                                        .iter()
+                                        .map(|p| (p.puuid.clone(), p.team))
+                                        .collect();
                                     let is_ffa = snap.is_ffa;
                                     push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
                                     enrich_players(
@@ -1040,10 +1081,25 @@ async fn run_service_loop(
                                 last_core_match_id = Some(mid.clone());
                                 if let Ok(cg) = remote.get_coregame_match(&auth, &mid).await {
                                     let local_parties = fetch_local_party_map(&local).await;
-                                    let snap = build_coregame_snapshot(&cg, &auth.self_puuid, &last_queue_id, &mmr_cache, &storage, &local_parties);
+                                    let snap = build_coregame_snapshot(
+                                        &cg,
+                                        &auth.self_puuid,
+                                        &last_queue_id,
+                                        &mmr_cache,
+                                        &storage,
+                                        &local_parties,
+                                    );
                                     let match_id = snap.match_id.clone();
-                                    let roster = snap.players.iter().map(|p| (p.puuid.clone(), p.incognito)).collect();
-                                    let team_roster: Vec<(String, TeamSide)> = snap.players.iter().map(|p| (p.puuid.clone(), p.team)).collect();
+                                    let roster = snap
+                                        .players
+                                        .iter()
+                                        .map(|p| (p.puuid.clone(), p.incognito))
+                                        .collect();
+                                    let team_roster: Vec<(String, TeamSide)> = snap
+                                        .players
+                                        .iter()
+                                        .map(|p| (p.puuid.clone(), p.team))
+                                        .collect();
                                     let is_ffa = snap.is_ffa;
                                     push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
                                     enrich_players(
@@ -1071,9 +1127,13 @@ async fn run_service_loop(
                     active_local = Some(local);
                     active_auth = Some(auth);
                     disconnected_polls = 0;
-                    reconnect_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(3));
+                    reconnect_sleep
+                        .as_mut()
+                        .reset(tokio::time::Instant::now() + Duration::from_secs(3));
                     if active_pregame_id.is_some() {
-                        pregame_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(1800));
+                        pregame_sleep
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + Duration::from_millis(1800));
                     }
                     // Finalize any older unfinalized recorded matches in the background.
                     spawn_finalize_pending_matches(
@@ -2688,7 +2748,9 @@ async fn bootstrap_session(
     let region = log_info.region.unwrap_or_else(|| shard.clone());
     let client_version = log_info
         .client_version
-        .or_else(|| (!catalog.riot_client_version.is_empty()).then(|| catalog.riot_client_version.clone()))
+        .or_else(|| {
+            (!catalog.riot_client_version.is_empty()).then(|| catalog.riot_client_version.clone())
+        })
         .ok_or_else(|| "missing client version".to_string())?;
 
     let auth = RiotSessionAuth {
@@ -2792,7 +2854,10 @@ async fn run_local_ws_listener(
                 if !is_self {
                     continue;
                 }
-                let product = p.get("product").and_then(|x| x.as_str()).unwrap_or_default();
+                let product = p
+                    .get("product")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or_default();
                 let state = p.get("state").and_then(|x| x.as_str()).unwrap_or_default();
                 if !product.eq_ignore_ascii_case("valorant") || is_offline_presence_state(state) {
                     continue;
@@ -2825,7 +2890,8 @@ async fn run_local_ws_listener(
         }
         if topic == "OnJsonApiEvent_chat_v6_messages"
             && let Some(raw_msgs) = arr.pointer("/2/data/messages")
-            && let Ok(msgs) = serde_json::from_value::<Vec<local::LocalChatMessage>>(raw_msgs.clone())
+            && let Ok(msgs) =
+                serde_json::from_value::<Vec<local::LocalChatMessage>>(raw_msgs.clone())
         {
             for mapped in map_whisper_messages(msgs, &auth.self_puuid) {
                 push_event(&events, &waker, RiotEvent::WhisperMessageReceived(mapped));
@@ -2967,9 +3033,11 @@ fn build_coregame_snapshot(
         .map(|p| p.team_id.as_str())
         .collect();
     let all_same_team = active_team_ids.len() > 5
-        && active_team_ids
-            .first()
-            .is_some_and(|first| active_team_ids.iter().all(|t| t.eq_ignore_ascii_case(first)));
+        && active_team_ids.first().is_some_and(|first| {
+            active_team_ids
+                .iter()
+                .all(|t| t.eq_ignore_ascii_case(first))
+        });
     let is_ffa = queue_id.eq_ignore_ascii_case("deathmatch")
         || cg.mode_id.to_ascii_lowercase().contains("deathmatch")
         || all_same_team
@@ -3053,8 +3121,7 @@ fn is_offline_presence_state(state: &str) -> bool {
 }
 
 fn is_offline_presence(pr: &local::LocalPresence) -> bool {
-    is_offline_presence_state(&pr.state)
-        || pr.product.trim().eq_ignore_ascii_case("riot_mobile")
+    is_offline_presence_state(&pr.state) || pr.product.trim().eq_ignore_ascii_case("riot_mobile")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -3071,7 +3138,9 @@ fn classify_other_product(product: &str) -> (ProductKind, &'static str) {
         "valorant" => (ProductKind::Valorant, "VALORANT"),
         "league_of_legends" | "lol" => (ProductKind::KnownGame, "League of Legends"),
         "tft" | "teamfight_tactics" => (ProductKind::KnownGame, "Teamfight Tactics"),
-        "bacon" | "lor" | "legends_of_runeterra" => (ProductKind::KnownGame, "Legends of Runeterra"),
+        "bacon" | "lor" | "legends_of_runeterra" => {
+            (ProductKind::KnownGame, "Legends of Runeterra")
+        }
         "wildrift" | "wild_rift" => (ProductKind::KnownGame, "Wild Rift"),
         "lion" | "2xko" => (ProductKind::KnownGame, "2XKO"),
         "keystone" | "riot_client" | "riot-client" | "riotclient" => {
@@ -3211,12 +3280,11 @@ fn build_friend_entries(
         .into_iter()
         .map(|f| {
             let key = f.puuid.to_ascii_lowercase();
-            let (status, activity_detail, party_info) =
-                if let Some(pr) = presence_map.get(&key) {
-                    (pr.status, pr.activity_detail.clone(), pr.party_info)
-                } else {
-                    (FriendStatus::Offline, "Offline".to_string(), None)
-                };
+            let (status, activity_detail, party_info) = if let Some(pr) = presence_map.get(&key) {
+                (pr.status, pr.activity_detail.clone(), pr.party_info)
+            } else {
+                (FriendStatus::Offline, "Offline".to_string(), None)
+            };
 
             FriendEntry {
                 puuid: f.puuid,
@@ -3231,9 +3299,11 @@ fn build_friend_entries(
         .collect();
 
     list.sort_by(|a, b| {
-        a.status
-            .cmp(&b.status)
-            .then_with(|| a.game_name.to_ascii_lowercase().cmp(&b.game_name.to_ascii_lowercase()))
+        a.status.cmp(&b.status).then_with(|| {
+            a.game_name
+                .to_ascii_lowercase()
+                .cmp(&b.game_name.to_ascii_lowercase())
+        })
     });
     list
 }
@@ -3292,11 +3362,16 @@ fn save_names(
     let mut batch = Vec::with_capacity(entries.len());
     for e in entries {
         let (game_name, tag_line) = if e.game_name.is_empty() {
-            e.display_name.split_once('#').unwrap_or((&e.display_name, ""))
+            e.display_name
+                .split_once('#')
+                .unwrap_or((&e.display_name, ""))
         } else {
             (e.game_name.as_str(), e.tag_line.as_str())
         };
-        let flag = privacy.get(&e.subject.to_ascii_lowercase()).copied().flatten();
+        let flag = privacy
+            .get(&e.subject.to_ascii_lowercase())
+            .copied()
+            .flatten();
         if e.subject.is_empty() || (game_name.is_empty() && flag.is_none()) {
             continue;
         }
@@ -3313,15 +3388,20 @@ fn save_names(
         warn!("Could not save player name batch");
         return Vec::new();
     }
-    batch.iter().filter_map(|p| db.get_player_record(p.puuid).ok().flatten()).collect()
+    batch
+        .iter()
+        .filter_map(|p| db.get_player_record(p.puuid).ok().flatten())
+        .collect()
 }
 
 #[test]
 fn name_refresh_preserves_privacy_until_next_roster_observation() {
     let mut db = Storage::open_in_memory().unwrap();
     let mut entries = [api::NameServiceEntry {
-        subject: "Player-A".into(), display_name: "Old#EU".into(),
-        game_name: String::new(), tag_line: String::new(),
+        subject: "Player-A".into(),
+        display_name: "Old#EU".into(),
+        game_name: String::new(),
+        tag_line: String::new(),
     }];
     let mut flags = HashMap::from([("player-a".into(), Some(true))]);
     assert!(save_names(&mut db, &entries, &flags, true)[0].last_incognito);
@@ -3361,7 +3441,10 @@ fn enrich_players(
             if !privacy.contains_key(&key) {
                 unique_puuids.push(puuid);
             }
-            privacy.entry(key).and_modify(|v: &mut Option<bool>| *v = (*v).max(flag)).or_insert(flag);
+            privacy
+                .entry(key)
+                .and_modify(|v: &mut Option<bool>| *v = (*v).max(flag))
+                .or_insert(flag);
         }
 
         // Overlap name-service batch resolution and concurrent MMR fetching on the shared HTTP/2 pool.
@@ -3394,9 +3477,10 @@ fn enrich_players(
                     }
                 };
                 if let Some(entries) = entries_opt {
-                    let resolved_records = storage.lock().map(|mut db| {
-                        save_names(&mut db, &entries, &privacy, track_renames)
-                    }).unwrap_or_default();
+                    let resolved_records = storage
+                        .lock()
+                        .map(|mut db| save_names(&mut db, &entries, &privacy, track_renames))
+                        .unwrap_or_default();
                     if !resolved_records.is_empty() {
                         push_event(&events, &waker, RiotEvent::NamesResolved(resolved_records));
                     }
@@ -3557,7 +3641,10 @@ async fn fetch_local_party_map(local: &LocalRiotClient) -> HashMap<String, Strin
     for pr in resp.presences {
         if pr.product.eq_ignore_ascii_case("valorant")
             && !is_offline_presence(&pr)
-            && let Some(parsed) = pr.private.as_deref().and_then(parse_valorant_private_presence)
+            && let Some(parsed) = pr
+                .private
+                .as_deref()
+                .and_then(parse_valorant_private_presence)
             && let Some(pid) = parsed.party_id
         {
             let trimmed = pid.trim();
@@ -3810,11 +3897,7 @@ pub async fn finalize_match_with_retry(
             }
             Err(RiotApiError::RateLimited(secs)) => {
                 let wait = rate_limiter.record_429(secs);
-                dev_capture.record_http_outcome(
-                    CaptureEndpoint::PdMatchDetails,
-                    429,
-                    Some(secs),
-                );
+                dev_capture.record_http_outcome(CaptureEndpoint::PdMatchDetails, 429, Some(secs));
                 push_event(events, waker, RiotEvent::RateLimitNotice(Some(wait)));
                 if attempt == 0 {
                     rate_limiter.wait_until_clear().await;
@@ -3845,7 +3928,8 @@ pub async fn finalize_match_with_retry(
     if let Ok(mut db) = storage.lock() {
         let now = Utc::now().timestamp();
         let _ = db.put_match_payload(match_id, "", now, &raw, now);
-        if let Some(rec) = finalize_recorded_match_in_db(&mut db, match_id, &auth.self_puuid, &raw) {
+        if let Some(rec) = finalize_recorded_match_in_db(&mut db, match_id, &auth.self_puuid, &raw)
+        {
             finalized_rec = Some(rec);
             updated_list = db.list_recorded_matches(200).ok();
         }
@@ -3906,7 +3990,13 @@ fn spawn_finalize_pending_matches(
                         dev_capture.record_http_outcome(CaptureEndpoint::PdMatchDetails, 200, None);
                         if let Ok(db) = storage.lock() {
                             let ts = Utc::now().timestamp();
-                            let _ = db.put_match_payload(&rec.match_id, &rec.queue_id, rec.started_at, &bytes, ts);
+                            let _ = db.put_match_payload(
+                                &rec.match_id,
+                                &rec.queue_id,
+                                rec.started_at,
+                                &bytes,
+                                ts,
+                            );
                         }
                         Some(bytes)
                     }
@@ -3975,7 +4065,10 @@ async fn infer_live_parties(
         if rate_limiter.remaining_secs().is_some() {
             break;
         }
-        let Ok(hist) = remote.get_match_history(auth, &puuid, 0, rate_limiter).await else {
+        let Ok(hist) = remote
+            .get_match_history(auth, &puuid, 0, rate_limiter)
+            .await
+        else {
             continue;
         };
         let Some(latest) = hist.first() else {
@@ -4094,16 +4187,24 @@ async fn load_player_history_on_demand(
         &rate_limiter,
         || remote.get_match_history(&auth, &puuid, start, &rate_limiter),
         |rate_limited_secs| {
-            push_event(&events, &waker, RiotEvent::PlayerHistoryProgress {
-                puuid: puuid.clone(),
-                generation,
-                loaded: 0,
-                total: 0,
-                matches: Vec::new(),
-                rate_limited_secs,
-            });
+            push_event(
+                &events,
+                &waker,
+                RiotEvent::PlayerHistoryProgress {
+                    puuid: puuid.clone(),
+                    generation,
+                    loaded: 0,
+                    total: 0,
+                    matches: Vec::new(),
+                    rate_limited_secs,
+                },
+            );
         },
-    ).await else { return };
+    )
+    .await
+    else {
+        return;
+    };
 
     // Do not fetch a duplicate detail or attach RR to a different match.
     let mut ids = HashSet::new();
@@ -4133,7 +4234,10 @@ async fn load_player_history_on_demand(
             && let Some(summary) = parse_match_summary(&raw_bytes, &puuid)
             && summary.match_id == item.match_id
         {
-            slots[idx] = Some(MatchSummary { rr_delta: item.rr_delta, ..summary });
+            slots[idx] = Some(MatchSummary {
+                rr_delta: item.rr_delta,
+                ..summary
+            });
         } else {
             misses.push((
                 idx,
@@ -4181,16 +4285,14 @@ async fn load_player_history_on_demand(
             let waker = waker.clone();
             async move {
                 let raw_arc: Option<Arc<Vec<u8>>> = match match_deduper.acquire(&match_id) {
-                    MatchFlightRole::Follower(mut rx) => {
-                        match rx.wait_for(|v| v.is_some()).await {
-                            Ok(val) => val.clone().flatten(),
-                            Err(_) => storage
-                                .lock()
-                                .ok()
-                                .and_then(|db| db.get_match_payload(&match_id).ok().flatten())
-                                .map(Arc::new),
-                        }
-                    }
+                    MatchFlightRole::Follower(mut rx) => match rx.wait_for(|v| v.is_some()).await {
+                        Ok(val) => val.clone().flatten(),
+                        Err(_) => storage
+                            .lock()
+                            .ok()
+                            .and_then(|db| db.get_match_payload(&match_id).ok().flatten())
+                            .map(Arc::new),
+                    },
                     MatchFlightRole::Leader(guard) => {
                         // Double-check SQLite in case a previous leader completed right before acquire.
                         let cached = storage
@@ -4264,8 +4366,13 @@ async fn load_player_history_on_demand(
         .buffer_unordered(HTTP2_CONCURRENCY_LIMIT);
 
     while let Some((idx, summary)) = fetch_stream.next().await {
-        if let Some(s) = summary && s.match_id == history[idx].match_id {
-            slots[idx] = Some(MatchSummary { rr_delta: history[idx].rr_delta, ..s });
+        if let Some(s) = summary
+            && s.match_id == history[idx].match_id
+        {
+            slots[idx] = Some(MatchSummary {
+                rr_delta: history[idx].rr_delta,
+                ..s
+            });
         }
         loaded_count += 1;
         push_event(
@@ -4316,9 +4423,7 @@ fn format_server_pod(pod: &str) -> String {
     }
 }
 
-fn start_config_watcher(
-    tx: mpsc::UnboundedSender<()>,
-) -> Option<platform::DirWatcher> {
+fn start_config_watcher(tx: mpsc::UnboundedSender<()>) -> Option<platform::DirWatcher> {
     let cfg_path = ConfigFile::default_path();
     let dir = cfg_path.parent()?.to_path_buf();
     let _ = std::fs::create_dir_all(&dir);
@@ -4327,9 +4432,7 @@ fn start_config_watcher(
     })
 }
 
-fn start_lockfile_watcher(
-    tx: mpsc::UnboundedSender<()>,
-) -> Option<platform::DirWatcher> {
+fn start_lockfile_watcher(tx: mpsc::UnboundedSender<()>) -> Option<platform::DirWatcher> {
     let lockfile_path = LockfileData::default_path();
     let dir = lockfile_path.parent()?.to_path_buf();
     platform::DirWatcher::watch_dir(&dir, move || {
@@ -4398,7 +4501,12 @@ mod tests {
         }
     }
 
-    fn presence(puuid: &str, product: &str, state: &str, private: Option<&str>) -> local::LocalPresence {
+    fn presence(
+        puuid: &str,
+        product: &str,
+        state: &str,
+        private: Option<&str>,
+    ) -> local::LocalPresence {
         local::LocalPresence {
             puuid: puuid.into(),
             product: product.into(),
@@ -4424,7 +4532,12 @@ mod tests {
         let entries = build_friend_entries(friends, presences, &catalog);
         assert_eq!(entries.len(), 3);
         for e in &entries {
-            assert_eq!(e.status, FriendStatus::Offline, "expected offline for {}", e.game_name);
+            assert_eq!(
+                e.status,
+                FriendStatus::Offline,
+                "expected offline for {}",
+                e.game_name
+            );
             assert_eq!(e.activity_detail, "Offline");
         }
     }
@@ -4496,7 +4609,10 @@ mod tests {
             ("p-empty", "Emp", "", "Online"),
         ];
 
-        let friends: Vec<_> = cases.iter().map(|(id, name, _, _)| friend(id, name)).collect();
+        let friends: Vec<_> = cases
+            .iter()
+            .map(|(id, name, _, _)| friend(id, name))
+            .collect();
         let presences: Vec<_> = cases
             .iter()
             .map(|(id, _, prod, _)| presence(id, prod, "chat", None))
@@ -4533,20 +4649,33 @@ mod tests {
 
     #[tear_pbt::test(runs = 96)]
     fn cooldown_handles_overlapping_retries(first: u8, second: u8, elapsed: u16) {
-        tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true)
-            .build().unwrap().block_on(async {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
                 let limiter = SharedRateLimiter::new();
                 limiter.record_429(first.into());
                 let gap = u64::from(elapsed);
                 tokio::time::advance(Duration::from_millis(gap)).await;
-                let deadline = (u64::from(first).max(2) * 1000)
-                    .max(gap + u64::from(second).max(2) * 1000);
-                assert_eq!(limiter.clone().record_429(second.into()), (deadline-gap).div_ceil(1000));
+                let deadline =
+                    (u64::from(first).max(2) * 1000).max(gap + u64::from(second).max(2) * 1000);
+                assert_eq!(
+                    limiter.clone().record_429(second.into()),
+                    (deadline - gap).div_ceil(1000)
+                );
                 assert_eq!(limiter.next_expiry(0).await, deadline);
                 assert!(limiter.remaining_secs().is_none());
-                let (a,b) = tokio::join!(
-                    async { limiter.pace_request(160).await; limiter.now_ms() },
-                    async { limiter.pace_request(160).await; limiter.now_ms() }
+                let (a, b) = tokio::join!(
+                    async {
+                        limiter.pace_request(160).await;
+                        limiter.now_ms()
+                    },
+                    async {
+                        limiter.pace_request(160).await;
+                        limiter.now_ms()
+                    }
                 );
                 assert!(a.min(b) >= deadline && a.abs_diff(b) >= 160);
             });
@@ -4554,20 +4683,31 @@ mod tests {
 
     #[tear_pbt::test(runs = 96)]
     fn history_retries_only_once_on_429(code: u8, seconds: u8, repeat: bool) {
-        tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true)
-            .build().unwrap().block_on(async {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
                 let limiter = SharedRateLimiter::new();
                 let mut times = Vec::new();
                 let mut notices = Vec::new();
-                let result = history_with_retry(&limiter, || {
-                    times.push(limiter.now_ms());
-                    std::future::ready(match code % 4 {
-                        0 => Err(RiotApiError::Unauthorized),
-                        1 => Err(RiotApiError::Status(504)),
-                        2 if repeat || times.len() == 1 => Err(RiotApiError::RateLimited(seconds.into())),
-                        _ => Ok(42),
-                    })
-                }, |notice| notices.push(notice)).await;
+                let result = history_with_retry(
+                    &limiter,
+                    || {
+                        times.push(limiter.now_ms());
+                        std::future::ready(match code % 4 {
+                            0 => Err(RiotApiError::Unauthorized),
+                            1 => Err(RiotApiError::Status(504)),
+                            2 if repeat || times.len() == 1 => {
+                                Err(RiotApiError::RateLimited(seconds.into()))
+                            }
+                            _ => Ok(42),
+                        })
+                    },
+                    |notice| notices.push(notice),
+                )
+                .await;
                 match code % 4 {
                     2 => {
                         assert_eq!(times.len(), 2);
@@ -4718,7 +4858,8 @@ mod tests {
         let remote = RemoteRiotClient::new().unwrap();
 
         // 1. Missing player party (HTTP 404) -> Ok(None), no spurious error.
-        let base_404 = spawn_party_mock_server(vec![(404, r#"{"errorCode":"PLAYER_DOES_NOT_EXIST"}"#)]).await;
+        let base_404 =
+            spawn_party_mock_server(vec![(404, r#"{"errorCode":"PLAYER_DOES_NOT_EXIST"}"#)]).await;
         let res = load_party_with_names(&remote, &mock_auth(base_404)).await;
         assert_eq!(res.unwrap(), None);
 

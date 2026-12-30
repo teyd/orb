@@ -28,10 +28,17 @@ fn build_app_kit(font: UiFont) -> Kit {
     if font != UiFont::Inter {
         let ty = &mut k.ty;
         for style in [
-            &mut ty.ui, &mut ty.ui_medium, &mut ty.ui_compact,
-            &mut ty.small, &mut ty.small_medium, &mut ty.body, &mut ty.body_medium,
-            &mut ty.text_small, &mut ty.text_small_medium,
-            &mut ty.text_xsmall, &mut ty.text_xsmall_medium,
+            &mut ty.ui,
+            &mut ty.ui_medium,
+            &mut ty.ui_compact,
+            &mut ty.small,
+            &mut ty.small_medium,
+            &mut ty.body,
+            &mut ty.body_medium,
+            &mut ty.text_small,
+            &mut ty.text_small_medium,
+            &mut ty.text_xsmall,
+            &mut ty.text_xsmall_medium,
         ] {
             style.family = Family::Named(font.label());
         }
@@ -255,20 +262,15 @@ pub fn agent_portrait_pregame(
 /// Render a Valorant Competitive Tier PNG (`smallIcon`), or a clean text fallback (never a dot).
 pub fn rank_icon(k: &Kit, img: Option<&Image>, size: f32, fallback_short: &str) -> El {
     if let Some(image) = img {
-        el()
-            .size(size, size)
+        el().size(size, size)
             .role("img")
             .pixels_fit(image.pixels(), SurfaceFit::Fit)
     } else {
-        el()
-            .min_w(size)
-            .h(size)
-            .center_y()
-            .child(
-                rune::text(fallback_short)
-                    .font(tabular_style(k, 11.0))
-                    .color(k.c.text_muted),
-            )
+        el().min_w(size).h(size).center_y().child(
+            rune::text(fallback_short)
+                .font(tabular_style(k, 11.0))
+                .color(k.c.text_muted),
+        )
     }
 }
 
@@ -434,7 +436,11 @@ pub fn copy_button(
         .copied_label("Copied")
         .copied_help("Copied to clipboard")
         .build(k);
-    if let Some(w) = fixed_w { button.w(w) } else { button }
+    if let Some(w) = fixed_w {
+        button.w(w)
+    } else {
+        button
+    }
 }
 
 /// Calm, centered empty/disconnected state block shared across Live Match, Friends, and Shop.
@@ -472,11 +478,7 @@ pub fn disconnected_state_block(
         card = card.child(btn_row);
     }
 
-    col()
-        .grow(1.0)
-        .min_h(260.0)
-        .center()
-        .child(card)
+    col().grow(1.0).min_h(260.0).center().child(card)
 }
 
 /// Unified split-button pill: shared outer border & radius, matching 28px height, 0.5px inner divider.
@@ -560,7 +562,11 @@ pub fn format_rr_delta(delta: i32, k: &Kit) -> (String, Color) {
 }
 
 /// Format remaining duration until `expires_at` (Unix seconds) at the spec's display precision.
-pub fn format_penalty_remaining(expires_at: Option<i64>, is_indefinite: bool, now_ts: i64) -> String {
+pub fn format_penalty_remaining(
+    expires_at: Option<i64>,
+    is_indefinite: bool,
+    now_ts: i64,
+) -> String {
     if is_indefinite {
         return "Indefinite".to_string();
     }

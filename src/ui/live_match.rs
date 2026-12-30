@@ -71,15 +71,30 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             row()
                 .gap(8.0)
                 .center_y()
-                .child(rank_icon(k, s.tier_image(r.tier), m.tier_size, r.short_name()))
-                .child(text(rr_label).font(tabular_style(k, 13.0)).color(k.c.text_base))
+                .child(rank_icon(
+                    k,
+                    s.tier_image(r.tier),
+                    m.tier_size,
+                    r.short_name(),
+                ))
+                .child(
+                    text(rr_label)
+                        .font(tabular_style(k, 13.0))
+                        .color(k.c.text_base),
+                )
         }
         Some(_) => row()
             .gap(8.0)
             .center_y()
             .child(rank_icon(k, s.tier_image(0), m.tier_size, "—"))
-            .child(text("Unranked").font(ui_style(k, 13.0)).color(k.c.text_muted)),
-        None => text("Rank unavailable").font(ui_style(k, 13.0)).color(k.c.text_faint),
+            .child(
+                text("Unranked")
+                    .font(ui_style(k, 13.0))
+                    .color(k.c.text_muted),
+            ),
+        None => text("Rank unavailable")
+            .font(ui_style(k, 13.0))
+            .color(k.c.text_faint),
     };
 
     let peak_el = match &s.self_peak_rank {
@@ -87,8 +102,17 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             .gap(6.0)
             .center_y()
             .child(text("Peak").font(ui_style(k, 12.0)).color(k.c.text_faint))
-            .child(rank_icon(k, s.tier_image(p.tier), m.tier_size, p.short_name()))
-            .child(text(p.tier_name()).font(ui_style(k, 13.0)).color(k.c.text_muted)),
+            .child(rank_icon(
+                k,
+                s.tier_image(p.tier),
+                m.tier_size,
+                p.short_name(),
+            ))
+            .child(
+                text(p.tier_name())
+                    .font(ui_style(k, 13.0))
+                    .color(k.c.text_muted),
+            ),
         None => text("Peak —").font(ui_style(k, 12.0)).color(k.c.text_faint),
     };
 
@@ -102,7 +126,10 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             .font(ui_style(k, 12.0))
             .color(k.c.text_faint)
     } else {
-        outcome_strip(&s.self_recent_matches[..s.self_recent_matches.len().min(10)], k)
+        outcome_strip(
+            &s.self_recent_matches[..s.self_recent_matches.len().min(10)],
+            k,
+        )
     };
 
     let self_puuid = s.self_puuid.clone();
@@ -121,7 +148,11 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     row()
                         .gap(14.0)
                         .center_y()
-                        .child(text(alias).font(ui_medium_style(k, 16.0)).color(k.c.text_base))
+                        .child(
+                            text(alias)
+                                .font(ui_medium_style(k, 16.0))
+                                .color(k.c.text_base),
+                        )
                         .child(cur_rank_el),
                 )
                 .child(peak_el),
@@ -130,7 +161,11 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             row()
                 .justify_between()
                 .center_y()
-                .child(text(level_line).font(tabular_style(k, 12.0)).color(k.c.text_faint))
+                .child(
+                    text(level_line)
+                        .font(tabular_style(k, 12.0))
+                        .color(k.c.text_faint),
+                )
                 .child(streak),
         );
 
@@ -175,11 +210,23 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 row()
                     .gap(12.0)
                     .center_y()
-                    .child(text("Last match").font(ui_style(k, 12.0)).color(k.c.text_faint))
+                    .child(
+                        text("Last match")
+                            .font(ui_style(k, 12.0))
+                            .color(k.c.text_faint),
+                    )
                     .child(outcome_mark(last.outcome, k))
                     .child(agent_portrait(k, s.agent_image(&last.agent_id), 26.0))
-                    .child(text(map).font(ui_medium_style(k, 13.0)).color(k.c.text_base))
-                    .child(text(score_str).font(tabular_style(k, 13.0)).color(k.c.text_base))
+                    .child(
+                        text(map)
+                            .font(ui_medium_style(k, 13.0))
+                            .color(k.c.text_base),
+                    )
+                    .child(
+                        text(score_str)
+                            .font(tabular_style(k, 13.0))
+                            .color(k.c.text_base),
+                    )
                     .child(text(kda).font(tabular_style(k, 13.0)).color(k.c.text_muted)),
             )
             .child(
@@ -336,23 +383,31 @@ fn view_party_card(s: &AppState, k: &Kit, m: DensityMetrics) -> Option<El> {
     }
     if is_menu {
         header_right = header_right.child(
-            Button::new(if s.party_join_open { "Cancel join" } else { "Join by code" })
-                .variant(ButtonVariant::Ghost)
-                .press_on_return(true)
-                .on_press(|s: &mut AppState| {
-                    s.party_join_open = !s.party_join_open;
-                    s.party_join_confirm_leave = false;
-                    s.party_error = None;
-                })
-                .build(k),
+            Button::new(if s.party_join_open {
+                "Cancel join"
+            } else {
+                "Join by code"
+            })
+            .variant(ButtonVariant::Ghost)
+            .press_on_return(true)
+            .on_press(|s: &mut AppState| {
+                s.party_join_open = !s.party_join_open;
+                s.party_join_confirm_leave = false;
+                s.party_error = None;
+            })
+            .build(k),
         );
     }
     header_right = header_right.child(
-        Button::new(if s.party_manage_open { "Done" } else { "Manage" })
-            .variant(ButtonVariant::Neutral)
-            .press_on_return(true)
-            .on_press(|s: &mut AppState| s.party_manage_open = !s.party_manage_open)
-            .build(k),
+        Button::new(if s.party_manage_open {
+            "Done"
+        } else {
+            "Manage"
+        })
+        .variant(ButtonVariant::Neutral)
+        .press_on_return(true)
+        .on_press(|s: &mut AppState| s.party_manage_open = !s.party_manage_open)
+        .build(k),
     );
 
     let mut card = col()
@@ -377,21 +432,18 @@ fn view_party_card(s: &AppState, k: &Kit, m: DensityMetrics) -> Option<El> {
         );
 
     if s.party_join_open && is_menu {
-        let mut join_row = row()
-            .gap(8.0)
-            .center_y()
-            .child(
-                el().grow(1.0).min_w(0.0).child(
-                    TextInput::new(&s.party_join_input)
-                        .label("Party code")
-                        .width(None)
-                        .placeholder("Party code or orb://join/…")
-                        .on_edit(|s: &mut AppState| &mut s.party_join_input)
-                        .on_submit(|s: &mut AppState, _| s.submit_join_party_by_code(false))
-                        .build(k)
-                        .key("party-join-input"),
-                ),
-            );
+        let mut join_row = row().gap(8.0).center_y().child(
+            el().grow(1.0).min_w(0.0).child(
+                TextInput::new(&s.party_join_input)
+                    .label("Party code")
+                    .width(None)
+                    .placeholder("Party code or orb://join/…")
+                    .on_edit(|s: &mut AppState| &mut s.party_join_input)
+                    .on_submit(|s: &mut AppState, _| s.submit_join_party_by_code(false))
+                    .build(k)
+                    .key("party-join-input"),
+            ),
+        );
         if s.party_join_confirm_leave {
             join_row = join_row.child(
                 Button::new("Leave and join")
@@ -428,7 +480,9 @@ fn view_party_card(s: &AppState, k: &Kit, m: DensityMetrics) -> Option<El> {
                     .color(k.c.danger.fg),
             );
         }
-        card = card.child(el().h(0.5).fill(k.c.border_muted)).child(join_box);
+        card = card
+            .child(el().h(0.5).fill(k.c.border_muted))
+            .child(join_box);
     }
 
     if s.party_manage_open {
@@ -446,21 +500,26 @@ fn view_party_card(s: &AppState, k: &Kit, m: DensityMetrics) -> Option<El> {
                 mem.riot_id
                     .clone()
                     .or_else(|| s.player_name(&mem.puuid, None))
-                    .unwrap_or_else(|| if mem.is_self { "You".into() } else { "Player".into() })
+                    .unwrap_or_else(|| {
+                        if mem.is_self {
+                            "You".into()
+                        } else {
+                            "Player".into()
+                        }
+                    })
             };
-            let mut left = row()
-                .gap(6.0)
-                .center_y()
-                .min_w(0.0)
-                .shrink()
-                .child(
-                    text(name)
-                        .min_w(0.0)
-                        .shrink()
-                        .truncate()
-                        .font(ui_medium_style(k, 12.5))
-                        .color(if masked { k.c.text_muted } else { k.c.text_base }),
-                );
+            let mut left = row().gap(6.0).center_y().min_w(0.0).shrink().child(
+                text(name)
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
+                    .font(ui_medium_style(k, 12.5))
+                    .color(if masked {
+                        k.c.text_muted
+                    } else {
+                        k.c.text_base
+                    }),
+            );
             if mem.is_self {
                 left = left.child(text("You").font(ui_style(k, 11.0)).color(k.c.text_accent));
             }
@@ -613,25 +672,29 @@ fn view_party_card(s: &AppState, k: &Kit, m: DensityMetrics) -> Option<El> {
                             .color(k.c.text_muted),
                     )
                     .child(
-                        Button::new(if s.party_busy { "Generating…" } else { "Generate code" })
-                            .variant(ButtonVariant::Neutral)
-                            .disabled(s.party_busy)
-                            .press_on_return(true)
-                            .on_press(move |s: &mut AppState| {
-                                if s.is_fixture_scene {
-                                    if let Some(p) = &mut s.party {
-                                        p.invite_code = Some("ORB42X".into());
-                                    }
-                                    return;
+                        Button::new(if s.party_busy {
+                            "Generating…"
+                        } else {
+                            "Generate code"
+                        })
+                        .variant(ButtonVariant::Neutral)
+                        .disabled(s.party_busy)
+                        .press_on_return(true)
+                        .on_press(move |s: &mut AppState| {
+                            if s.is_fixture_scene {
+                                if let Some(p) = &mut s.party {
+                                    p.invite_code = Some("ORB42X".into());
                                 }
-                                if let Some(tx) = &s.cmd_tx {
-                                    s.party_busy = true;
-                                    let _ = tx.send(RiotCommand::GeneratePartyCode {
-                                        party_id: party_id_gen.clone(),
-                                    });
-                                }
-                            })
-                            .build(k),
+                                return;
+                            }
+                            if let Some(tx) = &s.cmd_tx {
+                                s.party_busy = true;
+                                let _ = tx.send(RiotCommand::GeneratePartyCode {
+                                    party_id: party_id_gen.clone(),
+                                });
+                            }
+                        })
+                        .build(k),
                     )
             } else {
                 row().child(
@@ -682,11 +745,7 @@ fn view_map_banner(
                         .font(ui_medium_style(k, 18.0))
                         .color(k.c.text_base),
                 )
-                .child(
-                    text(meta)
-                        .font(ui_style(k, 12.5))
-                        .color(k.c.text_muted),
-                ),
+                .child(text(meta).font(ui_style(k, 12.5)).color(k.c.text_muted)),
         );
 
     if let Some(badge) = right_badge {
@@ -818,7 +877,11 @@ fn view_pregame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         &lm.map_id,
         &queue_label,
         &lm.server_label,
-        Some(Badge::new(enemy_pill).variant(BadgeVariant::Subtle).build(k)),
+        Some(
+            Badge::new(enemy_pill)
+                .variant(BadgeVariant::Subtle)
+                .build(k),
+        ),
         k,
     );
 
@@ -850,19 +913,17 @@ fn view_pregame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         if idx > 0 {
             table = table.child(row_divider(k, m.cell_inset));
         }
-        let party = party_groups.get(&player.puuid.to_ascii_lowercase()).copied();
+        let party = party_groups
+            .get(&player.puuid.to_ascii_lowercase())
+            .copied();
         table = table.child(roster_player_row(s, player, true, party, k, m));
     }
 
-    col()
-        .gap(m.group_gap)
-        .child(banner)
-        .child(table)
-        .child(
-            text("Enemy identities appear when the match loads.")
-                .font(ui_style(k, 12.0))
-                .color(k.c.text_faint),
-        )
+    col().gap(m.group_gap).child(banner).child(table).child(
+        text("Enemy identities appear when the match loads.")
+            .font(ui_style(k, 12.0))
+            .color(k.c.text_faint),
+    )
 }
 
 fn view_ingame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
@@ -890,7 +951,14 @@ fn view_ingame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .catalog
         .queue_display_name(&lm.queue_id, &lm.mode_id, lm.is_custom);
     let open_all = batch_open_control(s, "ingame-all", "Open All", "lobby", &active_players, k);
-    let banner = view_map_banner(s, &lm.map_id, &queue_label, &lm.server_label, Some(open_all), k);
+    let banner = view_map_banner(
+        s,
+        &lm.map_id,
+        &queue_label,
+        &lm.server_label,
+        Some(open_all),
+        k,
+    );
 
     let mut container = col()
         .fill(k.c.layer_01)
@@ -986,8 +1054,14 @@ fn view_ingame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         }
 
         if !second_list.is_empty() {
-            let second_action =
-                batch_open_control(s, "team-second", "Open Enemy Team", "enemy", &second_list, k);
+            let second_action = batch_open_control(
+                s,
+                "team-second",
+                "Open Enemy Team",
+                "enemy",
+                &second_list,
+                k,
+            );
             let second_flags = flagged_count(s, &second_list);
             container = container
                 .child(row_divider(k, 0.0))
@@ -1012,11 +1086,13 @@ fn view_ingame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 
     // Optional Coaches & Observers section for Custom Games.
     if !coaches_and_obs.is_empty() {
-        container = container.child(row_divider(k, 0.0)).child(plain_section_header(
-            &format!("Coaches & Observers ({})", coaches_and_obs.len()),
-            k,
-            m,
-        ));
+        container = container
+            .child(row_divider(k, 0.0))
+            .child(plain_section_header(
+                &format!("Coaches & Observers ({})", coaches_and_obs.len()),
+                k,
+                m,
+            ));
         for (idx, p) in coaches_and_obs.iter().enumerate() {
             if idx > 0 {
                 container = container.child(row_divider(k, m.cell_inset));
@@ -1025,10 +1101,7 @@ fn view_ingame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         }
     }
 
-    col()
-        .gap(m.group_gap)
-        .child(banner)
-        .child(container)
+    col().gap(m.group_gap).child(banner).child(container)
 }
 
 fn plain_section_header(title: &str, k: &Kit, m: DensityMetrics) -> El {
@@ -1037,7 +1110,11 @@ fn plain_section_header(title: &str, k: &Kit, m: DensityMetrics) -> El {
         .px(m.cell_inset)
         .center_y()
         .fill(k.c.layer_02)
-        .child(text(title).font(ui_medium_style(k, 12.0)).color(k.c.text_muted))
+        .child(
+            text(title)
+                .font(ui_medium_style(k, 12.0))
+                .color(k.c.text_muted),
+        )
 }
 
 fn coach_observer_row(s: &AppState, p: &RosterPlayer, k: &Kit, m: DensityMetrics) -> El {
@@ -1094,7 +1171,11 @@ fn team_section_header(
         .gap(8.0)
         .center_y()
         .child(el().w(3.0).h(12.0).radius(1.5).fill(side_color))
-        .child(text(heading).font(ui_medium_style(k, 12.0)).color(k.c.text_muted));
+        .child(
+            text(heading)
+                .font(ui_medium_style(k, 12.0))
+                .color(k.c.text_muted),
+        );
     if flagged > 0 {
         left = left.child(
             row()
@@ -1129,12 +1210,16 @@ fn roster_header_row(k: &Kit, m: DensityMetrics) -> El {
                 .child(text("Agent").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
         .child(
-            el().grow(1.0).min_w(180.0)
+            el().grow(1.0)
+                .min_w(180.0)
                 .child(text("Player").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
         .child(
-            el().w(110.0)
-                .child(text("Current rank").font(ui_style(k, 11.0)).color(k.c.text_faint)),
+            el().w(110.0).child(
+                text("Current rank")
+                    .font(ui_style(k, 11.0))
+                    .color(k.c.text_faint),
+            ),
         )
         .child(
             row()
@@ -1143,8 +1228,11 @@ fn roster_header_row(k: &Kit, m: DensityMetrics) -> El {
                 .child(text("RR").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
         .child(
-            el().w(106.0)
-                .child(text("Peak rank").font(ui_style(k, 11.0)).color(k.c.text_faint)),
+            el().w(106.0).child(
+                text("Peak rank")
+                    .font(ui_style(k, 11.0))
+                    .color(k.c.text_faint),
+            ),
         )
         .child(
             row()
@@ -1195,7 +1283,12 @@ fn roster_player_row(
     };
 
     let portrait = if is_pregame {
-        agent_portrait_pregame(k, s.agent_image(&p.character_id), m.portrait_size, p.selection_state)
+        agent_portrait_pregame(
+            k,
+            s.agent_image(&p.character_id),
+            m.portrait_size,
+            p.selection_state,
+        )
     } else {
         agent_portrait(k, s.agent_image(&p.character_id), m.portrait_size)
     };
@@ -1241,11 +1334,7 @@ fn roster_player_row(
 
     let mut markers = row().gap(5.0).center_y();
     if p.is_self {
-        markers = markers.child(
-            text("You")
-                .font(ui_style(k, 11.0))
-                .color(k.c.text_accent),
-        );
+        markers = markers.child(text("You").font(ui_style(k, 11.0)).color(k.c.text_accent));
     }
     if let Some((group, size)) = party {
         markers = markers.child(party_badge(k, group, size));
@@ -1270,9 +1359,17 @@ fn roster_player_row(
         && let Some(stream) = s.twitch_stream(&p.puuid)
     {
         let (label, bg, fg) = if stream.high_confidence {
-            ("LIVE", Color::srgb(0x9146FF).alpha(0.22), Color::srgb(0xBF94FF))
+            (
+                "LIVE",
+                Color::srgb(0x9146FF).alpha(0.22),
+                Color::srgb(0xBF94FF),
+            )
         } else {
-            ("Live", Color::srgb(0x9146FF).alpha(0.14), Color::srgb(0xAEAEAE))
+            (
+                "Live",
+                Color::srgb(0x9146FF).alpha(0.14),
+                Color::srgb(0xAEAEAE),
+            )
         };
         markers = markers.child(
             el().px(5.0)
@@ -1315,7 +1412,12 @@ fn roster_player_row(
                 .w(110.0)
                 .gap(4.0)
                 .center_y()
-                .child(rank_icon(k, s.tier_image(r.tier), m.tier_size, r.short_name()))
+                .child(rank_icon(
+                    k,
+                    s.tier_image(r.tier),
+                    m.tier_size,
+                    r.short_name(),
+                ))
                 .child(
                     text(r.tier_name())
                         .min_w(0.0)
@@ -1348,7 +1450,12 @@ fn roster_player_row(
             .w(106.0)
             .gap(4.0)
             .center_y()
-            .child(rank_icon(k, s.tier_image(pk.tier), m.tier_size, pk.short_name()))
+            .child(rank_icon(
+                k,
+                s.tier_image(pk.tier),
+                m.tier_size,
+                pk.short_name(),
+            ))
             .child(
                 text(pk.tier_name())
                     .min_w(0.0)
@@ -1363,9 +1470,10 @@ fn roster_player_row(
     };
 
     let act_wr_cell = if p.mmr_loading && p.current_rank.is_none() {
-        row().w(84.0).justify_end().child(
-            text("…").font(tabular_style(k, 12.0)).color(k.c.text_faint),
-        )
+        row()
+            .w(84.0)
+            .justify_end()
+            .child(text("…").font(tabular_style(k, 12.0)).color(k.c.text_faint))
     } else if let Some(r) = &p.current_rank
         && let (Some(pct), Some(games)) = (r.act_winrate_pct(), r.act_games.filter(|&g| g > 0))
     {
@@ -1376,7 +1484,9 @@ fn roster_player_row(
             .justify_end()
             .gap(3.0)
             .center_y()
-            .help(format!("Current Act · {pct}% ({wins}W–{losses}L, {games} games)"))
+            .help(format!(
+                "Current Act · {pct}% ({wins}W–{losses}L, {games} games)"
+            ))
             .child(
                 text(format!("{pct}%"))
                     .font(tabular_style(k, 12.0))
@@ -1388,9 +1498,10 @@ fn roster_player_row(
                     .color(k.c.text_faint),
             )
     } else {
-        row().w(84.0).justify_end().child(
-            text("—").font(tabular_style(k, 12.0)).color(k.c.text_faint),
-        )
+        row()
+            .w(84.0)
+            .justify_end()
+            .child(text("—").font(tabular_style(k, 12.0)).color(k.c.text_faint))
     };
 
     let seen = if p.is_self || proj.is_masked {
@@ -1399,9 +1510,17 @@ fn roster_player_row(
         s.local_seen_count(&p.puuid)
     };
     let seen_cell = row().w(44.0).justify_end().child(
-        text(if seen > 0 { format!("{seen}×") } else { "—".to_string() })
-            .font(tabular_style(k, 12.0))
-            .color(if seen > 0 { k.c.text_muted } else { k.c.text_faint }),
+        text(if seen > 0 {
+            format!("{seen}×")
+        } else {
+            "—".to_string()
+        })
+        .font(tabular_style(k, 12.0))
+        .color(if seen > 0 {
+            k.c.text_muted
+        } else {
+            k.c.text_faint
+        }),
     );
 
     let level_text = match proj.visible_level {
@@ -1454,8 +1573,16 @@ fn roster_player_row(
         let is_flagged = dodge.is_some();
         actions = actions.child(
             IconButton::new(&ICON_FLAG)
-                .label(if is_flagged { "Remove from Dodge List" } else { "Add to Dodge List" })
-                .help(if is_flagged { "Remove from Dodge List" } else { "Add to Dodge List" })
+                .label(if is_flagged {
+                    "Remove from Dodge List"
+                } else {
+                    "Add to Dodge List"
+                })
+                .help(if is_flagged {
+                    "Remove from Dodge List"
+                } else {
+                    "Add to Dodge List"
+                })
                 .variant(if is_flagged {
                     IconButtonVariant::GhostDanger
                 } else {
@@ -1484,7 +1611,11 @@ fn roster_player_row(
     let mut row_el = row()
         .key(format!("roster-{}", p.puuid))
         .min_h(m.roster_row_h)
-        .pl(if dodge.is_some() { (m.cell_inset - 6.0).max(2.0) } else { m.cell_inset })
+        .pl(if dodge.is_some() {
+            (m.cell_inset - 6.0).max(2.0)
+        } else {
+            m.cell_inset
+        })
         .pr(m.cell_inset)
         .py(5.0)
         .gap(8.0)
@@ -1506,7 +1637,9 @@ pub fn outcome_strip(matches: &[MatchSummary], k: &Kit) -> El {
         1 => "Last match".to_string(),
         n => format!("Last {n} matches"),
     };
-    let mut marks = row().gap(if matches.len() > 16 { 1.0 } else { 2.0 }).center_y();
+    let mut marks = row()
+        .gap(if matches.len() > 16 { 1.0 } else { 2.0 })
+        .center_y();
     for mt in matches {
         marks = marks.child(outcome_mark(mt.outcome, k));
     }

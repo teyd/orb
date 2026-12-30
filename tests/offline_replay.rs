@@ -23,6 +23,7 @@ use orb::models::{
     AppSettings, GamePhase, MatchOutcome, ParticipantRole, RecordedMatch, RecordedMatchPlayer,
     TeamSide,
 };
+use orb::riot::RiotCommand;
 use orb::riot::api::{RemoteRiotClient, RiotApiError, RiotSessionAuth};
 use orb::riot::local::{LocalRiotClient, LockfileData};
 use orb::riot::static_data::StaticCatalog;
@@ -33,7 +34,6 @@ use orb::riot::{
 };
 use orb::storage::Storage;
 use orb::ui::state::{AppState, FriendsStatus, SCENES};
-use orb::riot::RiotCommand;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -67,9 +67,7 @@ impl MockRouteResponse {
 
 type MockRouteHandler = Arc<dyn Fn(&str, usize) -> MockRouteResponse + Send + Sync>;
 
-async fn spawn_mock_http(
-    handler: MockRouteHandler,
-) -> (u16, tokio::task::JoinHandle<()>) {
+async fn spawn_mock_http(handler: MockRouteHandler) -> (u16, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let hits: Arc<Mutex<HashMap<String, usize>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -310,17 +308,25 @@ async fn client_only_recovery() {
         ("/chat/v4/friends", _) => MockRouteResponse::ok_json(json!({"friends": []})),
         ("/chat/v4/presences", _) => MockRouteResponse::ok_json(json!({"presences": []})),
         _ => panic!("unexpected local route: {path}"),
-    })).await;
+    }))
+    .await;
     let client = LocalRiotClient::new(LockfileData {
-        name: "test".into(), pid: 1, port, password: "mock".into(), protocol: "http".into(),
-    }).unwrap();
+        name: "test".into(),
+        pid: 1,
+        port,
+        password: "mock".into(),
+        protocol: "http".into(),
+    })
+    .unwrap();
     let mut state = AppState::from_settings(AppSettings::default(), String::new());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     state.cmd_tx = Some(tx);
     let events = Arc::new(Mutex::new(vec![
         RiotEvent::ValorantSessionChanged { active: false },
         RiotEvent::PhaseChanged {
-            phase: GamePhase::Menu, self_puuid: Some("self".into()), self_riot_id: None,
+            phase: GamePhase::Menu,
+            self_puuid: Some("self".into()),
+            self_riot_id: None,
         },
     ]));
     state.events = Some(events.clone());
@@ -331,7 +337,12 @@ async fn client_only_recovery() {
     for expected in [FriendsStatus::ChatUnavailable, FriendsStatus::Loaded] {
         state.request_friends();
         assert!(matches!(rx.try_recv(), Ok(RiotCommand::LoadFriends)));
-        let response = load_friends_event(&client, &StaticCatalog::default(), &DevCaptureSink::disabled()).await;
+        let response = load_friends_event(
+            &client,
+            &StaticCatalog::default(),
+            &DevCaptureSink::disabled(),
+        )
+        .await;
         events.lock().unwrap().push(response);
         state.drain_riot_events();
         assert_eq!(state.friends_status, expected);
@@ -345,7 +356,10 @@ async fn client_only_recovery() {
 fn history_query_replay() {
     // Seed from the screenshot scene, then exercise the asynchronous SQL path.
     let mut state = AppState::from_settings(AppSettings::default(), String::new());
-    let (_, setup) = SCENES.iter().find(|(name, _)| *name == "match_history").unwrap();
+    let (_, setup) = SCENES
+        .iter()
+        .find(|(name, _)| *name == "match_history")
+        .unwrap();
     setup(&mut state);
     let mut db = Storage::open_in_memory().unwrap();
     for record in &state.recorded_matches {
@@ -361,26 +375,38 @@ fn history_query_replay() {
     state.commit_history_search_bar();
     let mut responses = Vec::new();
     for _ in 0..2 {
-        let RiotCommand::QueryMatchHistory { generation, query, streamer_mode } = rx.try_recv().unwrap()
-        else { panic!("expected a history query") };
+        let RiotCommand::QueryMatchHistory {
+            generation,
+            query,
+            streamer_mode,
+        } = rx.try_recv().unwrap()
+        else {
+            panic!("expected a history query")
+        };
         assert!(streamer_mode);
-        let (stats, matches) = db.query_match_history(&query, streamer_mode, 1_735_500_000).unwrap();
-        responses.push(RiotEvent::MatchHistoryQueried { generation, stats, matches });
+        let (stats, matches) = db
+            .query_match_history(&query, streamer_mode, 1_735_500_000)
+            .unwrap();
+        responses.push(RiotEvent::MatchHistoryQueried {
+            generation,
+            stats,
+            matches,
+        });
     }
     // Simulate the unfiltered query finishing last.
     events.lock().unwrap().extend(responses.into_iter().rev());
     state.drain_riot_events();
     let rows = state.history_filtered_matches.unwrap();
     assert!(!rows.is_empty() && rows.len() < state.recorded_matches.len());
-    assert!(rows.iter().all(|m| m.outcome == MatchOutcome::Win && m.queue_id == "competitive"));
+    assert!(
+        rows.iter()
+            .all(|m| m.outcome == MatchOutcome::Win && m.queue_id == "competitive")
+    );
 }
 
 #[tokio::test]
 async fn real_service_handlers_capture_and_deterministically_replay_full_lifecycle() {
-    let dir = std::env::temp_dir().join(format!(
-        "orb_real_service_replay_{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("orb_real_service_replay_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let data_db_path = dir.join("data.db");
     let capture_db_path = dir.join("dev_capture.db");
@@ -452,7 +478,11 @@ async fn real_service_handlers_capture_and_deterministically_replay_full_lifecyc
         if path == "/chat/v4/friends" {
             return match hit {
                 1 => MockRouteResponse::status(404, "Not Found", r#"{"errorCode":"CHAT_STOPPED"}"#),
-                2 => MockRouteResponse::status(503, "Service Unavailable", r#"{"errorCode":"CHAT_DISCONNECTED"}"#),
+                2 => MockRouteResponse::status(
+                    503,
+                    "Service Unavailable",
+                    r#"{"errorCode":"CHAT_DISCONNECTED"}"#,
+                ),
                 _ => MockRouteResponse::ok_json(json!({ "friends": [] })),
             };
         }
@@ -461,7 +491,11 @@ async fn real_service_handlers_capture_and_deterministically_replay_full_lifecyc
         }
         if path == "/chat/v4/blocked" {
             return match hit {
-                1 => MockRouteResponse::status(503, "Service Unavailable", r#"{"errorCode":"CHAT_DISCONNECTED"}"#),
+                1 => MockRouteResponse::status(
+                    503,
+                    "Service Unavailable",
+                    r#"{"errorCode":"CHAT_DISCONNECTED"}"#,
+                ),
                 _ => MockRouteResponse::ok_json(json!({ "blocked": [] })),
             };
         }
@@ -496,27 +530,55 @@ async fn real_service_handlers_capture_and_deterministically_replay_full_lifecyc
     let mut current_phase = GamePhase::WaitingForRiot;
 
     // 1. Real production phase transitions: WaitingForRiot -> Menu -> PreGame -> InGame -> PostGame
-    let p0 = poll_session_phase_step(&remote, &auth_a, &mut current_phase, &dev_capture, &events, &waker)
-        .await
-        .unwrap();
+    let p0 = poll_session_phase_step(
+        &remote,
+        &auth_a,
+        &mut current_phase,
+        &dev_capture,
+        &events,
+        &waker,
+    )
+    .await
+    .unwrap();
     assert_eq!(p0, GamePhase::Menu);
 
     phase_step.store(1, Ordering::SeqCst);
-    let p1 = poll_session_phase_step(&remote, &auth_a, &mut current_phase, &dev_capture, &events, &waker)
-        .await
-        .unwrap();
+    let p1 = poll_session_phase_step(
+        &remote,
+        &auth_a,
+        &mut current_phase,
+        &dev_capture,
+        &events,
+        &waker,
+    )
+    .await
+    .unwrap();
     assert_eq!(p1, GamePhase::PreGame);
 
     phase_step.store(2, Ordering::SeqCst);
-    let p2 = poll_session_phase_step(&remote, &auth_a, &mut current_phase, &dev_capture, &events, &waker)
-        .await
-        .unwrap();
+    let p2 = poll_session_phase_step(
+        &remote,
+        &auth_a,
+        &mut current_phase,
+        &dev_capture,
+        &events,
+        &waker,
+    )
+    .await
+    .unwrap();
     assert_eq!(p2, GamePhase::InGame);
 
     phase_step.store(3, Ordering::SeqCst);
-    let p3 = poll_session_phase_step(&remote, &auth_a, &mut current_phase, &dev_capture, &events, &waker)
-        .await
-        .unwrap();
+    let p3 = poll_session_phase_step(
+        &remote,
+        &auth_a,
+        &mut current_phase,
+        &dev_capture,
+        &events,
+        &waker,
+    )
+    .await
+    .unwrap();
     assert_eq!(p3, GamePhase::PostGame);
 
     // 2. Real production match finalization with real SharedRateLimiter 429 Retry-After=2s backoff!
@@ -614,16 +676,28 @@ async fn real_service_handlers_capture_and_deterministically_replay_full_lifecyc
     // Verify emitted RiotEvents included RateLimitNotice(Some(2)) and RecordedMatchesUpdated
     {
         let evs = events.lock().unwrap();
-        assert!(evs.iter().any(|e| matches!(e, RiotEvent::RateLimitNotice(Some(2)))));
-        assert!(evs.iter().any(|e| matches!(e, RiotEvent::RateLimitNotice(None))));
-        assert!(evs.iter().any(|e| matches!(e, RiotEvent::RecordedMatchesUpdated(_))));
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, RiotEvent::RateLimitNotice(Some(2))))
+        );
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, RiotEvent::RateLimitNotice(None)))
+        );
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, RiotEvent::RecordedMatchesUpdated(_)))
+        );
     }
 
     // 6. Read back dev_capture.db and deterministically replay all captured events!
     let captured = read_capture_events(&capture_db_path).unwrap();
     let summary = replay_captured_events(&captured);
     assert_eq!(summary.phase_transitions.len(), 5);
-    assert_eq!(summary.phase_transitions[0], ("WaitingforRiotClient".into(), "ConnectedMenu".into()));
+    assert_eq!(
+        summary.phase_transitions[0],
+        ("WaitingforRiotClient".into(), "ConnectedMenu".into())
+    );
     assert_eq!(summary.finalized_matches, 3);
     assert_eq!(summary.overtimes, 1);
     assert_eq!(summary.remakes, 1);
@@ -632,9 +706,21 @@ async fn real_service_handlers_capture_and_deterministically_replay_full_lifecyc
     assert_eq!(summary.max_retry_after_secs, 2);
     assert_eq!(summary.chat_404_count, 1);
     assert_eq!(summary.chat_503_count, 2);
-    assert!(summary.disconnects.contains(&CaptureDisconnectReason::ChatStopped404));
-    assert!(summary.disconnects.contains(&CaptureDisconnectReason::ChatUnavailable503));
-    assert!(summary.disconnects.contains(&CaptureDisconnectReason::LockfileRemoved));
+    assert!(
+        summary
+            .disconnects
+            .contains(&CaptureDisconnectReason::ChatStopped404)
+    );
+    assert!(
+        summary
+            .disconnects
+            .contains(&CaptureDisconnectReason::ChatUnavailable503)
+    );
+    assert!(
+        summary
+            .disconnects
+            .contains(&CaptureDisconnectReason::LockfileRemoved)
+    );
     assert_eq!(
         summary.account_switches,
         vec![(Some("acct_0001".to_string()), "acct_0002".to_string())]

@@ -12,7 +12,9 @@ use rustls::{DigitallySignedStruct, SignatureScheme};
 use serde::Deserialize;
 use thiserror::Error;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config};
+use tokio_tungstenite::{
+    Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config,
+};
 use tracing::{info, warn};
 
 #[cfg(windows)]
@@ -93,8 +95,12 @@ impl LockfileData {
         if parts.len() != 5 {
             return Err(LocalError::InvalidLockfile);
         }
-        let pid = parts[1].parse::<u32>().map_err(|_| LocalError::InvalidLockfile)?;
-        let port = parts[2].parse::<u16>().map_err(|_| LocalError::InvalidLockfile)?;
+        let pid = parts[1]
+            .parse::<u32>()
+            .map_err(|_| LocalError::InvalidLockfile)?;
+        let port = parts[2]
+            .parse::<u16>()
+            .map_err(|_| LocalError::InvalidLockfile)?;
         Ok(Self {
             name: parts[0].to_string(),
             pid,
@@ -278,8 +284,15 @@ pub struct FriendsResponse {
 
 #[test]
 fn friends_response_requires_an_explicit_list() {
-    assert!(serde_json::from_str::<FriendsResponse>(r#"{"errorCode":"CHAT_DISCONNECTED"}"#).is_err());
-    assert!(serde_json::from_str::<FriendsResponse>(r#"{"friends":[]}"#).unwrap().friends.is_empty());
+    assert!(
+        serde_json::from_str::<FriendsResponse>(r#"{"errorCode":"CHAT_DISCONNECTED"}"#).is_err()
+    );
+    assert!(
+        serde_json::from_str::<FriendsResponse>(r#"{"friends":[]}"#)
+            .unwrap()
+            .friends
+            .is_empty()
+    );
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -418,7 +431,10 @@ pub fn parse_valorant_private_presence(b64: &str) -> Option<ParsedPresence> {
     let queue_id = v
         .pointer("/matchPresenceData/queueId")
         .and_then(|x| x.as_str())
-        .or_else(|| v.pointer("/partyPresenceData/queueId").and_then(|x| x.as_str()))
+        .or_else(|| {
+            v.pointer("/partyPresenceData/queueId")
+                .and_then(|x| x.as_str())
+        })
         .or_else(|| v.get("queueId").and_then(|x| x.as_str()))
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
@@ -551,7 +567,10 @@ impl LocalRiotClient {
         Ok(resp.json().await?)
     }
 
-    pub async fn fetch_whisper_messages(&self, cid: &str) -> Result<Vec<LocalChatMessage>, LocalError> {
+    pub async fn fetch_whisper_messages(
+        &self,
+        cid: &str,
+    ) -> Result<Vec<LocalChatMessage>, LocalError> {
         let url = format!("{}/chat/v6/messages", self.lockfile.http_base_url());
         let resp = self
             .http
@@ -688,7 +707,11 @@ impl LocalRiotClient {
             return Err(LocalError::Status(resp.status().as_u16()));
         }
         // Fallback path variant used on some Riot Client builds.
-        let fallback_url = format!("{}/chat/v4/blocked/{}", self.lockfile.http_base_url(), puuid);
+        let fallback_url = format!(
+            "{}/chat/v4/blocked/{}",
+            self.lockfile.http_base_url(),
+            puuid
+        );
         let resp2 = self
             .http
             .delete(fallback_url)
@@ -903,9 +926,8 @@ LogHttp: https://glz-eu-1.eu.a.pvp.net/session/v1/sessions/abc
         assert_eq!(p1.session_loop_state.as_deref(), Some("PREGAME"));
         assert_eq!(p1.queue_id.as_deref(), Some("competitive"));
 
-        let nested = BASE64.encode(
-            r#"{"matchPresenceData":{"sessionLoopState":"INGAME","queueId":"unrated"}}"#,
-        );
+        let nested = BASE64
+            .encode(r#"{"matchPresenceData":{"sessionLoopState":"INGAME","queueId":"unrated"}}"#);
         let p2 = parse_valorant_private_presence(&nested).unwrap();
         assert_eq!(p2.session_loop_state.as_deref(), Some("INGAME"));
         assert_eq!(p2.queue_id.as_deref(), Some("unrated"));

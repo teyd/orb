@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use orb::models::AppSettings;
 use orb::storage::{Storage, StorageError};
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 
 /// Exact v1 schema shipped by Orb 0.5.0/0.5.1 before schema version 2.
 const V1_SCHEMA: &str = r#"

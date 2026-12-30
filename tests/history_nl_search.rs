@@ -2,12 +2,10 @@
 //! dynamic StaticCatalog maps/agents, typo tolerance, history-derived suggestions, and SQL execution.
 
 use orb::filter::{
-    AgentRelation, CmpOp, DateFilter, FilterRule, MatchFilterQuery, NumericMetric,
-    parse_query_bar, suggest_history_queries,
+    AgentRelation, CmpOp, DateFilter, FilterRule, MatchFilterQuery, NumericMetric, parse_query_bar,
+    suggest_history_queries,
 };
-use orb::models::{
-    MatchOutcome, ParticipantRole, RecordedMatch, RecordedMatchPlayer, TeamSide,
-};
+use orb::models::{MatchOutcome, ParticipantRole, RecordedMatch, RecordedMatchPlayer, TeamSide};
 use orb::riot::static_data::{AgentAsset, MapAsset, StaticCatalog};
 use orb::storage::Storage;
 
@@ -130,15 +128,23 @@ fn parses_examples_dynamic_catalog_and_typos_end_to_end() {
     assert!(q1.is_empty());
     assert_eq!(r1.len(), 3);
     assert!(matches!(&r1[0], FilterRule::Queue { queue_ids, .. } if queue_ids == &["competitive"]));
-    assert!(matches!(&r1[1], FilterRule::Outcome { outcomes, .. } if outcomes == &[MatchOutcome::Win]));
-    assert!(matches!(&r1[2], FilterRule::Map { map_ids, labels, .. } if map_ids == &["/game/maps/triad/triad"] && labels == &["Haven"]));
+    assert!(
+        matches!(&r1[1], FilterRule::Outcome { outcomes, .. } if outcomes == &[MatchOutcome::Win])
+    );
+    assert!(
+        matches!(&r1[2], FilterRule::Map { map_ids, labels, .. } if map_ids == &["/game/maps/triad/triad"] && labels == &["Haven"])
+    );
 
     // 2. "Jett games with 20+ kills"
     let (r2, q2) = parse_query_bar("Jett games with 20+ kills", &cat);
     assert!(q2.is_empty());
     assert_eq!(r2.len(), 2);
-    assert!(matches!(&r2[0], FilterRule::Agent { relation: AgentRelation::Me, labels, .. } if labels == &["Jett"]));
-    assert!(matches!(&r2[1], FilterRule::Numeric { metric: NumericMetric::Kills, op: CmpOp::Gte(v) } if (*v - 20.0).abs() < 1e-6));
+    assert!(
+        matches!(&r2[0], FilterRule::Agent { relation: AgentRelation::Me, labels, .. } if labels == &["Jett"])
+    );
+    assert!(
+        matches!(&r2[1], FilterRule::Numeric { metric: NumericMetric::Kills, op: CmpOp::Gte(v) } if (*v - 20.0).abs() < 1e-6)
+    );
 
     // 3. Dynamic catalog map ("Solaris") and agent ("Zephyr") with typos ("Solairs", "Zehpyr")
     let (r3, q3) = parse_query_bar("Zehpyr games on Solairs last 14 days", &cat);
@@ -182,8 +188,16 @@ fn suggestions_derive_from_history_and_respect_streamer_mode() {
 
     // With Streamer Mode ON, incognito teammate must NOT appear in suggestions!
     let sugs_private = suggest_history_queries("", &matches, &cat, true);
-    assert!(sugs_private.iter().any(|s| s.query == "ranked wins on Solaris"));
-    assert!(sugs_private.iter().any(|s| s.query == "Zephyr games with 20+ kills"));
+    assert!(
+        sugs_private
+            .iter()
+            .any(|s| s.query == "ranked wins on Solaris")
+    );
+    assert!(
+        sugs_private
+            .iter()
+            .any(|s| s.query == "Zephyr games with 20+ kills")
+    );
     assert!(
         !sugs_private.iter().any(|s| s.query.contains("SecretDuo")),
         "Streamer Mode must suppress incognito teammates from suggestions"

@@ -325,11 +325,7 @@ impl DevCaptureRecorder {
         self.insert_event(ts_ms, "account_switch", &ev)
     }
 
-    pub fn record_disconnect(
-        &mut self,
-        ts_ms: i64,
-        reason: CaptureDisconnectReason,
-    ) -> Result<()> {
+    pub fn record_disconnect(&mut self, ts_ms: i64, reason: CaptureDisconnectReason) -> Result<()> {
         let ev = CaptureEvent::Disconnect { reason };
         self.insert_event(ts_ms, "disconnect", &ev)
     }
@@ -344,9 +340,9 @@ impl DevCaptureRecorder {
     }
 
     pub fn list_events(&self) -> Result<Vec<RecordedCaptureRow>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, ts_ms, kind, payload_json FROM capture_events ORDER BY id ASC",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, ts_ms, kind, payload_json FROM capture_events ORDER BY id ASC")?;
         let rows = stmt.query_map([], |r| {
             Ok(RecordedCaptureRow {
                 id: r.get(0)?,
@@ -395,10 +391,7 @@ impl DevCaptureSink {
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.inner
-            .lock()
-            .map(|g| g.is_some())
-            .unwrap_or(false)
+        self.inner.lock().map(|g| g.is_some()).unwrap_or(false)
     }
 
     pub fn set_enabled(&self, enabled: bool, path: &Path) {
@@ -521,12 +514,9 @@ pub struct CaptureReplaySummary {
 /// Read back structured `CaptureEvent` entries from a `dev_capture.db` file.
 pub fn read_capture_events(path: &Path) -> Result<Vec<(i64, CaptureEvent)>> {
     let conn = Connection::open(path)?;
-    let mut stmt = conn.prepare(
-        "SELECT ts_ms, payload_json FROM capture_events ORDER BY id ASC",
-    )?;
-    let rows = stmt.query_map([], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-    })?;
+    let mut stmt =
+        conn.prepare("SELECT ts_ms, payload_json FROM capture_events ORDER BY id ASC")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
     let mut out = Vec::new();
     for row in rows {
         let (ts, json) = row?;
@@ -614,7 +604,11 @@ mod tests {
     fn pseudonymizer_is_consistent_case_insensitive_and_non_reversible() {
         let mut p = Pseudonymizer::default();
         let a1 = p.account_alias("11111111-2222-3333-4444-555555555555");
-        let a2 = p.account_alias("11111111-2222-3333-4444-555555555555".to_uppercase().as_str());
+        let a2 = p.account_alias(
+            "11111111-2222-3333-4444-555555555555"
+                .to_uppercase()
+                .as_str(),
+        );
         let b1 = p.account_alias("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
         assert_eq!(a1, "acct_0001");
         assert_eq!(a1, a2);
@@ -626,10 +620,8 @@ mod tests {
 
     #[test]
     fn dev_capture_db_never_leaks_real_ids_tokens_cookies_names_or_chat() {
-        let dir = std::env::temp_dir().join(format!(
-            "orb_dev_capture_leak_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("orb_dev_capture_leak_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let db_path = dir.join("dev_capture.db");
         let _ = std::fs::remove_file(&db_path);

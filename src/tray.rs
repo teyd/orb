@@ -101,9 +101,7 @@ pub(crate) fn show_orb_window(show: bool) {
 
 /// Spawn the native Windows System Tray icon on a dedicated message-loop thread.
 /// Uses zero CPU at rest (`GetMessageW` blocks until a tray event arrives).
-pub fn spawn_system_tray(
-    on_action: impl Fn(TrayAction) + Send + Sync + 'static,
-) -> TrayHandle {
+pub fn spawn_system_tray(on_action: impl Fn(TrayAction) + Send + Sync + 'static) -> TrayHandle {
     #[cfg(windows)]
     let tray_hwnd_atomic = Arc::new(std::sync::atomic::AtomicIsize::new(0));
 
@@ -142,11 +140,10 @@ mod win32_impl {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
         DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetWindowLongPtrW,
-        IDI_APPLICATION, LoadIconW, MF_SEPARATOR, MF_STRING, MSG,
-        PostQuitMessage, RegisterClassW, SetForegroundWindow, SetMenuDefaultItem,
-        SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-        TrackPopupMenu, TranslateMessage, WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-        WM_RBUTTONUP, WM_USER, WNDCLASSW,
+        IDI_APPLICATION, LoadIconW, MF_SEPARATOR, MF_STRING, MSG, PostQuitMessage, RegisterClassW,
+        SetForegroundWindow, SetMenuDefaultItem, SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_CLOSE, WM_DESTROY,
+        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_USER, WNDCLASSW,
     };
 
     use super::TrayAction;

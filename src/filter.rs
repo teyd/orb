@@ -259,7 +259,13 @@ impl FilterRule {
             Self::Player { relation, .. } => relation.label(),
             Self::Dodge(_) => "is",
             Self::Numeric { op, .. } => op.op_label(),
-            Self::Overtime(yes) => if *yes { "is" } else { "is not" },
+            Self::Overtime(yes) => {
+                if *yes {
+                    "is"
+                } else {
+                    "is not"
+                }
+            }
             Self::DecidedTeamOnly => "is",
         }
     }
@@ -267,9 +273,9 @@ impl FilterRule {
     pub fn value_summary(&self) -> String {
         match self {
             Self::Date(d) => d.label(),
-            Self::Map { labels, .. }
-            | Self::Queue { labels, .. }
-            | Self::Agent { labels, .. } => join_summary(labels),
+            Self::Map { labels, .. } | Self::Queue { labels, .. } | Self::Agent { labels, .. } => {
+                join_summary(labels)
+            }
             Self::Player { query, .. } => query.clone(),
             Self::Outcome { outcomes, .. } => {
                 let names: Vec<String> = outcomes
@@ -454,7 +460,10 @@ pub fn parse_query_bar(input: &str, catalog: &StaticCatalog) -> (Vec<FilterRule>
         }
 
         // 1. Negation modifiers: "not", "no", "without", "except", "excluding"
-        if matches!(low.as_str(), "not" | "no" | "without" | "except" | "excluding") {
+        if matches!(
+            low.as_str(),
+            "not" | "no" | "without" | "except" | "excluding"
+        ) {
             negated = true;
             i += 1;
             continue;
@@ -506,7 +515,10 @@ pub fn parse_query_bar(input: &str, catalog: &StaticCatalog) -> (Vec<FilterRule>
                 i += 2;
                 continue;
             }
-            if matches!(pair.as_str(), "dodge list" | "flagged player" | "flagged players") {
+            if matches!(
+                pair.as_str(),
+                "dodge list" | "flagged player" | "flagged players"
+            ) {
                 rules.push(FilterRule::Dodge(if negated {
                     DodgeFilter::NoneDodged
                 } else {
@@ -563,9 +575,29 @@ pub fn parse_query_bar(input: &str, catalog: &StaticCatalog) -> (Vec<FilterRule>
         // 6. Grammatical filler words (consume cleanly so they don't pollute quick_text)
         if matches!(
             low.as_str(),
-            "game" | "games" | "match" | "matches" | "on" | "in" | "as" | "playing" | "played"
-                | "my" | "the" | "a" | "an" | "of" | "from" | "where" | "and" | "all" | "only"
-                | "for" | "had" | "have" | "having"
+            "game"
+                | "games"
+                | "match"
+                | "matches"
+                | "on"
+                | "in"
+                | "as"
+                | "playing"
+                | "played"
+                | "my"
+                | "the"
+                | "a"
+                | "an"
+                | "of"
+                | "from"
+                | "where"
+                | "and"
+                | "all"
+                | "only"
+                | "for"
+                | "had"
+                | "have"
+                | "having"
         ) {
             i += 1;
             continue;
@@ -718,8 +750,19 @@ fn is_keyword_token(raw: &str) -> bool {
     let low = strip_edge_punctuation(raw).to_ascii_lowercase();
     matches!(
         low.as_str(),
-        "flagged" | "dodged" | "dodge" | "solo" | "duo" | "trio" | "stacked" | "party"
-            | "overtime" | "ot" | "ally" | "enemy" | "teammate"
+        "flagged"
+            | "dodged"
+            | "dodge"
+            | "solo"
+            | "duo"
+            | "trio"
+            | "stacked"
+            | "party"
+            | "overtime"
+            | "ot"
+            | "ally"
+            | "enemy"
+            | "teammate"
     )
 }
 
@@ -870,8 +913,10 @@ fn parse_numeric_phrase(tokens: &[String]) -> Option<(FilterRule, usize)> {
     if tokens.len() >= 4 {
         let w1 = strip_edge_punctuation(&tokens[1]).to_ascii_lowercase();
         let pair = format!("{w0} {w1}");
-        if matches!(pair.as_str(), "at least" | "more than" | "at most" | "less than")
-            && let Some((val, _)) = parse_number_plus(&tokens[2])
+        if matches!(
+            pair.as_str(),
+            "at least" | "more than" | "at most" | "less than"
+        ) && let Some((val, _)) = parse_number_plus(&tokens[2])
         {
             let w3 = strip_edge_punctuation(&tokens[3]).to_ascii_lowercase();
             if let Some(metric) = parse_metric_word(&w3) {
@@ -1098,7 +1143,10 @@ fn build_agent_dictionary(catalog: &StaticCatalog) -> Vec<(String, String)> {
 
 fn match_dictionary(token_low: &str, entries: &[(String, String)]) -> Option<(String, String)> {
     // Pass 1: exact normalized match (also handles "kayo" -> "KAY/O")
-    let norm_in: String = token_low.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let norm_in: String = token_low
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
     if norm_in.len() < 3 {
         return None;
     }
@@ -1380,7 +1428,8 @@ pub fn compile_match_filter(
                 }
             }
             FilterRule::Queue { op, queue_ids, .. } if !queue_ids.is_empty() => {
-                let lowered: Vec<String> = queue_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
+                let lowered: Vec<String> =
+                    queue_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
                 let list = b.bind_in(&lowered);
                 match op {
                     SetOp::IsAnyOf => b.push(format!("m.queue_id IN {list}")),
@@ -1401,7 +1450,9 @@ pub fn compile_match_filter(
                 let list = b.bind_in(&vals);
                 match op {
                     SetOp::IsAnyOf => b.push(format!("(m.finalized = 1 AND m.outcome IN {list})")),
-                    SetOp::IsNoneOf => b.push(format!("(m.finalized = 1 AND m.outcome NOT IN {list})")),
+                    SetOp::IsNoneOf => {
+                        b.push(format!("(m.finalized = 1 AND m.outcome NOT IN {list})"))
+                    }
                 }
             }
             FilterRule::Account { op, accounts } if !accounts.is_empty() => {
@@ -1422,7 +1473,8 @@ pub fn compile_match_filter(
                 agent_ids,
                 ..
             } if !agent_ids.is_empty() => {
-                let lowered: Vec<String> = agent_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
+                let lowered: Vec<String> =
+                    agent_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
                 let list = b.bind_in(&lowered);
                 if *relation == AgentRelation::Me {
                     match op {
@@ -1432,7 +1484,9 @@ pub fn compile_match_filter(
                 } else {
                     let rel_cond = match relation {
                         AgentRelation::Ally => "AND rmp.is_ally = 1 AND rmp.is_self = 0",
-                        AgentRelation::Enemy => "AND rmp.is_ally = 0 AND rmp.is_self = 0 AND m.is_ffa = 0",
+                        AgentRelation::Enemy => {
+                            "AND rmp.is_ally = 0 AND rmp.is_self = 0 AND m.is_ffa = 0"
+                        }
                         AgentRelation::Any => "",
                         AgentRelation::Me => unreachable!(),
                     };
@@ -1451,7 +1505,9 @@ pub fn compile_match_filter(
             FilterRule::Player { relation, query } if !query.trim().is_empty() => {
                 let pat = b.bind(escape_like(query.trim()));
                 let rel_cond = match relation {
-                    PlayerRelation::WithAlly => "AND rmp.is_ally = 1 AND rmp.is_self = 0 AND m.is_ffa = 0",
+                    PlayerRelation::WithAlly => {
+                        "AND rmp.is_ally = 1 AND rmp.is_self = 0 AND m.is_ffa = 0"
+                    }
                     PlayerRelation::AgainstEnemy => "AND rmp.is_ally = 0 AND rmp.is_self = 0",
                     PlayerRelation::Any => "AND rmp.is_self = 0",
                 };
@@ -1510,8 +1566,12 @@ pub fn compile_match_filter(
                 }
                 let joined = conds.join(" OR ");
                 match op {
-                    SetOp::IsAnyOf => b.push(format!("(m.self_party_size IS NOT NULL AND ({joined}))")),
-                    SetOp::IsNoneOf => b.push(format!("(m.self_party_size IS NOT NULL AND NOT ({joined}))")),
+                    SetOp::IsAnyOf => {
+                        b.push(format!("(m.self_party_size IS NOT NULL AND ({joined}))"))
+                    }
+                    SetOp::IsNoneOf => b.push(format!(
+                        "(m.self_party_size IS NOT NULL AND NOT ({joined}))"
+                    )),
                 }
             }
             FilterRule::Numeric { metric, op } => {
@@ -1682,19 +1742,46 @@ pub fn compute_insights_in_memory(
         if !m.map_id.is_empty() {
             let e = map_acc.entry(m.map_id.clone()).or_default();
             e.games += 1;
-            if is_win { e.wins += 1; } else { e.losses += 1; }
-            if let Some(v) = kd { e.kd_sum += v; e.kd_cnt += 1; }
+            if is_win {
+                e.wins += 1;
+            } else {
+                e.losses += 1;
+            }
+            if let Some(v) = kd {
+                e.kd_sum += v;
+                e.kd_cnt += 1;
+            }
         }
         if !m.self_agent_id.is_empty() {
             let e = agent_acc.entry(m.self_agent_id.clone()).or_default();
             e.games += 1;
-            if is_win { e.wins += 1; } else { e.losses += 1; }
-            if let Some(k) = m.self_kills { e.kills_sum += k as f64; e.kills_cnt += 1; }
-            if let Some(d) = m.self_deaths { e.deaths_sum += d as f64; e.deaths_cnt += 1; }
-            if let Some(a) = m.self_assists { e.assists_sum += a as f64; e.assists_cnt += 1; }
-            if let Some(v) = kd { e.kd_sum += v; e.kd_cnt += 1; }
+            if is_win {
+                e.wins += 1;
+            } else {
+                e.losses += 1;
+            }
+            if let Some(k) = m.self_kills {
+                e.kills_sum += k as f64;
+                e.kills_cnt += 1;
+            }
+            if let Some(d) = m.self_deaths {
+                e.deaths_sum += d as f64;
+                e.deaths_cnt += 1;
+            }
+            if let Some(a) = m.self_assists {
+                e.assists_sum += a as f64;
+                e.assists_cnt += 1;
+            }
+            if let Some(v) = kd {
+                e.kd_sum += v;
+                e.kd_cnt += 1;
+            }
         }
-        let self_pid = m.players.iter().find(|p| p.is_self).and_then(|p| p.party_id.as_deref());
+        let self_pid = m
+            .players
+            .iter()
+            .find(|p| p.is_self)
+            .and_then(|p| p.party_id.as_deref());
         let self_party_sz = self_pid.map(|pid| {
             m.players
                 .iter()
@@ -1702,7 +1789,11 @@ pub fn compute_insights_in_memory(
                 .count()
         });
         for p in &m.players {
-            if p.is_self || p.role != ParticipantRole::Player || p.team != m.self_team || p.puuid.is_empty() {
+            if p.is_self
+                || p.role != ParticipantRole::Player
+                || p.team != m.self_team
+                || p.puuid.is_empty()
+            {
                 continue;
             }
             let key = p.puuid.to_ascii_lowercase();
@@ -1728,8 +1819,15 @@ pub fn compute_insights_in_memory(
                 e.name = riot_id.to_string();
             }
             e.games += 1;
-            if is_win { e.wins += 1; } else { e.losses += 1; }
-            if let Some(v) = kd { e.kd_sum += v; e.kd_cnt += 1; }
+            if is_win {
+                e.wins += 1;
+            } else {
+                e.losses += 1;
+            }
+            if let Some(v) = kd {
+                e.kd_sum += v;
+                e.kd_cnt += 1;
+            }
             if let (Some(spid), Some(apid)) = (self_pid, p.party_id.as_deref())
                 && !spid.is_empty()
                 && spid == apid
@@ -1756,7 +1854,10 @@ pub fn compute_insights_in_memory(
     maps.sort_by(|a, b| {
         (b.games >= 3)
             .cmp(&(a.games >= 3))
-            .then_with(|| (b.wins as f64 / b.games.max(1) as f64).total_cmp(&(a.wins as f64 / a.games.max(1) as f64)))
+            .then_with(|| {
+                (b.wins as f64 / b.games.max(1) as f64)
+                    .total_cmp(&(a.wins as f64 / a.games.max(1) as f64))
+            })
             .then_with(|| b.games.cmp(&a.games))
             .then_with(|| a.map_id.cmp(&b.map_id))
     });
@@ -1778,7 +1879,10 @@ pub fn compute_insights_in_memory(
         (b.games >= 3)
             .cmp(&(a.games >= 3))
             .then_with(|| b.games.cmp(&a.games))
-            .then_with(|| (b.wins as f64 / b.games.max(1) as f64).total_cmp(&(a.wins as f64 / a.games.max(1) as f64)))
+            .then_with(|| {
+                (b.wins as f64 / b.games.max(1) as f64)
+                    .total_cmp(&(a.wins as f64 / a.games.max(1) as f64))
+            })
             .then_with(|| a.agent_id.cmp(&b.agent_id))
     });
 
@@ -1804,7 +1908,10 @@ pub fn compute_insights_in_memory(
         (b.games >= 3)
             .cmp(&(a.games >= 3))
             .then_with(|| b.games.cmp(&a.games))
-            .then_with(|| (b.wins as f64 / b.games.max(1) as f64).total_cmp(&(a.wins as f64 / a.games.max(1) as f64)))
+            .then_with(|| {
+                (b.wins as f64 / b.games.max(1) as f64)
+                    .total_cmp(&(a.wins as f64 / a.games.max(1) as f64))
+            })
             .then_with(|| a.display_name.cmp(&b.display_name))
             .then_with(|| a.puuid.cmp(&b.puuid))
     });
@@ -1833,7 +1940,9 @@ fn matches_in_memory(
             FilterRule::Date(DateFilter::Before(ts)) => rec.started_at <= *ts,
             FilterRule::Map { op, map_ids, .. } => {
                 let m = rec.map_id.to_ascii_lowercase();
-                let hit = map_ids.iter().any(|id| m == id.to_ascii_lowercase() || m.contains(&id.to_ascii_lowercase()));
+                let hit = map_ids
+                    .iter()
+                    .any(|id| m == id.to_ascii_lowercase() || m.contains(&id.to_ascii_lowercase()));
                 if *op == SetOp::IsAnyOf { hit } else { !hit }
             }
             FilterRule::Queue { op, queue_ids, .. } => {
@@ -1843,34 +1952,72 @@ fn matches_in_memory(
             }
             FilterRule::Outcome { op, outcomes } => {
                 let hit = rec.finalized && outcomes.contains(&rec.outcome);
-                if *op == SetOp::IsAnyOf { hit } else { rec.finalized && !hit }
+                if *op == SetOp::IsAnyOf {
+                    hit
+                } else {
+                    rec.finalized && !hit
+                }
             }
             FilterRule::Account { op, accounts } => {
                 let a = rec.self_riot_id.to_ascii_lowercase();
                 let hit = accounts.iter().any(|x| a.contains(&x.to_ascii_lowercase()));
                 if *op == SetOp::IsAnyOf { hit } else { !hit }
             }
-            FilterRule::Agent { relation, op, agent_ids, .. } => {
+            FilterRule::Agent {
+                relation,
+                op,
+                agent_ids,
+                ..
+            } => {
                 let hit = match relation {
-                    AgentRelation::Me => agent_ids.iter().any(|a| rec.self_agent_id.eq_ignore_ascii_case(a)),
-                    AgentRelation::Ally => rec.players.iter().any(|p| !p.is_self && p.team == rec.self_team && agent_ids.iter().any(|a| p.character_id.eq_ignore_ascii_case(a))),
-                    AgentRelation::Enemy => !rec.is_ffa && rec.players.iter().any(|p| p.team != rec.self_team && agent_ids.iter().any(|a| p.character_id.eq_ignore_ascii_case(a))),
-                    AgentRelation::Any => rec.players.iter().any(|p| agent_ids.iter().any(|a| p.character_id.eq_ignore_ascii_case(a))),
+                    AgentRelation::Me => agent_ids
+                        .iter()
+                        .any(|a| rec.self_agent_id.eq_ignore_ascii_case(a)),
+                    AgentRelation::Ally => rec.players.iter().any(|p| {
+                        !p.is_self
+                            && p.team == rec.self_team
+                            && agent_ids
+                                .iter()
+                                .any(|a| p.character_id.eq_ignore_ascii_case(a))
+                    }),
+                    AgentRelation::Enemy => {
+                        !rec.is_ffa
+                            && rec.players.iter().any(|p| {
+                                p.team != rec.self_team
+                                    && agent_ids
+                                        .iter()
+                                        .any(|a| p.character_id.eq_ignore_ascii_case(a))
+                            })
+                    }
+                    AgentRelation::Any => rec.players.iter().any(|p| {
+                        agent_ids
+                            .iter()
+                            .any(|a| p.character_id.eq_ignore_ascii_case(a))
+                    }),
                 };
                 if *op == SetOp::IsAnyOf { hit } else { !hit }
             }
             FilterRule::Player { relation, query } => {
                 let q = query.trim().to_ascii_lowercase();
                 rec.players.iter().any(|p| {
-                    if p.is_self { return false; }
-                    if streamer_mode && p.incognito != Some(false) { return false; }
+                    if p.is_self {
+                        return false;
+                    }
+                    if streamer_mode && p.incognito != Some(false) {
+                        return false;
+                    }
                     let rel_ok = match relation {
                         PlayerRelation::WithAlly => !rec.is_ffa && p.team == rec.self_team,
                         PlayerRelation::AgainstEnemy => rec.is_ffa || p.team != rec.self_team,
                         PlayerRelation::Any => true,
                     };
                     rel_ok
-                        && (p.riot_id.as_deref().unwrap_or("").to_ascii_lowercase().contains(&q)
+                        && (p
+                            .riot_id
+                            .as_deref()
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                            .contains(&q)
                             || p.puuid.to_ascii_lowercase().contains(&q))
                 })
             }
@@ -1881,10 +2028,12 @@ fn matches_in_memory(
                         _ => None,
                     },
                     NumericMetric::Kills => rec.self_kills.map(|k| k as f64),
-                    NumericMetric::ScoreDiff => match (rec.is_ffa, rec.ally_rounds, rec.enemy_rounds) {
-                        (false, Some(a), Some(e)) => Some((a as i64 - e as i64).abs() as f64),
-                        _ => None,
-                    },
+                    NumericMetric::ScoreDiff => {
+                        match (rec.is_ffa, rec.ally_rounds, rec.enemy_rounds) {
+                            (false, Some(a), Some(e)) => Some((a as i64 - e as i64).abs() as f64),
+                            _ => None,
+                        }
+                    }
                 };
                 match (val_opt, op) {
                     (Some(v), CmpOp::Gte(t)) => v >= *t,
@@ -1908,8 +2057,17 @@ fn matches_in_memory(
                     && !self_is_non_player
             }
             FilterRule::Party { op, buckets } => {
-                let self_pid = rec.players.iter().find(|p| p.is_self).and_then(|p| p.party_id.as_deref());
-                let size = self_pid.map(|pid| rec.players.iter().filter(|p| p.party_id.as_deref() == Some(pid)).count());
+                let self_pid = rec
+                    .players
+                    .iter()
+                    .find(|p| p.is_self)
+                    .and_then(|p| p.party_id.as_deref());
+                let size = self_pid.map(|pid| {
+                    rec.players
+                        .iter()
+                        .filter(|p| p.party_id.as_deref() == Some(pid))
+                        .count()
+                });
                 let hit = size.is_some_and(|sz| {
                     buckets.iter().any(|b| match b {
                         PartyBucket::Solo => sz == 1,
@@ -1919,7 +2077,11 @@ fn matches_in_memory(
                         PartyBucket::AnyStack => sz >= 2,
                     })
                 });
-                if *op == SetOp::IsAnyOf { hit } else { size.is_some() && !hit }
+                if *op == SetOp::IsAnyOf {
+                    hit
+                } else {
+                    size.is_some() && !hit
+                }
             }
             FilterRule::Dodge(_) => true,
         };
@@ -1939,7 +2101,11 @@ fn matches_in_memory(
             || rec.self_riot_id.to_ascii_lowercase().contains(&q)
             || rec.players.iter().any(|p| {
                 !(streamer_mode && p.incognito != Some(false))
-                    && p.riot_id.as_deref().unwrap_or("").to_ascii_lowercase().contains(&q)
+                    && p.riot_id
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .contains(&q)
             });
         if !hit {
             return false;
@@ -1986,16 +2152,26 @@ mod tests {
         let (rules1, quick1) = parse_query_bar("ranked wins on Haven", &catalog);
         assert!(quick1.is_empty());
         assert_eq!(rules1.len(), 3);
-        assert!(matches!(&rules1[0], FilterRule::Queue { op: SetOp::IsAnyOf, queue_ids, .. } if queue_ids == &["competitive"]));
-        assert!(matches!(&rules1[1], FilterRule::Outcome { op: SetOp::IsAnyOf, outcomes } if outcomes == &[MatchOutcome::Win]));
-        assert!(matches!(&rules1[2], FilterRule::Map { op: SetOp::IsAnyOf, labels, .. } if labels == &["Haven"]));
+        assert!(
+            matches!(&rules1[0], FilterRule::Queue { op: SetOp::IsAnyOf, queue_ids, .. } if queue_ids == &["competitive"])
+        );
+        assert!(
+            matches!(&rules1[1], FilterRule::Outcome { op: SetOp::IsAnyOf, outcomes } if outcomes == &[MatchOutcome::Win])
+        );
+        assert!(
+            matches!(&rules1[2], FilterRule::Map { op: SetOp::IsAnyOf, labels, .. } if labels == &["Haven"])
+        );
 
         // Example 2: "Jett games with 20+ kills"
         let (rules2, quick2) = parse_query_bar("Jett games with 20+ kills", &catalog);
         assert!(quick2.is_empty());
         assert_eq!(rules2.len(), 2);
-        assert!(matches!(&rules2[0], FilterRule::Agent { relation: AgentRelation::Me, labels, .. } if labels == &["Jett"]));
-        assert!(matches!(&rules2[1], FilterRule::Numeric { metric: NumericMetric::Kills, op: CmpOp::Gte(v) } if (*v - 20.0).abs() < 1e-6));
+        assert!(
+            matches!(&rules2[0], FilterRule::Agent { relation: AgentRelation::Me, labels, .. } if labels == &["Jett"])
+        );
+        assert!(
+            matches!(&rules2[1], FilterRule::Numeric { metric: NumericMetric::Kills, op: CmpOp::Gte(v) } if (*v - 20.0).abs() < 1e-6)
+        );
 
         // Typo tolerance: "rnaked wnis on Hvaen playing Jtet"
         let (rules3, quick3) = parse_query_bar("rnaked wnis on Hvaen playing Jtet", &catalog);

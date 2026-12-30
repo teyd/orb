@@ -12,8 +12,10 @@ use crate::config::build_ai_agent_prompt;
 use crate::models::{ExternalTool, UiDensity, UiFont, WindowMaterial, validate_url_template};
 use crate::platform;
 use crate::riot::RiotCommand;
-use crate::ui::state::{Route, SettingsCategory, AppState, ToolEditorState};
-use crate::ui::theme::{CopyTarget, DensityMetrics, copy_button, mono_style, ui_medium_style, ui_style};
+use crate::ui::state::{AppState, Route, SettingsCategory, ToolEditorState};
+use crate::ui::theme::{
+    CopyTarget, DensityMetrics, copy_button, mono_style, ui_medium_style, ui_style,
+};
 
 pub fn view_settings(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let mut cat_list = col().w(172.0).gap(2.0);
@@ -38,7 +40,11 @@ pub fn view_settings(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     } else {
                         ui_style(k, 13.0)
                     })
-                    .color(if active { k.c.text_base } else { k.c.text_muted }),
+                    .color(if active {
+                        k.c.text_base
+                    } else {
+                        k.c.text_muted
+                    }),
             );
         if !active {
             item = item.hover(k.c.hover);
@@ -141,8 +147,9 @@ fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 s.settings.logging_enabled() || live_diag,
                 |s: &mut AppState| {
                     if crate::runtime::force_live_diagnostics() {
-                        s.toast_message =
-                            Some("Diagnostic logging is always enabled in Orb Dev live mode.".into());
+                        s.toast_message = Some(
+                            "Diagnostic logging is always enabled in Orb Dev live mode.".into(),
+                        );
                         return;
                     }
                     s.settings.diagnostic_logging = Some(!s.settings.logging_enabled());
@@ -157,8 +164,9 @@ fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 s.settings.dev_capture_enabled || live_diag,
                 |s: &mut AppState| {
                     if crate::runtime::force_live_diagnostics() {
-                        s.toast_message =
-                            Some("Sanitized dev capture is always enabled in Orb Dev live mode.".into());
+                        s.toast_message = Some(
+                            "Sanitized dev capture is always enabled in Orb Dev live mode.".into(),
+                        );
                         return;
                     }
                     let enabled = !s.settings.dev_capture_enabled;
@@ -177,7 +185,8 @@ fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 |s: &mut AppState| {
                     if crate::runtime::read_only() {
                         if crate::runtime::is_dev() {
-                            s.toast_message = Some("Windows autostart is disabled in Orb Dev.".into());
+                            s.toast_message =
+                                Some("Windows autostart is disabled in Orb Dev.".into());
                         }
                         return;
                     }
@@ -205,7 +214,8 @@ fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 |s: &mut AppState| {
                     if crate::runtime::read_only() {
                         if crate::runtime::is_dev() {
-                            s.toast_message = Some("Automatic updates are disabled in Orb Dev.".into());
+                            s.toast_message =
+                                Some("Automatic updates are disabled in Orb Dev.".into());
                         }
                         return;
                     }
@@ -303,10 +313,20 @@ fn view_appearance(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .gap(16.0)
         .center_y()
         .child(
-            col().grow(1.0).min_w(0.0).gap(3.0)
-                .child(text("Interface Font").font(ui_medium_style(k, 13.5)).color(k.c.text_base))
-                .child(text("Ascent  ·  13–9  ·  248 ACS  ·  26% HS")
-                    .font(crate::ui::theme::tabular_style(k, 12.0)).color(k.c.text_muted)),
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(
+                    text("Interface Font")
+                        .font(ui_medium_style(k, 13.5))
+                        .color(k.c.text_base),
+                )
+                .child(
+                    text("Ascent  ·  13–9  ·  248 ACS  ·  26% HS")
+                        .font(crate::ui::theme::tabular_style(k, 12.0))
+                        .color(k.c.text_muted),
+                ),
         )
         .child(fonts);
 
@@ -574,12 +594,16 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     .child(Badge::new(kind).variant(BadgeVariant::Subtle).build(k)),
             )
             .child(
-                text(if tool.url_template.is_empty() { match_template } else { &tool.url_template })
-                    .min_w(0.0)
-                    .shrink()
-                    .truncate()
-                    .font(mono_style(k, 11.5))
-                    .color(k.c.text_faint),
+                text(if tool.url_template.is_empty() {
+                    match_template
+                } else {
+                    &tool.url_template
+                })
+                .min_w(0.0)
+                .shrink()
+                .truncate()
+                .font(mono_style(k, 11.5))
+                .color(k.c.text_faint),
             );
 
         let controls = row()
@@ -622,9 +646,7 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     .label(format!("Delete {}", tool.name))
                     .variant(IconButtonVariant::GhostDanger)
                     .on_press(move |s: &mut AppState| {
-                        s.settings
-                            .external_tools
-                            .retain(|t| t.id != tool_id_delete);
+                        s.settings.external_tools.retain(|t| t.id != tool_id_delete);
                         s.persist_settings();
                     })
                     .build(k),
@@ -727,7 +749,8 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     report,
                     "00000000-0000-4000-8000-000000000001",
                     "00000000-0000-4000-8000-000000000002",
-                ).map_err(|e| format!("Match: {e}"))?;
+                )
+                .map_err(|e| format!("Match: {e}"))?;
             }
             Ok(())
         })();
@@ -766,7 +789,9 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         .build(k),
                 )
                 .child(
-                    text("Profile URL").font(ui_medium_style(k, 12.0)).color(k.c.text_base),
+                    text("Profile URL")
+                        .font(ui_medium_style(k, 12.0))
+                        .color(k.c.text_base),
                 )
                 .child(
                     TextInput::new(&editor.url_edit)
@@ -777,7 +802,11 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         })
                         .build(k),
                 )
-                .child(text("Match URL").font(ui_medium_style(k, 12.0)).color(k.c.text_base))
+                .child(
+                    text("Match URL")
+                        .font(ui_medium_style(k, 12.0))
+                        .color(k.c.text_base),
+                )
                 .child(
                     TextInput::new(&editor.match_edit)
                         .width(None)
@@ -806,8 +835,11 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                                     let tmpl = ed.url_edit.text.trim().to_string();
                                     let report = Some(ed.match_edit.text.trim().to_owned());
                                     if let Some(id) = ed.editing_id {
-                                        if let Some(t) =
-                                            s.settings.external_tools.iter_mut().find(|t| t.id == id)
+                                        if let Some(t) = s
+                                            .settings
+                                            .external_tools
+                                            .iter_mut()
+                                            .find(|t| t.id == id)
                                         {
                                             t.name = name;
                                             t.url_template = tmpl;
@@ -876,19 +908,26 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                                 crate::runtime::app_display_name(),
                                 env!("CARGO_PKG_VERSION")
                             ))
-                                .font(ui_medium_style(k, 14.0))
-                                .color(k.c.text_base),
+                            .font(ui_medium_style(k, 14.0))
+                            .color(k.c.text_base),
                         )
                         .child(
                             text(s.update_state.summary_text())
                                 .font(ui_style(k, 12.0))
-                                .color(if matches!(s.update_state, crate::updater::UpdateState::Error(_)) {
-                                    k.c.danger.fg
-                                } else {
-                                    k.c.text_muted
-                                }),
+                                .color(
+                                    if matches!(
+                                        s.update_state,
+                                        crate::updater::UpdateState::Error(_)
+                                    ) {
+                                        k.c.danger.fg
+                                    } else {
+                                        k.c.text_muted
+                                    },
+                                ),
                         );
-                    if let crate::updater::UpdateState::Downloading { percent, .. } = &s.update_state {
+                    if let crate::updater::UpdateState::Downloading { percent, .. } =
+                        &s.update_state
+                    {
                         let fill_w = (220.0 * (f32::from(*percent) / 100.0)).clamp(4.0, 220.0);
                         info_col = info_col.child(
                             el().w(220.0)
@@ -919,9 +958,9 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     } => Button::new("Open Releases")
                         .variant(ButtonVariant::Contrast)
                         .on_press(|s: &mut AppState| {
-                            if let Err(e) =
-                                crate::platform::open_external_url(crate::updater::RELEASES_PAGE_URL)
-                            {
+                            if let Err(e) = crate::platform::open_external_url(
+                                crate::updater::RELEASES_PAGE_URL,
+                            ) {
                                 s.toast_message = Some(e);
                             }
                         })
@@ -948,7 +987,8 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         .on_press(|s: &mut AppState| {
                             if crate::runtime::read_only() {
                                 if crate::runtime::is_dev() {
-                                    s.toast_message = Some("Updates are disabled in Orb Dev.".into());
+                                    s.toast_message =
+                                        Some("Updates are disabled in Orb Dev.".into());
                                 }
                                 return;
                             }
@@ -985,7 +1025,10 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                                         .color(k.c.text_faint),
                                 )
                                 .child(copy_button(
-                                    k, s, CopyTarget::Manifest, "Copy manifest ID",
+                                    k,
+                                    s,
+                                    CopyTarget::Manifest,
+                                    "Copy manifest ID",
                                     move || manifest_copy.clone(),
                                 ))
                         }),
@@ -1029,7 +1072,10 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                                         .color(k.c.text_faint),
                                 )
                                 .child(copy_button(
-                                    k, s, CopyTarget::Database, "Copy database path",
+                                    k,
+                                    s,
+                                    CopyTarget::Database,
+                                    "Copy database path",
                                     move || db_copy.clone(),
                                 ))
                         }),
@@ -1078,7 +1124,10 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                                         .color(k.c.text_faint),
                                 )
                                 .child(copy_button(
-                                    k, s, CopyTarget::Config, "Copy config path",
+                                    k,
+                                    s,
+                                    CopyTarget::Config,
+                                    "Copy config path",
                                     move || cfg_path_copy.clone(),
                                 )),
                         ),
@@ -1096,14 +1145,18 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             prompt_row(
                 "Diagnose a Problem",
                 "Ask a local AI agent to review Orb logs and draft a GitHub issue. Only instructions are copied. Publishing requires your approval.",
-                s, CopyTarget::DiagnosticsPrompt, "Copy diagnostics prompt",
+                s,
+                CopyTarget::DiagnosticsPrompt,
+                "Copy diagnostics prompt",
                 crate::config::log_triage_prompt,
                 k,
             ),
             prompt_row(
                 "Edit Configuration",
                 "Ask an AI agent to update your config.toml. The prompt includes the file path and available settings.",
-                s, CopyTarget::ConfigPrompt, "Copy config prompt",
+                s,
+                CopyTarget::ConfigPrompt,
+                "Copy config prompt",
                 move || build_ai_agent_prompt(&cfg_path_prompt),
                 k,
             ),
@@ -1113,11 +1166,35 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     col().gap(16.0).child(about_card).child(config_card)
 }
 
-fn prompt_row(title: &str, description: &str, s: &AppState, target: CopyTarget, label: &'static str, prompt: impl Fn() -> String + 'static, k: &Kit) -> El {
-    row().center_y().gap(16.0)
-        .child(col().grow(1.0).min_w(0.0).gap(3.0)
-            .child(text(title).font(ui_medium_style(k, 13.0)).color(k.c.text_base))
-            .child(text(description).wrap().font(ui_style(k, 12.0)).color(k.c.text_muted)))
+fn prompt_row(
+    title: &str,
+    description: &str,
+    s: &AppState,
+    target: CopyTarget,
+    label: &'static str,
+    prompt: impl Fn() -> String + 'static,
+    k: &Kit,
+) -> El {
+    row()
+        .center_y()
+        .gap(16.0)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(
+                    text(title)
+                        .font(ui_medium_style(k, 13.0))
+                        .color(k.c.text_base),
+                )
+                .child(
+                    text(description)
+                        .wrap()
+                        .font(ui_style(k, 12.0))
+                        .color(k.c.text_muted),
+                ),
+        )
         .child(copy_button(k, s, target, label, prompt))
 }
 

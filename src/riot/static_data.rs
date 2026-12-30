@@ -472,8 +472,12 @@ pub async fn download_missing_icons(http: &Client, catalog: &StaticCatalog) {
     } else {
         &catalog.manifest_id
     };
-    let agents_dir = StaticCatalog::assets_root_dir().join(manifest).join("agents");
-    let tiers_dir = StaticCatalog::assets_root_dir().join(manifest).join("tiers");
+    let agents_dir = StaticCatalog::assets_root_dir()
+        .join(manifest)
+        .join("agents");
+    let tiers_dir = StaticCatalog::assets_root_dir()
+        .join(manifest)
+        .join("tiers");
     let maps_dir = StaticCatalog::assets_root_dir().join(manifest).join("maps");
     let _ = tokio::fs::create_dir_all(&agents_dir).await;
     let _ = tokio::fs::create_dir_all(&tiers_dir).await;
@@ -535,7 +539,12 @@ pub async fn download_shop_icons(http: &Client, manifest_id: &str, items: Vec<(S
 
     let tasks: Vec<(String, PathBuf)> = items
         .into_iter()
-        .map(|(id, url)| (url, shop_dir.join(format!("{}.png", id.to_ascii_lowercase()))))
+        .map(|(id, url)| {
+            (
+                url,
+                shop_dir.join(format!("{}.png", id.to_ascii_lowercase())),
+            )
+        })
         .filter(|(_, p)| !p.exists())
         .collect();
 

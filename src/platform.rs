@@ -270,9 +270,9 @@ pub fn is_any_process_running(exe_names: &[&str]) -> bool {
             if wide.len() != bytes.len() {
                 return false;
             }
-            wide.iter().zip(bytes.iter()).all(|(&w, &b)| {
-                w <= 0x7F && (w as u8).eq_ignore_ascii_case(&b)
-            })
+            wide.iter()
+                .zip(bytes.iter())
+                .all(|(&w, &b)| w <= 0x7F && (w as u8).eq_ignore_ascii_case(&b))
         }
 
         // SAFETY: Standard Win32 ToolHelp process enumeration; snapshot handle is always closed.
@@ -292,7 +292,10 @@ pub fn is_any_process_running(exe_names: &[&str]) -> bool {
                         .position(|&c| c == 0)
                         .unwrap_or(entry.szExeFile.len());
                     let wide = &entry.szExeFile[..len];
-                    if exe_names.iter().any(|&name| utf16_eq_ascii_ignore_case(wide, name)) {
+                    if exe_names
+                        .iter()
+                        .any(|&name| utf16_eq_ascii_ignore_case(wide, name))
+                    {
                         found = true;
                         break;
                     }
@@ -368,7 +371,10 @@ pub fn has_persisted_riot_session(yaml: &str) -> bool {
         {
             return true;
         }
-        if let Some(rest) = trimmed.strip_prefix("- name:").or_else(|| trimmed.strip_prefix("name:")) {
+        if let Some(rest) = trimmed
+            .strip_prefix("- name:")
+            .or_else(|| trimmed.strip_prefix("name:"))
+        {
             in_ssid_cookie = parse_yaml_scalar(rest).is_some_and(|v| v == "ssid");
             continue;
         }
@@ -391,7 +397,10 @@ pub fn extract_session_puuid(yaml: &str) -> Option<String> {
     let mut in_sub_cookie = false;
     for line in yaml.lines() {
         let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("- name:").or_else(|| trimmed.strip_prefix("name:")) {
+        if let Some(rest) = trimmed
+            .strip_prefix("- name:")
+            .or_else(|| trimmed.strip_prefix("name:"))
+        {
             in_sub_cookie = parse_yaml_scalar(rest).is_some_and(|v| v == "sub");
             continue;
         }
@@ -440,9 +449,7 @@ pub fn resolve_riot_client_exe() -> std::path::PathBuf {
     let prog_data = std::env::var_os("PROGRAMDATA")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
-    let installs_path = prog_data
-        .join("Riot Games")
-        .join("RiotClientInstalls.json");
+    let installs_path = prog_data.join("Riot Games").join("RiotClientInstalls.json");
     if let Ok(raw) = std::fs::read_to_string(&installs_path)
         && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
     {
@@ -480,9 +487,9 @@ pub fn terminate_processes_native(exe_names: &[&str]) {
             if wide.len() != bytes.len() {
                 return false;
             }
-            wide.iter().zip(bytes.iter()).all(|(&w, &b)| {
-                w <= 0x7F && (w as u8).eq_ignore_ascii_case(&b)
-            })
+            wide.iter()
+                .zip(bytes.iter())
+                .all(|(&w, &b)| w <= 0x7F && (w as u8).eq_ignore_ascii_case(&b))
         }
 
         // SAFETY: Standard Win32 ToolHelp enumeration and process termination; all handles closed.
@@ -502,7 +509,10 @@ pub fn terminate_processes_native(exe_names: &[&str]) {
                         .position(|&c| c == 0)
                         .unwrap_or(entry.szExeFile.len());
                     let wide = &entry.szExeFile[..len];
-                    if exe_names.iter().any(|&name| utf16_eq_ascii_ignore_case(wide, name)) {
+                    if exe_names
+                        .iter()
+                        .any(|&name| utf16_eq_ascii_ignore_case(wide, name))
+                    {
                         pids.push(entry.th32ProcessID);
                     }
                     if Process32NextW(snap, &mut entry) == 0 {
@@ -710,10 +720,7 @@ pub struct DirWatcher {
 }
 
 impl DirWatcher {
-    pub fn watch_dir(
-        dir: &Path,
-        on_change: impl Fn() + Send + 'static,
-    ) -> Option<Self> {
+    pub fn watch_dir(dir: &Path, on_change: impl Fn() + Send + 'static) -> Option<Self> {
         if !dir.exists() {
             return None;
         }
@@ -782,7 +789,10 @@ psl:
 
         let legacy_valid = "riot-login:\n  persist:\n    session:\n      cookies:\n        - name: ssid\n          value: \"abc123\"\n        - name: sub\n          value: \"puuid-123\"\n";
         assert!(has_persisted_riot_session(legacy_valid));
-        assert_eq!(extract_session_puuid(legacy_valid).as_deref(), Some("puuid-123"));
+        assert_eq!(
+            extract_session_puuid(legacy_valid).as_deref(),
+            Some("puuid-123")
+        );
 
         let legacy_empty = "riot-login:\n  persist:\n    session:\n      cookies:\n        - name: ssid\n          value: \"\"\n";
         assert!(!has_persisted_riot_session(legacy_empty));

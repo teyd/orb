@@ -58,8 +58,8 @@ pub fn outcome_accent_color(outcome: MatchOutcome, finalized: bool, k: &Kit) -> 
 }
 
 fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
-    let has_active_filters = !s.history_rules.is_empty()
-        || !s.history_search_edit.text.trim().is_empty();
+    let has_active_filters =
+        !s.history_rules.is_empty() || !s.history_search_edit.text.trim().is_empty();
 
     let (stats, filtered): (HistoryAggregateStats, Vec<&RecordedMatch>) =
         if let Some(cached) = &s.history_filtered_matches {
@@ -201,11 +201,7 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         } else {
             "Autocomplete"
         };
-        srow = srow.child(
-            text(heading)
-                .font(ui_style(k, 11.5))
-                .color(k.c.text_faint),
-        );
+        srow = srow.child(text(heading).font(ui_style(k, 11.5)).color(k.c.text_faint));
         for (idx, sug) in suggestions.into_iter().enumerate() {
             let query_to_apply = sug.query.clone();
             srow = srow.child(
@@ -324,12 +320,7 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     )
 }
 
-fn view_history_insights(
-    s: &AppState,
-    has_active_filters: bool,
-    k: &Kit,
-    m: DensityMetrics,
-) -> El {
+fn view_history_insights(s: &AppState, has_active_filters: bool, k: &Kit, m: DensityMetrics) -> El {
     let insights: Option<Cow<'_, crate::models::HistoryInsights>> =
         if let Some(cached) = &s.history_insights {
             Some(Cow::Borrowed(cached))
@@ -433,7 +424,11 @@ fn view_history_insights(
             // 1. Maps section
             if !ins.maps.is_empty() {
                 let total = ins.maps.len();
-                let show_count = if s.insights_expand_maps { total } else { total.min(3) };
+                let show_count = if s.insights_expand_maps {
+                    total
+                } else {
+                    total.min(3)
+                };
                 let mut rows_card = col()
                     .fill(k.c.layer_01)
                     .border(0.5, k.c.border_muted)
@@ -441,8 +436,8 @@ fn view_history_insights(
                     .clip_soft(0.0);
                 for (idx, item) in ins.maps.iter().take(show_count).enumerate() {
                     if idx > 0 {
-                        rows_card = rows_card
-                            .child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                        rows_card =
+                            rows_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
                     }
                     let small = item.games < 3;
                     if small {
@@ -464,12 +459,7 @@ fn view_history_insights(
                         .fill(k.c.layer_03)
                         .clip_rounded(2.0);
                     if wr_frac > 0.0 {
-                        track = track.child(
-                            el().h(4.0)
-                                .w_frac(wr_frac)
-                                .radius(2.0)
-                                .fill(bar_fill),
-                        );
+                        track = track.child(el().h(4.0).w_frac(wr_frac).radius(2.0).fill(bar_fill));
                     }
                     let map_id_drill = item.map_id.clone();
                     let map_lbl_drill = map_name.clone();
@@ -477,36 +467,34 @@ fn view_history_insights(
                         .avg_kd
                         .map(|v| format!("{v:.2}"))
                         .unwrap_or_else(|| "—".to_string());
-                    rows_card = rows_card.child(
-                        insights_ledger_row(
-                            format!("insight-map-{}", item.map_id),
-                            text(map_name)
-                                .min_w(0.0)
-                                .shrink()
-                                .truncate()
-                                .font(ui_medium_style(k, 13.0))
-                                .color(if small { k.c.text_muted } else { k.c.text_base }),
-                            track,
-                            item.games,
-                            item.wins,
-                            item.losses,
-                            item.win_rate_pct(),
-                            kd_txt,
-                            small,
-                            Some(Box::new(move |s: &mut AppState| {
-                                drill_into_insights_rule(
-                                    s,
-                                    FilterRule::Map {
-                                        op: SetOp::IsAnyOf,
-                                        map_ids: vec![map_id_drill.clone()],
-                                        labels: vec![map_lbl_drill.clone()],
-                                    },
-                                );
-                            })),
-                            k,
-                            m,
-                        ),
-                    );
+                    rows_card = rows_card.child(insights_ledger_row(
+                        format!("insight-map-{}", item.map_id),
+                        text(map_name)
+                            .min_w(0.0)
+                            .shrink()
+                            .truncate()
+                            .font(ui_medium_style(k, 13.0))
+                            .color(if small { k.c.text_muted } else { k.c.text_base }),
+                        track,
+                        item.games,
+                        item.wins,
+                        item.losses,
+                        item.win_rate_pct(),
+                        kd_txt,
+                        small,
+                        Some(Box::new(move |s: &mut AppState| {
+                            drill_into_insights_rule(
+                                s,
+                                FilterRule::Map {
+                                    op: SetOp::IsAnyOf,
+                                    map_ids: vec![map_id_drill.clone()],
+                                    labels: vec![map_lbl_drill.clone()],
+                                },
+                            );
+                        })),
+                        k,
+                        m,
+                    ));
                 }
                 scroll_inner = scroll_inner.child(insights_section_block(
                     "Maps",
@@ -523,7 +511,11 @@ fn view_history_insights(
             // 2. Agents section
             if !ins.agents.is_empty() {
                 let total = ins.agents.len();
-                let show_count = if s.insights_expand_agents { total } else { total.min(3) };
+                let show_count = if s.insights_expand_agents {
+                    total
+                } else {
+                    total.min(3)
+                };
                 let mut rows_card = col()
                     .fill(k.c.layer_01)
                     .border(0.5, k.c.border_muted)
@@ -531,8 +523,8 @@ fn view_history_insights(
                     .clip_soft(0.0);
                 for (idx, item) in ins.agents.iter().take(show_count).enumerate() {
                     if idx > 0 {
-                        rows_card = rows_card
-                            .child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                        rows_card =
+                            rows_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
                     }
                     let small = item.games < 3;
                     if small {
@@ -542,7 +534,9 @@ fn view_history_insights(
                         .resolve_agent_name(&item.agent_id)
                         .unwrap_or_else(|| "Unknown agent".to_string());
                     let kda_txt = match (item.avg_kills, item.avg_deaths, item.avg_assists) {
-                        (Some(ki), Some(de), Some(asst)) => format!("{ki:.1} / {de:.1} / {asst:.1}"),
+                        (Some(ki), Some(de), Some(asst)) => {
+                            format!("{ki:.1} / {de:.1} / {asst:.1}")
+                        }
                         _ => "—".to_string(),
                     };
                     let kd_txt = item
@@ -569,34 +563,32 @@ fn view_history_insights(
                                 .font(ui_medium_style(k, 13.0))
                                 .color(if small { k.c.text_muted } else { k.c.text_base }),
                         );
-                    rows_card = rows_card.child(
-                        insights_ledger_row(
-                            format!("insight-agent-{}", item.agent_id),
-                            leading,
-                            text(kda_txt)
-                                .font(tabular_style(k, 12.0))
-                                .color(k.c.text_muted),
-                            item.games,
-                            item.wins,
-                            item.losses,
-                            item.win_rate_pct(),
-                            kd_txt,
-                            small,
-                            Some(Box::new(move |s: &mut AppState| {
-                                drill_into_insights_rule(
-                                    s,
-                                    FilterRule::Agent {
-                                        relation: AgentRelation::Me,
-                                        op: SetOp::IsAnyOf,
-                                        agent_ids: vec![agent_id_drill.clone()],
-                                        labels: vec![agent_lbl_drill.clone()],
-                                    },
-                                );
-                            })),
-                            k,
-                            m,
-                        ),
-                    );
+                    rows_card = rows_card.child(insights_ledger_row(
+                        format!("insight-agent-{}", item.agent_id),
+                        leading,
+                        text(kda_txt)
+                            .font(tabular_style(k, 12.0))
+                            .color(k.c.text_muted),
+                        item.games,
+                        item.wins,
+                        item.losses,
+                        item.win_rate_pct(),
+                        kd_txt,
+                        small,
+                        Some(Box::new(move |s: &mut AppState| {
+                            drill_into_insights_rule(
+                                s,
+                                FilterRule::Agent {
+                                    relation: AgentRelation::Me,
+                                    op: SetOp::IsAnyOf,
+                                    agent_ids: vec![agent_id_drill.clone()],
+                                    labels: vec![agent_lbl_drill.clone()],
+                                },
+                            );
+                        })),
+                        k,
+                        m,
+                    ));
                 }
                 scroll_inner = scroll_inner.child(insights_section_block(
                     "Agents",
@@ -635,8 +627,8 @@ fn view_history_insights(
                     .clip_soft(0.0);
                 for (idx, item) in ins.teammates.iter().take(show_count).enumerate() {
                     if idx > 0 {
-                        rows_card = rows_card
-                            .child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                        rows_card =
+                            rows_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
                     }
                     let small = item.games < 3;
                     if small {
@@ -738,8 +730,11 @@ fn insights_section_block(
         .center_y()
         .child(left_hdr)
         .child(
-            el().w(180.0)
-                .child(text(context_col).font(ui_style(k, 11.5)).color(k.c.text_faint)),
+            el().w(180.0).child(
+                text(context_col)
+                    .font(ui_style(k, 11.5))
+                    .color(k.c.text_faint),
+            ),
         )
         .child(
             row()
@@ -760,10 +755,11 @@ fn insights_section_block(
                 .child(text("WR").font(ui_style(k, 11.5)).color(k.c.text_faint)),
         )
         .child(
-            row()
-                .w(64.0)
-                .justify_end()
-                .child(text("Avg K/D").font(ui_style(k, 11.5)).color(k.c.text_faint)),
+            row().w(64.0).justify_end().child(
+                text("Avg K/D")
+                    .font(ui_style(k, 11.5))
+                    .color(k.c.text_faint),
+            ),
         );
 
     col().gap(4.0).child(hdr).child(card)
@@ -797,28 +793,32 @@ fn insights_ledger_row(
         .child(el().grow(1.0).min_w(0.0).shrink().child(leading))
         .child(el().w(180.0).center_y().child(context))
         .child(
-            row()
-                .w(60.0)
-                .justify_end()
-                .child(text(games.to_string()).font(tabular_style(k, 13.0)).color(num_col)),
+            row().w(60.0).justify_end().child(
+                text(games.to_string())
+                    .font(tabular_style(k, 13.0))
+                    .color(num_col),
+            ),
         )
         .child(
-            row()
-                .w(84.0)
-                .justify_end()
-                .child(text(format!("{wins}–{losses}")).font(tabular_style(k, 13.0)).color(num_col)),
+            row().w(84.0).justify_end().child(
+                text(format!("{wins}–{losses}"))
+                    .font(tabular_style(k, 13.0))
+                    .color(num_col),
+            ),
         )
         .child(
-            row()
-                .w(64.0)
-                .justify_end()
-                .child(text(format!("{wr_pct}%")).font(tabular_style(k, 13.0)).color(num_col)),
+            row().w(64.0).justify_end().child(
+                text(format!("{wr_pct}%"))
+                    .font(tabular_style(k, 13.0))
+                    .color(num_col),
+            ),
         )
         .child(
-            row()
-                .w(64.0)
-                .justify_end()
-                .child(text(kd_txt).font(tabular_style(k, 13.0)).color(k.c.text_muted)),
+            row().w(64.0).justify_end().child(
+                text(kd_txt)
+                    .font(tabular_style(k, 13.0))
+                    .color(k.c.text_muted),
+            ),
         );
     if let Some(cb) = on_drill {
         r = r
@@ -840,8 +840,15 @@ fn drill_into_insights_rule(s: &mut AppState, target: FilterRule) {
     }
     match &target {
         FilterRule::Map { .. } => {
-            s.history_rules
-                .retain(|r| !matches!(r, FilterRule::Map { op: SetOp::IsAnyOf, .. }));
+            s.history_rules.retain(|r| {
+                !matches!(
+                    r,
+                    FilterRule::Map {
+                        op: SetOp::IsAnyOf,
+                        ..
+                    }
+                )
+            });
         }
         FilterRule::Agent {
             relation: AgentRelation::Me,
@@ -875,10 +882,11 @@ fn filter_chip(idx: usize, rule: &FilterRule, k: &Kit) -> El {
         .clip_rounded(k.radius.md)
         .center_y()
         .child(
-            el().px(8.0)
-                .h_full()
-                .center_y()
-                .child(text(rule.field_label()).font(ui_style(k, 12.0)).color(k.c.text_muted)),
+            el().px(8.0).h_full().center_y().child(
+                text(rule.field_label())
+                    .font(ui_style(k, 12.0))
+                    .color(k.c.text_muted),
+            ),
         )
         .child(el().w(0.5).h_full().fill(k.c.border_muted))
         .child(
@@ -889,20 +897,21 @@ fn filter_chip(idx: usize, rule: &FilterRule, k: &Kit) -> El {
                 .hover(k.c.hover)
                 .help("Click to toggle operator")
                 .on_press(move |s: &mut AppState| s.toggle_history_rule_op(idx))
-                .child(text(rule.op_label()).font(ui_style(k, 12.0)).color(k.c.text_accent)),
+                .child(
+                    text(rule.op_label())
+                        .font(ui_style(k, 12.0))
+                        .color(k.c.text_accent),
+                ),
         )
         .child(el().w(0.5).h_full().fill(k.c.border_muted))
         .child(
-            el().px(8.0)
-                .h_full()
-                .center_y()
-                .child(
-                    text(rule.value_summary())
-                        .max_w(200.0)
-                        .truncate()
-                        .font(ui_medium_style(k, 12.0))
-                        .color(k.c.text_base),
-                ),
+            el().px(8.0).h_full().center_y().child(
+                text(rule.value_summary())
+                    .max_w(200.0)
+                    .truncate()
+                    .font(ui_medium_style(k, 12.0))
+                    .color(k.c.text_base),
+            ),
         )
         .child(
             IconButton::new(&oc_icons::CLOSE)
@@ -974,10 +983,11 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                     first_facet = visible.first().copied();
                 }
                 list = list.child(
-                    el().px(8.0)
-                        .pt(6.0)
-                        .pb(2.0)
-                        .child(text(*group_name).font(ui_medium_style(k, 11.0)).color(k.c.text_faint)),
+                    el().px(8.0).pt(6.0).pb(2.0).child(
+                        text(*group_name)
+                            .font(ui_medium_style(k, 11.0))
+                            .color(k.c.text_faint),
+                    ),
                 );
                 for facet in visible {
                     list = list.child(
@@ -998,18 +1008,25 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                                 }
                             })
                             .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
-                                if ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " ") {
+                                if ev.key == Key::Enter
+                                    || matches!(&ev.key, Key::Text(t) if t == " ")
+                                {
                                     if facet == HistoryFilterFacet::Overtime {
                                         s.add_history_rule(FilterRule::Overtime(true));
                                     } else {
-                                        s.history_popover = Some(HistoryFilterStep::PickValues(facet));
+                                        s.history_popover =
+                                            Some(HistoryFilterStep::PickValues(facet));
                                         s.history_popover_search = TextEdit::default();
                                     }
                                     return true;
                                 }
                                 false
                             })
-                            .child(text(facet.label()).font(ui_style(k, 12.5)).color(k.c.text_base)),
+                            .child(
+                                text(facet.label())
+                                    .font(ui_style(k, 12.5))
+                                    .color(k.c.text_base),
+                            ),
                     );
                 }
             }
@@ -1041,7 +1058,11 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                     s.history_popover_search = TextEdit::default();
                 })
                 .child(icon(&oc_icons::ARROW_LEFT, 13.0).color(k.c.text_muted))
-                .child(text(facet.label()).font(ui_medium_style(k, 12.5)).color(k.c.text_base));
+                .child(
+                    text(facet.label())
+                        .font(ui_medium_style(k, 12.5))
+                        .color(k.c.text_base),
+                );
             let mut step_header = row().justify_between().center_y().child(back_btn);
             if is_multi {
                 step_header = step_header.child(
@@ -1080,7 +1101,9 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                         .center_y()
                         .focusable(true)
                         .hover(k.c.hover)
-                        .on_press(move |s: &mut AppState| s.toggle_or_add_history_rule(rule_press.clone()))
+                        .on_press(move |s: &mut AppState| {
+                            s.toggle_or_add_history_rule(rule_press.clone())
+                        })
                         .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
                             if ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " ") {
                                 s.toggle_or_add_history_rule(rule_key.clone());
@@ -1097,7 +1120,8 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                                 .color(k.c.text_base),
                         );
                     if checked {
-                        opt_row = opt_row.child(icon(&oc_icons::CHECK, 13.0).color(k.c.text_accent));
+                        opt_row =
+                            opt_row.child(icon(&oc_icons::CHECK, 13.0).color(k.c.text_accent));
                     }
                     list = list.child(opt_row);
                 }
@@ -1221,7 +1245,9 @@ fn build_facet_options(
                 .collect();
             if maps.is_empty() {
                 for rec in &s.recorded_matches {
-                    let name = s.resolve_map_name(&rec.map_id).unwrap_or_else(|| rec.map_id.clone());
+                    let name = s
+                        .resolve_map_name(&rec.map_id)
+                        .unwrap_or_else(|| rec.map_id.clone());
                     if !maps.iter().any(|(n, _)| n == &name) {
                         maps.push((name, rec.map_id.clone()));
                     }
@@ -1379,7 +1405,10 @@ fn build_facet_options(
             )
         })
         .collect(),
-        HistoryFilterFacet::Overtime => vec![("Overtime (26+ rounds)".to_string(), FilterRule::Overtime(true))],
+        HistoryFilterFacet::Overtime => vec![(
+            "Overtime (26+ rounds)".to_string(),
+            FilterRule::Overtime(true),
+        )],
     }
 }
 
@@ -1450,11 +1479,7 @@ fn recorded_match_row(s: &AppState, rec: &RecordedMatch, now_ts: i64, k: &Kit) -
                 .color(outcome_color),
         );
     } else if rec.finalized && rec.is_ffa {
-        score_top = score_top.child(
-            text("DM")
-                .font(ui_style(k, 11.5))
-                .color(k.c.text_faint),
-        );
+        score_top = score_top.child(text("DM").font(ui_style(k, 11.5)).color(k.c.text_faint));
     }
 
     let rr_line = if rec.finalized
@@ -1463,8 +1488,7 @@ fn recorded_match_row(s: &AppState, rec: &RecordedMatch, now_ts: i64, k: &Kit) -
         && matches!(
             rec.outcome,
             MatchOutcome::Win | MatchOutcome::Loss | MatchOutcome::Draw
-        )
-    {
+        ) {
         rec.self_rr_delta.map(|rr| {
             let (txt, col) = crate::ui::theme::format_rr_delta(rr, k);
             text(txt).font(tabular_style(k, 11.5)).color(col)
@@ -1482,21 +1506,22 @@ fn recorded_match_row(s: &AppState, rec: &RecordedMatch, now_ts: i64, k: &Kit) -
     let leading = row()
         .gap(8.0)
         .center_y()
+        .child(el().w(32.0).center_y().child(agent_portrait(
+            k,
+            s.agent_image(&rec.self_agent_id),
+            30.0,
+        )))
         .child(
-            el().w(32.0)
-                .center_y()
-                .child(agent_portrait(k, s.agent_image(&rec.self_agent_id), 30.0)),
-        )
-        .child(
-            el().w(100.0).child(
-                text(kda_str)
-                    .font(tabular_style(k, 13.0))
-                    .color(if rec.finalized {
-                        k.c.text_base
-                    } else {
-                        k.c.text_faint
-                    }),
-            ),
+            el().w(100.0)
+                .child(
+                    text(kda_str)
+                        .font(tabular_style(k, 13.0))
+                        .color(if rec.finalized {
+                            k.c.text_base
+                        } else {
+                            k.c.text_faint
+                        }),
+                ),
         )
         .child(score_cell)
         .child(
@@ -1574,11 +1599,16 @@ fn view_match_detail(s: &AppState, rec: &RecordedMatch, k: &Kit, m: DensityMetri
         );
     } else if rec.is_ffa {
         roster_card = roster_card
-            .child(plain_header(&format!("Players ({})", active_players.len()), k, m))
+            .child(plain_header(
+                &format!("Players ({})", active_players.len()),
+                k,
+                m,
+            ))
             .child(detail_columns_header(k, m));
         for (idx, p) in active_players.iter().enumerate() {
             if idx > 0 {
-                roster_card = roster_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                roster_card =
+                    roster_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
             }
             let party = party_groups.get(&p.puuid.to_ascii_lowercase()).copied();
             roster_card = roster_card.child(detail_player_row(s, p, party, k, m));
@@ -1611,7 +1641,8 @@ fn view_match_detail(s: &AppState, rec: &RecordedMatch, k: &Kit, m: DensityMetri
             .child(detail_columns_header(k, m));
         for (idx, p) in allies.iter().enumerate() {
             if idx > 0 {
-                roster_card = roster_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                roster_card =
+                    roster_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
             }
             let party = party_groups.get(&p.puuid.to_ascii_lowercase()).copied();
             roster_card = roster_card.child(detail_player_row(s, p, party, k, m));
@@ -1629,7 +1660,8 @@ fn view_match_detail(s: &AppState, rec: &RecordedMatch, k: &Kit, m: DensityMetri
                 .child(detail_columns_header(k, m));
             for (idx, p) in enemies.iter().enumerate() {
                 if idx > 0 {
-                    roster_card = roster_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                    roster_card =
+                        roster_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
                 }
                 let party = party_groups.get(&p.puuid.to_ascii_lowercase()).copied();
                 roster_card = roster_card.child(detail_player_row(s, p, party, k, m));
@@ -1653,7 +1685,11 @@ fn plain_header(title: &str, k: &Kit, m: DensityMetrics) -> El {
         .px(m.cell_inset)
         .center_y()
         .fill(k.c.layer_02)
-        .child(text(title).font(ui_medium_style(k, 12.0)).color(k.c.text_muted))
+        .child(
+            text(title)
+                .font(ui_medium_style(k, 12.0))
+                .color(k.c.text_muted),
+        )
 }
 
 fn team_header(title: &str, side: TeamSide, k: &Kit, m: DensityMetrics) -> El {
@@ -1669,7 +1705,11 @@ fn team_header(title: &str, side: TeamSide, k: &Kit, m: DensityMetrics) -> El {
         .center_y()
         .fill(k.c.layer_02)
         .child(el().w(3.0).h(12.0).radius(1.5).fill(accent))
-        .child(text(title).font(ui_medium_style(k, 12.0)).color(k.c.text_muted))
+        .child(
+            text(title)
+                .font(ui_medium_style(k, 12.0))
+                .color(k.c.text_muted),
+        )
 }
 
 fn detail_columns_header(k: &Kit, m: DensityMetrics) -> El {
@@ -1678,14 +1718,23 @@ fn detail_columns_header(k: &Kit, m: DensityMetrics) -> El {
         .px(m.cell_inset)
         .gap(6.0)
         .center_y()
-        .child(el().w(36.0).child(text("Agent").font(ui_style(k, 11.0)).color(k.c.text_faint)))
+        .child(
+            el().w(36.0)
+                .child(text("Agent").font(ui_style(k, 11.0)).color(k.c.text_faint)),
+        )
         .child(
             el().grow(1.0)
                 .min_w(200.0)
                 .child(text("Player").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
-        .child(el().w(110.0).child(text("Rank").font(ui_style(k, 11.0)).color(k.c.text_faint)))
-        .child(el().w(100.0).child(text("K/D/A").font(ui_style(k, 11.0)).color(k.c.text_faint)))
+        .child(
+            el().w(110.0)
+                .child(text("Rank").font(ui_style(k, 11.0)).color(k.c.text_faint)),
+        )
+        .child(
+            el().w(100.0)
+                .child(text("K/D/A").font(ui_style(k, 11.0)).color(k.c.text_faint)),
+        )
 }
 
 fn detail_player_row(
@@ -1742,7 +1791,11 @@ fn detail_player_row(
                     .font(ui_medium_style(k, 13.0))
                     .color(k.c.text_base),
             )
-            .child(text(format!("#{tag}")).font(ui_style(k, 12.0)).color(k.c.text_faint))
+            .child(
+                text(format!("#{tag}"))
+                    .font(ui_style(k, 12.0))
+                    .color(k.c.text_faint),
+            )
     } else {
         row().min_w(0.0).shrink().center_y().child(
             text(&proj.display_name)
@@ -1816,16 +1869,19 @@ fn detail_player_row(
             Color::TRANSPARENT
         })
         .on_press(move |s: &mut AppState| s.open_inspector(puuid.clone()))
-        .child(
-            el().w(36.0)
-                .center_y()
-                .child(agent_portrait(k, s.agent_image(&p.character_id), m.portrait_size)),
-        )
+        .child(el().w(36.0).center_y().child(agent_portrait(
+            k,
+            s.agent_image(&p.character_id),
+            m.portrait_size,
+        )))
         .child(name_row)
         .child(rank_cell)
         .child(
-            el().w(100.0)
-                .child(text(kda_str).font(tabular_style(k, 12.0)).color(k.c.text_muted)),
+            el().w(100.0).child(
+                text(kda_str)
+                    .font(tabular_style(k, 12.0))
+                    .color(k.c.text_muted),
+            ),
         );
     if !selected {
         row_el = row_el.hover(k.c.hover);

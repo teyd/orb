@@ -6,7 +6,10 @@ use orb::riot::local::{LocalError, LocalRiotClient, LockfileData};
 async fn active_riot_id_resolves_to_a_unique_account() {
     let client = LocalRiotClient::new(LockfileData::read_default().expect("Riot is not running"))
         .expect("Could not initialize the local client");
-    let alias = client.fetch_active_alias().await.expect("Missing active Riot ID");
+    let alias = client
+        .fetch_active_alias()
+        .await
+        .expect("Missing active Riot ID");
     let result = client
         .lookup_puuid_by_riot_id(&alias.game_name, &alias.tag_line)
         .await;

@@ -147,7 +147,9 @@ pub struct InspectorState {
 
 impl InspectorState {
     pub fn sample(&self, now: i64) -> Vec<&MatchSummary> {
-        self.matches.iter().chain(&self.older)
+        self.matches
+            .iter()
+            .chain(&self.older)
             .filter(|m| (now - 90 * 86400..=now).contains(&m.started_at))
             .collect()
     }
@@ -475,8 +477,7 @@ impl AppState {
             self.apply_logging();
         }
         if let Some(waker) = self.waker.clone() {
-            let auto_updates_enabled =
-                self.settings.auto_updates && !crate::runtime::read_only();
+            let auto_updates_enabled = self.settings.auto_updates && !crate::runtime::read_only();
             let dev_capture_enabled =
                 self.settings.dev_capture_enabled || crate::runtime::force_live_diagnostics();
             let (tx, events) = crate::riot::spawn_riot_service(
@@ -487,17 +488,15 @@ impl AppState {
                 dev_capture_enabled,
             );
             let cmd_tx_tray = tx.clone();
-            let tray = crate::tray::spawn_system_tray(move |action| {
-                match action {
-                    crate::tray::TrayAction::OpenWindow => {
-                        #[cfg(windows)]
-                        crate::tray::show_orb_window(true);
-                    }
-                    crate::tray::TrayAction::Quit => {
-                        let _ = cmd_tx_tray.send(RiotCommand::Shutdown);
-                        std::thread::sleep(std::time::Duration::from_millis(120));
-                        std::process::exit(0);
-                    }
+            let tray = crate::tray::spawn_system_tray(move |action| match action {
+                crate::tray::TrayAction::OpenWindow => {
+                    #[cfg(windows)]
+                    crate::tray::show_orb_window(true);
+                }
+                crate::tray::TrayAction::Quit => {
+                    let _ = cmd_tx_tray.send(RiotCommand::Shutdown);
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    std::process::exit(0);
                 }
             });
             if self.settings.start_minimized {
@@ -682,10 +681,11 @@ impl AppState {
     }
 
     pub fn party_available(&self) -> bool {
-        self.valorant_active && matches!(
-            self.phase,
-            GamePhase::Menu | GamePhase::InQueue { .. } | GamePhase::PostGame
-        )
+        self.valorant_active
+            && matches!(
+                self.phase,
+                GamePhase::Menu | GamePhase::InQueue { .. } | GamePhase::PostGame
+            )
     }
 
     fn clear_party_state(&mut self) {
@@ -725,7 +725,10 @@ impl AppState {
         } else {
             trimmed
         };
-        if code.is_empty() || code.len() > 32 || !code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        if code.is_empty()
+            || code.len() > 32
+            || !code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
             return None;
         }
         Some(code.to_string())
@@ -739,10 +742,7 @@ impl AppState {
             self.party_error = Some("Enter a valid party code or orb://join/<code> link.".into());
             return;
         };
-        let in_multi_party = self
-            .party
-            .as_ref()
-            .is_some_and(|p| p.members.len() > 1);
+        let in_multi_party = self.party.as_ref().is_some_and(|p| p.members.len() > 1);
         if in_multi_party && !force_leave {
             self.party_join_confirm_leave = true;
             return;
@@ -867,16 +867,20 @@ impl AppState {
                 map_ids,
                 labels,
             } => {
-                if let (Some(id), Some(lbl)) = (map_ids.into_iter().next(), labels.into_iter().next())
+                if let (Some(id), Some(lbl)) =
+                    (map_ids.into_iter().next(), labels.into_iter().next())
                 {
                     if let Some(pos) = self
                         .history_rules
                         .iter()
                         .position(|r| matches!(r, FilterRule::Map { .. }))
                     {
-                        if let FilterRule::Map { map_ids, labels, .. } = &mut self.history_rules[pos]
+                        if let FilterRule::Map {
+                            map_ids, labels, ..
+                        } = &mut self.history_rules[pos]
                         {
-                            if let Some(i) = map_ids.iter().position(|x| x.eq_ignore_ascii_case(&id))
+                            if let Some(i) =
+                                map_ids.iter().position(|x| x.eq_ignore_ascii_case(&id))
                             {
                                 map_ids.remove(i);
                                 if i < labels.len() {
@@ -1251,10 +1255,11 @@ impl AppState {
         if self.is_fixture_scene {
             return;
         }
-        let need_agents_and_tiers = !matches!(
-            self.phase,
-            GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. }
-        ) || matches!(self.route, Route::MatchHistory | Route::Accounts);
+        let need_agents_and_tiers =
+            !matches!(
+                self.phase,
+                GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. }
+            ) || matches!(self.route, Route::MatchHistory | Route::Accounts);
         let need_shop = self.route == Route::Shop && self.shop.is_some();
         let active_map = self
             .live_match
@@ -1372,7 +1377,10 @@ impl AppState {
         if key.is_empty() || self.map_images.contains_key(&key) {
             return;
         }
-        let path = self.assets_manifest_root().join("maps").join(format!("{key}.png"));
+        let path = self
+            .assets_manifest_root()
+            .join("maps")
+            .join(format!("{key}.png"));
         let Some(cache) = &self.image_cache else {
             return;
         };
@@ -1408,8 +1416,7 @@ impl AppState {
                     && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
                 {
                     let key = stem.to_ascii_lowercase();
-                    if let std::collections::hash_map::Entry::Vacant(e) =
-                        self.map_images.entry(key)
+                    if let std::collections::hash_map::Entry::Vacant(e) = self.map_images.entry(key)
                     {
                         let img = cache.file_scaled(&path, 520.0, 2.0);
                         if wait_sync {
@@ -1563,7 +1570,8 @@ impl AppState {
             for p in &rec.players {
                 if !p.puuid.is_empty()
                     && self.player_name(&p.puuid, p.riot_id.clone()).is_none()
-                    && seen.insert(p.puuid.to_ascii_lowercase()) {
+                    && seen.insert(p.puuid.to_ascii_lowercase())
+                {
                     missing.push(p.puuid.clone());
                 }
             }
@@ -1851,13 +1859,19 @@ impl AppState {
     }
 
     pub fn request_shop(&mut self, manual: bool) {
-        let Some(owner) = self.self_puuid.as_ref() else { return };
-        if matches!(self.phase, GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. })
-            || !self.shop_status.can_request(manual, self.shop.is_some())
+        let Some(owner) = self.self_puuid.as_ref() else {
+            return;
+        };
+        if matches!(
+            self.phase,
+            GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. }
+        ) || !self.shop_status.can_request(manual, self.shop.is_some())
         {
             return;
         }
-        self.shop_status = if self.cmd_tx.as_ref()
+        self.shop_status = if self
+            .cmd_tx
+            .as_ref()
             .is_some_and(|tx| tx.send(RiotCommand::LoadShop(owner.clone())).is_ok())
         {
             ShopStatus::Loading
@@ -1887,14 +1901,24 @@ impl AppState {
     }
 
     pub fn load_older_matches(&mut self) {
-        let (Some(ins), Some(tx)) = (&mut self.inspector, &self.cmd_tx) else { return };
-        if ins.loading || ins.total_count < ins.page_size { return; }
+        let (Some(ins), Some(tx)) = (&mut self.inspector, &self.cmd_tx) else {
+            return;
+        };
+        if ins.loading || ins.total_count < ins.page_size {
+            return;
+        }
         let start = ins.page_start + ins.total_count;
         let depth = 20;
         self.next_inspector_gen = self.next_inspector_gen.wrapping_add(1);
-        if tx.send(RiotCommand::InspectPlayer {
-            puuid: ins.puuid.clone(), start, depth, generation: self.next_inspector_gen,
-        }).is_ok() {
+        if tx
+            .send(RiotCommand::InspectPlayer {
+                puuid: ins.puuid.clone(),
+                start,
+                depth,
+                generation: self.next_inspector_gen,
+            })
+            .is_ok()
+        {
             ins.generation = self.next_inspector_gen;
             ins.page_start = start;
             ins.page_size = depth;
@@ -2145,8 +2169,10 @@ impl AppState {
                         self.blocklist_status = FriendsStatus::Idle;
                         self.block_search.text.clear();
                     }
-                    if matches!(phase, GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. })
-                        || account_changed
+                    if matches!(
+                        phase,
+                        GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. }
+                    ) || account_changed
                     {
                         self.self_puuid = None;
                         self.self_riot_id = None;
@@ -2191,13 +2217,15 @@ impl AppState {
                     if self.route == Route::Shop {
                         self.request_shop(false);
                     }
-                    if self.route == Route::Friends && !matches!(self.phase, GamePhase::WaitingForRiot)
+                    if self.route == Route::Friends
+                        && !matches!(self.phase, GamePhase::WaitingForRiot)
                         && self.friends_status == FriendsStatus::Idle
                         && self.friends.is_empty()
                     {
                         self.request_friends();
                     }
-                    if self.route == Route::Blocklist && !matches!(self.phase, GamePhase::WaitingForRiot)
+                    if self.route == Route::Blocklist
+                        && !matches!(self.phase, GamePhase::WaitingForRiot)
                         && self.blocklist_status == FriendsStatus::Idle
                         && self.blocked_players.is_empty()
                     {
@@ -2205,8 +2233,7 @@ impl AppState {
                     }
                     self.hydrate_visible_icons();
                     // Wait for Menu to avoid duplicate lookups during PostGame.
-                    if entered_menu && !self.is_fixture_scene
-                    {
+                    if entered_menu && !self.is_fixture_scene {
                         self.resolve_missing_recorded_match_names();
                     }
                 }
@@ -2242,7 +2269,11 @@ impl AppState {
                     if !matches!(self.phase, GamePhase::PreGame | GamePhase::InGame) {
                         continue;
                     }
-                    if self.live_match.as_ref().is_none_or(|old| old.match_id != snap.match_id) {
+                    if self
+                        .live_match
+                        .as_ref()
+                        .is_none_or(|old| old.match_id != snap.match_id)
+                    {
                         self.twitch_checked_keys.clear();
                         self.twitch_streams.clear();
                         self.notified_match_keys.clear();
@@ -2298,10 +2329,12 @@ impl AppState {
                     matches,
                     rate_limited_secs,
                 } => {
-                    if loaded == total && !matches.is_empty() && self
-                        .self_puuid
-                        .as_deref()
-                        .is_some_and(|sp| sp.eq_ignore_ascii_case(&puuid))
+                    if loaded == total
+                        && !matches.is_empty()
+                        && self
+                            .self_puuid
+                            .as_deref()
+                            .is_some_and(|sp| sp.eq_ignore_ascii_case(&puuid))
                         && !self.is_fixture_scene
                         && let Some(st) = &self.storage
                         && let Ok(mut db) = st.lock()
@@ -2335,7 +2368,12 @@ impl AppState {
                             ins.matches = matches;
                         } else {
                             for m in matches {
-                                if !ins.matches.iter().chain(&ins.older).any(|p| p.match_id == m.match_id) {
+                                if !ins
+                                    .matches
+                                    .iter()
+                                    .chain(&ins.older)
+                                    .any(|p| p.match_id == m.match_id)
+                                {
                                     ins.older.push(m);
                                 }
                             }
@@ -2353,7 +2391,9 @@ impl AppState {
                 }
                 RiotEvent::ShopIconsReady => self.hydrate_visible_icons(),
                 RiotEvent::ShopRefreshReady => {
-                    if self.shop_status == ShopStatus::Fresh { self.shop_status = ShopStatus::Idle; }
+                    if self.shop_status == ShopStatus::Fresh {
+                        self.shop_status = ShopStatus::Idle;
+                    }
                 }
                 RiotEvent::ShopFailed | RiotEvent::ShopRetryReady => {
                     if matches!(self.shop_status, ShopStatus::Loading | ShopStatus::Limited) {
@@ -2389,7 +2429,8 @@ impl AppState {
                         && (w.cid == msg.cid
                             || (!msg.is_self && msg.sender_puuid.eq_ignore_ascii_case(&w.puuid)))
                     {
-                        let already = !msg.id.is_empty() && w.messages.iter().any(|m| m.id == msg.id);
+                        let already =
+                            !msg.id.is_empty() && w.messages.iter().any(|m| m.id == msg.id);
                         if !already {
                             w.messages.push(msg.clone());
                             w.messages.sort_by_key(|m| m.time_ms);
@@ -2412,7 +2453,11 @@ impl AppState {
                         }
                     }
                 }
-                RiotEvent::BlockPlayerFinished { game_name, tag_line, result } => {
+                RiotEvent::BlockPlayerFinished {
+                    game_name,
+                    tag_line,
+                    result,
+                } => {
                     if !self.block_pending {
                         continue;
                     }
@@ -2420,7 +2465,8 @@ impl AppState {
                     self.toast_shown_at = None;
                     self.toast_message = Some(match result {
                         Ok(()) => {
-                            if self.block_target() == Some((game_name.as_str(), tag_line.as_str())) {
+                            if self.block_target() == Some((game_name.as_str(), tag_line.as_str()))
+                            {
                                 self.block_input = TextEdit::default();
                             }
                             format!("Blocked {game_name}#{tag_line}")
@@ -2442,7 +2488,9 @@ impl AppState {
                     self.blocklist_status = FriendsStatus::Failed;
                 }
                 RiotEvent::AccountsUpdated(accts) => {
-                    if self.settings.account_manager_enabled { self.saved_accounts = accts; }
+                    if self.settings.account_manager_enabled {
+                        self.saved_accounts = accts;
+                    }
                 }
                 RiotEvent::StaticCatalogUpdated { catalog, refreshed } => {
                     self.catalog = catalog;
@@ -2453,13 +2501,17 @@ impl AppState {
                 }
                 RiotEvent::RateLimitNotice(secs) => {
                     self.rate_limit_banner = secs;
-                    if secs.is_none() && let Some(ins) = &mut self.inspector {
+                    if secs.is_none()
+                        && let Some(ins) = &mut self.inspector
+                    {
                         ins.rate_limited_secs = None;
                     }
                 }
                 RiotEvent::LocalDirectoriesChanged => {
                     self.reload_directories();
-                    if let Some(st) = &self.storage && let Ok(db) = st.lock() {
+                    if let Some(st) = &self.storage
+                        && let Ok(db) = st.lock()
+                    {
                         let _ = db.fill_missing_roster_names(&mut self.recorded_matches);
                     }
                 }
@@ -2626,9 +2678,12 @@ impl AppState {
                 }
                 RiotEvent::ConfigReloaded(new_settings) => {
                     if self.settings != new_settings {
-                        let account_change = self.settings.account_manager_enabled != new_settings.account_manager_enabled;
+                        let account_change = self.settings.account_manager_enabled
+                            != new_settings.account_manager_enabled;
                         self.settings = new_settings;
-                        if account_change { self.apply_account_manager(); }
+                        if account_change {
+                            self.apply_account_manager();
+                        }
                         self.apply_logging();
                         if !self.settings.dodge_list_enabled && self.route == Route::DodgeList {
                             self.route = Route::LiveMatch;
@@ -2660,9 +2715,11 @@ impl AppState {
         else {
             return;
         };
-        let Some(saved) = self.recorded_matches.iter_mut().find(|m| {
-            m.match_id == live.match_id && m.self_puuid.eq_ignore_ascii_case(account)
-        }) else {
+        let Some(saved) = self
+            .recorded_matches
+            .iter_mut()
+            .find(|m| m.match_id == live.match_id && m.self_puuid.eq_ignore_ascii_case(account))
+        else {
             self.record_live_match_snapshot();
             return;
         };
@@ -2671,7 +2728,9 @@ impl AppState {
         }
         let mut updated = saved.clone();
         for player in &mut updated.players {
-            if let Some(rank) = live.players.iter()
+            if let Some(rank) = live
+                .players
+                .iter()
                 .find(|p| p.puuid.eq_ignore_ascii_case(&player.puuid))
                 .and_then(|p| p.current_rank.as_ref())
             {
@@ -2697,7 +2756,10 @@ fn rank_batch_preserves_match_identity_and_final_results() {
     state.storage = Some(storage.clone());
     state.record_live_match_snapshot();
     let mut expected = state.recorded_matches[0].clone();
-    let mut rank = state.live_match.as_ref().unwrap().players[0].current_rank.clone().unwrap();
+    let mut rank = state.live_match.as_ref().unwrap().players[0]
+        .current_rank
+        .clone()
+        .unwrap();
     let mut events = Vec::new();
     for player in &mut expected.players {
         rank.rr = Some(99);
@@ -2713,7 +2775,10 @@ fn rank_batch_preserves_match_identity_and_final_results() {
     state.events = Some(Arc::new(Mutex::new(events)));
     assert!(state.drain_riot_events());
     assert_eq!(state.recorded_matches[0], expected);
-    assert_eq!(storage.lock().unwrap().list_recorded_matches(1).unwrap()[0], expected);
+    assert_eq!(
+        storage.lock().unwrap().list_recorded_matches(1).unwrap()[0],
+        expected
+    );
     state.recorded_matches[0].finalized = true;
     state.recorded_matches[0].players[0].recorded_rr = Some(42);
     state.persist_live_ranks();
@@ -2749,11 +2814,18 @@ pub static SCENES: &[SceneEntry] = &[
         scene_ingame(s);
         s.settings.match_history_depth = 20;
         let ins = s.inspector.as_mut().unwrap();
-        ins.matches = ins.matches.iter().cycle().take(20).enumerate().map(|(i, m)| {
-            let mut m = m.clone();
-            m.match_id = format!("fixture-{i}");
-            m
-        }).collect();
+        ins.matches = ins
+            .matches
+            .iter()
+            .cycle()
+            .take(20)
+            .enumerate()
+            .map(|(i, m)| {
+                let mut m = m.clone();
+                m.match_id = format!("fixture-{i}");
+                m
+            })
+            .collect();
         ins.loaded_count = 20;
         ins.total_count = 20;
         ins.page_size = 20;
@@ -2893,11 +2965,13 @@ pub static SCENES: &[SceneEntry] = &[
     ("settings_about", scene_settings_about),
     ("player_copied", |s| {
         scene_ingame(s);
-        s.copy_feedback.show(super::theme::CopyTarget::Roster("p-3".into()), 0.0);
+        s.copy_feedback
+            .show(super::theme::CopyTarget::Roster("p-3".into()), 0.0);
     }),
     ("prompt_copied", |s| {
         scene_settings_about(s);
-        s.copy_feedback.show(super::theme::CopyTarget::DiagnosticsPrompt, 0.0);
+        s.copy_feedback
+            .show(super::theme::CopyTarget::DiagnosticsPrompt, 0.0);
     }),
     ("path_copied", |s| {
         scene_settings_about(s);
@@ -2945,8 +3019,12 @@ fn synthetic_matches() -> Vec<MatchSummary> {
             bodyshots: Some(34),
             legshots: Some(4),
             combat: crate::models::RoundStats {
-                rounds: 20, kast: 15, first_bloods: 3, first_deaths: 2,
-                damage_delta: 220, damage_rounds: 20,
+                rounds: 20,
+                kast: 15,
+                first_bloods: 3,
+                first_deaths: 2,
+                damage_delta: 220,
+                damage_rounds: 20,
             },
             rr_delta: Some(21),
         },
@@ -2970,8 +3048,12 @@ fn synthetic_matches() -> Vec<MatchSummary> {
             bodyshots: Some(29),
             legshots: Some(3),
             combat: crate::models::RoundStats {
-                rounds: 20, kast: 15, first_bloods: 3, first_deaths: 2,
-                damage_delta: 220, damage_rounds: 20,
+                rounds: 20,
+                kast: 15,
+                first_bloods: 3,
+                first_deaths: 2,
+                damage_delta: 220,
+                damage_rounds: 20,
             },
             rr_delta: Some(-17),
         },
@@ -2995,8 +3077,12 @@ fn synthetic_matches() -> Vec<MatchSummary> {
             bodyshots: Some(28),
             legshots: Some(2),
             combat: crate::models::RoundStats {
-                rounds: 20, kast: 15, first_bloods: 3, first_deaths: 2,
-                damage_delta: 220, damage_rounds: 20,
+                rounds: 20,
+                kast: 15,
+                first_bloods: 3,
+                first_deaths: 2,
+                damage_delta: 220,
+                damage_rounds: 20,
             },
             rr_delta: Some(24),
         },
@@ -3020,8 +3106,12 @@ fn synthetic_matches() -> Vec<MatchSummary> {
             bodyshots: Some(39),
             legshots: Some(5),
             combat: crate::models::RoundStats {
-                rounds: 20, kast: 15, first_bloods: 3, first_deaths: 2,
-                damage_delta: 220, damage_rounds: 20,
+                rounds: 20,
+                kast: 15,
+                first_bloods: 3,
+                first_deaths: 2,
+                damage_delta: 220,
+                damage_rounds: 20,
             },
             rr_delta: Some(0),
         },
@@ -3045,8 +3135,12 @@ fn synthetic_matches() -> Vec<MatchSummary> {
             bodyshots: Some(32),
             legshots: Some(4),
             combat: crate::models::RoundStats {
-                rounds: 20, kast: 15, first_bloods: 3, first_deaths: 2,
-                damage_delta: 220, damage_rounds: 20,
+                rounds: 20,
+                kast: 15,
+                first_bloods: 3,
+                first_deaths: 2,
+                damage_delta: 220,
+                damage_rounds: 20,
             },
             rr_delta: Some(19),
         },
@@ -3196,11 +3290,91 @@ fn scene_pregame(s: &mut AppState) {
         self_team: TeamSide::Blue,
         enemy_lock_count: Some((3, 5)),
         players: vec![
-            make_fixture_player("self-1", "Nova", "EUW", TeamSide::Blue, true, "sova", SelectionState::Locked, 19, Some(54), 21, 173, false, false, None, None),
-            make_fixture_player("p-2", "HiddenPro", "EUW", TeamSide::Blue, false, "omen", SelectionState::Selected, 17, Some(81), 19, 128, true, true, None, None),
-            make_fixture_player("p-3", "Finn", "ONE", TeamSide::Blue, false, "sage", SelectionState::Locked, 18, Some(29), 20, 102, false, false, Some(("River", "EUW")), Some("Left early")),
-            make_fixture_player("p-4", "Rain", "EU", TeamSide::Blue, false, "", SelectionState::Choosing, 0, None, 14, 39, false, false, None, None),
-            make_fixture_player("p-5", "Moss", "FOX", TeamSide::Blue, false, "fade", SelectionState::Selected, 16, Some(42), 18, 81, false, false, None, None),
+            make_fixture_player(
+                "self-1",
+                "Nova",
+                "EUW",
+                TeamSide::Blue,
+                true,
+                "sova",
+                SelectionState::Locked,
+                19,
+                Some(54),
+                21,
+                173,
+                false,
+                false,
+                None,
+                None,
+            ),
+            make_fixture_player(
+                "p-2",
+                "HiddenPro",
+                "EUW",
+                TeamSide::Blue,
+                false,
+                "omen",
+                SelectionState::Selected,
+                17,
+                Some(81),
+                19,
+                128,
+                true,
+                true,
+                None,
+                None,
+            ),
+            make_fixture_player(
+                "p-3",
+                "Finn",
+                "ONE",
+                TeamSide::Blue,
+                false,
+                "sage",
+                SelectionState::Locked,
+                18,
+                Some(29),
+                20,
+                102,
+                false,
+                false,
+                Some(("River", "EUW")),
+                Some("Left early"),
+            ),
+            make_fixture_player(
+                "p-4",
+                "Rain",
+                "EU",
+                TeamSide::Blue,
+                false,
+                "",
+                SelectionState::Choosing,
+                0,
+                None,
+                14,
+                39,
+                false,
+                false,
+                None,
+                None,
+            ),
+            make_fixture_player(
+                "p-5",
+                "Moss",
+                "FOX",
+                TeamSide::Blue,
+                false,
+                "fade",
+                SelectionState::Selected,
+                16,
+                Some(42),
+                18,
+                81,
+                false,
+                false,
+                None,
+                None,
+            ),
         ],
     });
 }
@@ -3209,16 +3383,176 @@ fn scene_ingame(s: &mut AppState) {
     scene_menu(s);
     s.phase = GamePhase::InGame;
     let mut players = vec![
-        make_fixture_player("self-1", "Nova", "EUW", TeamSide::Red, true, "sova", SelectionState::Locked, 19, Some(54), 21, 173, false, false, Some(("River", "EUW")), None),
-        make_fixture_player("p-2", "HiddenPro", "EUW", TeamSide::Red, false, "omen", SelectionState::Locked, 17, Some(81), 19, 128, true, true, None, None),
-        make_fixture_player("p-3", "Finn", "ONE", TeamSide::Red, false, "sage", SelectionState::Locked, 18, Some(29), 20, 102, false, false, None, Some("Left early")),
-        make_fixture_player("p-4", "Rain", "EU", TeamSide::Red, false, "raze", SelectionState::Locked, 0, None, 14, 39, false, false, None, None),
-        make_fixture_player("p-5", "Moss", "FOX", TeamSide::Red, false, "fade", SelectionState::Locked, 15, Some(10), 16, 81, false, false, Some(("Kite", "EU")), None),
-        make_fixture_player("e-1", "Ash", "AIR", TeamSide::Blue, false, "jett", SelectionState::Locked, 19, Some(62), 20, 94, false, false, None, None),
-        make_fixture_player("e-2", "Mint", "EU", TeamSide::Blue, false, "cypher", SelectionState::Locked, 16, Some(7), 18, 126, false, false, None, None),
-        make_fixture_player("e-3", "Sky", "RUN", TeamSide::Blue, false, "neon", SelectionState::Locked, 20, Some(32), 21, 211, false, false, Some(("Bolt", "EUW")), None),
-        make_fixture_player("e-4", "Cove", "EU", TeamSide::Blue, false, "harbor", SelectionState::Locked, 17, Some(77), 17, 87, false, false, None, Some("Throws spike")),
-        make_fixture_player("e-5", "Byte", "BOT", TeamSide::Blue, false, "kayo", SelectionState::Locked, 18, Some(25), 19, 142, false, false, None, None),
+        make_fixture_player(
+            "self-1",
+            "Nova",
+            "EUW",
+            TeamSide::Red,
+            true,
+            "sova",
+            SelectionState::Locked,
+            19,
+            Some(54),
+            21,
+            173,
+            false,
+            false,
+            Some(("River", "EUW")),
+            None,
+        ),
+        make_fixture_player(
+            "p-2",
+            "HiddenPro",
+            "EUW",
+            TeamSide::Red,
+            false,
+            "omen",
+            SelectionState::Locked,
+            17,
+            Some(81),
+            19,
+            128,
+            true,
+            true,
+            None,
+            None,
+        ),
+        make_fixture_player(
+            "p-3",
+            "Finn",
+            "ONE",
+            TeamSide::Red,
+            false,
+            "sage",
+            SelectionState::Locked,
+            18,
+            Some(29),
+            20,
+            102,
+            false,
+            false,
+            None,
+            Some("Left early"),
+        ),
+        make_fixture_player(
+            "p-4",
+            "Rain",
+            "EU",
+            TeamSide::Red,
+            false,
+            "raze",
+            SelectionState::Locked,
+            0,
+            None,
+            14,
+            39,
+            false,
+            false,
+            None,
+            None,
+        ),
+        make_fixture_player(
+            "p-5",
+            "Moss",
+            "FOX",
+            TeamSide::Red,
+            false,
+            "fade",
+            SelectionState::Locked,
+            15,
+            Some(10),
+            16,
+            81,
+            false,
+            false,
+            Some(("Kite", "EU")),
+            None,
+        ),
+        make_fixture_player(
+            "e-1",
+            "Ash",
+            "AIR",
+            TeamSide::Blue,
+            false,
+            "jett",
+            SelectionState::Locked,
+            19,
+            Some(62),
+            20,
+            94,
+            false,
+            false,
+            None,
+            None,
+        ),
+        make_fixture_player(
+            "e-2",
+            "Mint",
+            "EU",
+            TeamSide::Blue,
+            false,
+            "cypher",
+            SelectionState::Locked,
+            16,
+            Some(7),
+            18,
+            126,
+            false,
+            false,
+            None,
+            None,
+        ),
+        make_fixture_player(
+            "e-3",
+            "Sky",
+            "RUN",
+            TeamSide::Blue,
+            false,
+            "neon",
+            SelectionState::Locked,
+            20,
+            Some(32),
+            21,
+            211,
+            false,
+            false,
+            Some(("Bolt", "EUW")),
+            None,
+        ),
+        make_fixture_player(
+            "e-4",
+            "Cove",
+            "EU",
+            TeamSide::Blue,
+            false,
+            "harbor",
+            SelectionState::Locked,
+            17,
+            Some(77),
+            17,
+            87,
+            false,
+            false,
+            None,
+            Some("Throws spike"),
+        ),
+        make_fixture_player(
+            "e-5",
+            "Byte",
+            "BOT",
+            TeamSide::Blue,
+            false,
+            "kayo",
+            SelectionState::Locked,
+            18,
+            Some(25),
+            19,
+            142,
+            false,
+            false,
+            None,
+            None,
+        ),
     ];
     players[0].party_id = Some("party-alpha".into());
     players[4].party_id = Some("party-alpha".into());
@@ -3236,12 +3570,16 @@ fn scene_ingame(s: &mut AppState) {
         enemy_lock_count: None,
         players,
     });
-    let mut ins = InspectorState::new("p-3".into(), 1, Some(&DodgeEntry {
-        puuid: "p-3".into(),
-        note: "Left early".into(),
-        created_at: 1_766_500_000,
-        updated_at: 1_766_800_000,
-    }));
+    let mut ins = InspectorState::new(
+        "p-3".into(),
+        1,
+        Some(&DodgeEntry {
+            puuid: "p-3".into(),
+            note: "Left early".into(),
+            created_at: 1_766_500_000,
+            updated_at: 1_766_800_000,
+        }),
+    );
     ins.loading = false;
     ins.loaded_count = 5;
     ins.total_count = 5;
@@ -3296,9 +3634,41 @@ fn scene_settings_about(s: &mut AppState) {
 fn scene_custom_2v2(s: &mut AppState) {
     scene_menu(s);
     s.phase = GamePhase::InGame;
-    let mut coach = make_fixture_player("c-1", "Tactician", "COACH", TeamSide::Red, false, "", SelectionState::Locked, 24, Some(120), 26, 210, false, false, None, None);
+    let mut coach = make_fixture_player(
+        "c-1",
+        "Tactician",
+        "COACH",
+        TeamSide::Red,
+        false,
+        "",
+        SelectionState::Locked,
+        24,
+        Some(120),
+        26,
+        210,
+        false,
+        false,
+        None,
+        None,
+    );
     coach.role = ParticipantRole::Coach;
-    let mut obs = make_fixture_player("o-1", "Caster", "OBS", TeamSide::Unknown, false, "", SelectionState::Locked, 0, None, 0, 55, false, false, None, None);
+    let mut obs = make_fixture_player(
+        "o-1",
+        "Caster",
+        "OBS",
+        TeamSide::Unknown,
+        false,
+        "",
+        SelectionState::Locked,
+        0,
+        None,
+        0,
+        55,
+        false,
+        false,
+        None,
+        None,
+    );
     obs.role = ParticipantRole::Observer;
 
     s.live_match = Some(LiveMatchSnapshot {
@@ -3312,10 +3682,74 @@ fn scene_custom_2v2(s: &mut AppState) {
         self_team: TeamSide::Red,
         enemy_lock_count: None,
         players: vec![
-            make_fixture_player("self-1", "Nova", "EUW", TeamSide::Red, true, "sova", SelectionState::Locked, 19, Some(54), 21, 173, false, false, None, None),
-            make_fixture_player("p-2", "Finn", "ONE", TeamSide::Red, false, "sage", SelectionState::Locked, 18, Some(29), 20, 102, false, false, None, Some("Left early")),
-            make_fixture_player("e-1", "Ash", "AIR", TeamSide::Blue, false, "jett", SelectionState::Locked, 19, Some(62), 20, 94, false, false, None, None),
-            make_fixture_player("e-2", "Sky", "RUN", TeamSide::Blue, false, "neon", SelectionState::Locked, 20, Some(32), 21, 211, false, false, None, None),
+            make_fixture_player(
+                "self-1",
+                "Nova",
+                "EUW",
+                TeamSide::Red,
+                true,
+                "sova",
+                SelectionState::Locked,
+                19,
+                Some(54),
+                21,
+                173,
+                false,
+                false,
+                None,
+                None,
+            ),
+            make_fixture_player(
+                "p-2",
+                "Finn",
+                "ONE",
+                TeamSide::Red,
+                false,
+                "sage",
+                SelectionState::Locked,
+                18,
+                Some(29),
+                20,
+                102,
+                false,
+                false,
+                None,
+                Some("Left early"),
+            ),
+            make_fixture_player(
+                "e-1",
+                "Ash",
+                "AIR",
+                TeamSide::Blue,
+                false,
+                "jett",
+                SelectionState::Locked,
+                19,
+                Some(62),
+                20,
+                94,
+                false,
+                false,
+                None,
+                None,
+            ),
+            make_fixture_player(
+                "e-2",
+                "Sky",
+                "RUN",
+                TeamSide::Blue,
+                false,
+                "neon",
+                SelectionState::Locked,
+                20,
+                Some(32),
+                21,
+                211,
+                false,
+                false,
+                None,
+                None,
+            ),
             coach,
             obs,
         ],
@@ -3336,12 +3770,108 @@ fn scene_deathmatch(s: &mut AppState) {
         self_team: TeamSide::Unknown,
         enemy_lock_count: None,
         players: vec![
-            make_fixture_player("self-1", "Nova", "EUW", TeamSide::Unknown, true, "jett", SelectionState::Locked, 19, Some(54), 21, 173, false, false, None, None),
-            make_fixture_player("d-2", "Ash", "AIR", TeamSide::Unknown, false, "raze", SelectionState::Locked, 21, Some(18), 22, 144, false, false, None, None),
-            make_fixture_player("d-3", "Mint", "EU", TeamSide::Unknown, false, "neon", SelectionState::Locked, 17, Some(65), 19, 88, false, false, None, None),
-            make_fixture_player("d-4", "HiddenPro", "EUW", TeamSide::Unknown, false, "omen", SelectionState::Locked, 20, Some(40), 21, 120, true, true, None, None),
-            make_fixture_player("d-5", "Cove", "EU", TeamSide::Unknown, false, "cypher", SelectionState::Locked, 16, Some(12), 18, 95, false, false, None, Some("Throws spike")),
-            make_fixture_player("d-6", "Byte", "BOT", TeamSide::Unknown, false, "kayo", SelectionState::Locked, 18, Some(77), 19, 130, false, false, None, None),
+            make_fixture_player(
+                "self-1",
+                "Nova",
+                "EUW",
+                TeamSide::Unknown,
+                true,
+                "jett",
+                SelectionState::Locked,
+                19,
+                Some(54),
+                21,
+                173,
+                false,
+                false,
+                None,
+                None,
+            ),
+            make_fixture_player(
+                "d-2",
+                "Ash",
+                "AIR",
+                TeamSide::Unknown,
+                false,
+                "raze",
+                SelectionState::Locked,
+                21,
+                Some(18),
+                22,
+                144,
+                false,
+                false,
+                None,
+                None,
+            ),
+            make_fixture_player(
+                "d-3",
+                "Mint",
+                "EU",
+                TeamSide::Unknown,
+                false,
+                "neon",
+                SelectionState::Locked,
+                17,
+                Some(65),
+                19,
+                88,
+                false,
+                false,
+                None,
+                None,
+            ),
+            make_fixture_player(
+                "d-4",
+                "HiddenPro",
+                "EUW",
+                TeamSide::Unknown,
+                false,
+                "omen",
+                SelectionState::Locked,
+                20,
+                Some(40),
+                21,
+                120,
+                true,
+                true,
+                None,
+                None,
+            ),
+            make_fixture_player(
+                "d-5",
+                "Cove",
+                "EU",
+                TeamSide::Unknown,
+                false,
+                "cypher",
+                SelectionState::Locked,
+                16,
+                Some(12),
+                18,
+                95,
+                false,
+                false,
+                None,
+                Some("Throws spike"),
+            ),
+            make_fixture_player(
+                "d-6",
+                "Byte",
+                "BOT",
+                TeamSide::Unknown,
+                false,
+                "kayo",
+                SelectionState::Locked,
+                18,
+                Some(77),
+                19,
+                130,
+                false,
+                false,
+                None,
+                None,
+            ),
         ],
     });
 }
@@ -3572,16 +4102,176 @@ fn scene_accounts(s: &mut AppState) {
 fn synthetic_recorded_matches() -> Vec<RecordedMatch> {
     let now = Utc::now().timestamp();
     let roster_ascent = vec![
-        RecordedMatchPlayer { puuid: "self-1".into(), riot_id: Some("Nova#EUW".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(173), team: TeamSide::Red, role: ParticipantRole::Player, is_self: true, character_id: "sova".into(), recorded_tier: Some(19), recorded_rr: Some(54), kills: Some(18), deaths: Some(12), assists: Some(7), party_id: Some("party-alpha".into()) },
-        RecordedMatchPlayer { puuid: "p-2".into(), riot_id: Some("HiddenPro#EUW".into()), incognito: Some(true), hide_account_level: Some(true), account_level: Some(128), team: TeamSide::Red, role: ParticipantRole::Player, is_self: false, character_id: "omen".into(), recorded_tier: Some(17), recorded_rr: Some(81), kills: Some(15), deaths: Some(14), assists: Some(9), party_id: None },
-        RecordedMatchPlayer { puuid: "p-3".into(), riot_id: Some("Finn#ONE".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(102), team: TeamSide::Red, role: ParticipantRole::Player, is_self: false, character_id: "sage".into(), recorded_tier: Some(18), recorded_rr: Some(29), kills: Some(14), deaths: Some(13), assists: Some(11), party_id: None },
-        RecordedMatchPlayer { puuid: "p-4".into(), riot_id: Some("Rain#EU".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(39), team: TeamSide::Red, role: ParticipantRole::Player, is_self: false, character_id: "raze".into(), recorded_tier: Some(0), recorded_rr: None, kills: Some(21), deaths: Some(15), assists: Some(4), party_id: None },
-        RecordedMatchPlayer { puuid: "p-5".into(), riot_id: Some("Moss#FOX".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(81), team: TeamSide::Red, role: ParticipantRole::Player, is_self: false, character_id: "fade".into(), recorded_tier: Some(15), recorded_rr: Some(10), kills: Some(11), deaths: Some(14), assists: Some(8), party_id: Some("party-alpha".into()) },
-        RecordedMatchPlayer { puuid: "e-1".into(), riot_id: Some("Ash#AIR".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(94), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "jett".into(), recorded_tier: Some(19), recorded_rr: Some(62), kills: Some(19), deaths: Some(16), assists: Some(3), party_id: Some("party-beta".into()) },
-        RecordedMatchPlayer { puuid: "e-2".into(), riot_id: Some("Mint#EU".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(126), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "cypher".into(), recorded_tier: Some(16), recorded_rr: Some(7), kills: Some(12), deaths: Some(16), assists: Some(5), party_id: None },
-        RecordedMatchPlayer { puuid: "e-3".into(), riot_id: Some("Sky#RUN".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(211), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "neon".into(), recorded_tier: Some(20), recorded_rr: Some(32), kills: Some(17), deaths: Some(17), assists: Some(4), party_id: Some("party-beta".into()) },
-        RecordedMatchPlayer { puuid: "e-4".into(), riot_id: Some("Cove#EU".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(87), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "harbor".into(), recorded_tier: Some(17), recorded_rr: Some(77), kills: Some(9), deaths: Some(16), assists: Some(6), party_id: None },
-        RecordedMatchPlayer { puuid: "e-5".into(), riot_id: Some("Byte#BOT".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(142), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "kayo".into(), recorded_tier: Some(18), recorded_rr: Some(25), kills: Some(11), deaths: Some(15), assists: Some(8), party_id: None },
+        RecordedMatchPlayer {
+            puuid: "self-1".into(),
+            riot_id: Some("Nova#EUW".into()),
+            incognito: Some(false),
+            hide_account_level: Some(false),
+            account_level: Some(173),
+            team: TeamSide::Red,
+            role: ParticipantRole::Player,
+            is_self: true,
+            character_id: "sova".into(),
+            recorded_tier: Some(19),
+            recorded_rr: Some(54),
+            kills: Some(18),
+            deaths: Some(12),
+            assists: Some(7),
+            party_id: Some("party-alpha".into()),
+        },
+        RecordedMatchPlayer {
+            puuid: "p-2".into(),
+            riot_id: Some("HiddenPro#EUW".into()),
+            incognito: Some(true),
+            hide_account_level: Some(true),
+            account_level: Some(128),
+            team: TeamSide::Red,
+            role: ParticipantRole::Player,
+            is_self: false,
+            character_id: "omen".into(),
+            recorded_tier: Some(17),
+            recorded_rr: Some(81),
+            kills: Some(15),
+            deaths: Some(14),
+            assists: Some(9),
+            party_id: None,
+        },
+        RecordedMatchPlayer {
+            puuid: "p-3".into(),
+            riot_id: Some("Finn#ONE".into()),
+            incognito: Some(false),
+            hide_account_level: Some(false),
+            account_level: Some(102),
+            team: TeamSide::Red,
+            role: ParticipantRole::Player,
+            is_self: false,
+            character_id: "sage".into(),
+            recorded_tier: Some(18),
+            recorded_rr: Some(29),
+            kills: Some(14),
+            deaths: Some(13),
+            assists: Some(11),
+            party_id: None,
+        },
+        RecordedMatchPlayer {
+            puuid: "p-4".into(),
+            riot_id: Some("Rain#EU".into()),
+            incognito: Some(false),
+            hide_account_level: Some(false),
+            account_level: Some(39),
+            team: TeamSide::Red,
+            role: ParticipantRole::Player,
+            is_self: false,
+            character_id: "raze".into(),
+            recorded_tier: Some(0),
+            recorded_rr: None,
+            kills: Some(21),
+            deaths: Some(15),
+            assists: Some(4),
+            party_id: None,
+        },
+        RecordedMatchPlayer {
+            puuid: "p-5".into(),
+            riot_id: Some("Moss#FOX".into()),
+            incognito: Some(false),
+            hide_account_level: Some(false),
+            account_level: Some(81),
+            team: TeamSide::Red,
+            role: ParticipantRole::Player,
+            is_self: false,
+            character_id: "fade".into(),
+            recorded_tier: Some(15),
+            recorded_rr: Some(10),
+            kills: Some(11),
+            deaths: Some(14),
+            assists: Some(8),
+            party_id: Some("party-alpha".into()),
+        },
+        RecordedMatchPlayer {
+            puuid: "e-1".into(),
+            riot_id: Some("Ash#AIR".into()),
+            incognito: Some(false),
+            hide_account_level: Some(false),
+            account_level: Some(94),
+            team: TeamSide::Blue,
+            role: ParticipantRole::Player,
+            is_self: false,
+            character_id: "jett".into(),
+            recorded_tier: Some(19),
+            recorded_rr: Some(62),
+            kills: Some(19),
+            deaths: Some(16),
+            assists: Some(3),
+            party_id: Some("party-beta".into()),
+        },
+        RecordedMatchPlayer {
+            puuid: "e-2".into(),
+            riot_id: Some("Mint#EU".into()),
+            incognito: Some(false),
+            hide_account_level: Some(false),
+            account_level: Some(126),
+            team: TeamSide::Blue,
+            role: ParticipantRole::Player,
+            is_self: false,
+            character_id: "cypher".into(),
+            recorded_tier: Some(16),
+            recorded_rr: Some(7),
+            kills: Some(12),
+            deaths: Some(16),
+            assists: Some(5),
+            party_id: None,
+        },
+        RecordedMatchPlayer {
+            puuid: "e-3".into(),
+            riot_id: Some("Sky#RUN".into()),
+            incognito: Some(false),
+            hide_account_level: Some(false),
+            account_level: Some(211),
+            team: TeamSide::Blue,
+            role: ParticipantRole::Player,
+            is_self: false,
+            character_id: "neon".into(),
+            recorded_tier: Some(20),
+            recorded_rr: Some(32),
+            kills: Some(17),
+            deaths: Some(17),
+            assists: Some(4),
+            party_id: Some("party-beta".into()),
+        },
+        RecordedMatchPlayer {
+            puuid: "e-4".into(),
+            riot_id: Some("Cove#EU".into()),
+            incognito: Some(false),
+            hide_account_level: Some(false),
+            account_level: Some(87),
+            team: TeamSide::Blue,
+            role: ParticipantRole::Player,
+            is_self: false,
+            character_id: "harbor".into(),
+            recorded_tier: Some(17),
+            recorded_rr: Some(77),
+            kills: Some(9),
+            deaths: Some(16),
+            assists: Some(6),
+            party_id: None,
+        },
+        RecordedMatchPlayer {
+            puuid: "e-5".into(),
+            riot_id: Some("Byte#BOT".into()),
+            incognito: Some(false),
+            hide_account_level: Some(false),
+            account_level: Some(142),
+            team: TeamSide::Blue,
+            role: ParticipantRole::Player,
+            is_self: false,
+            character_id: "kayo".into(),
+            recorded_tier: Some(18),
+            recorded_rr: Some(25),
+            kills: Some(11),
+            deaths: Some(15),
+            assists: Some(8),
+            party_id: None,
+        },
     ];
     vec![
         RecordedMatch {
@@ -3801,8 +4491,10 @@ mod block_tests {
         s.block_input = TextEdit::new(" Test Name # EUW ");
         s.submit_block_player();
         s.submit_block_player();
-        assert!(matches!(rx.try_recv(), Ok(RiotCommand::BlockPlayer { game_name, tag_line })
-            if game_name == "Test Name" && tag_line == "EUW"));
+        assert!(
+            matches!(rx.try_recv(), Ok(RiotCommand::BlockPlayer { game_name, tag_line })
+            if game_name == "Test Name" && tag_line == "EUW")
+        );
         assert!(rx.try_recv().is_err());
         finish(Err("Lookup failed".into()));
         s.drain_riot_events();
@@ -3886,8 +4578,12 @@ mod whisper_tests {
         };
         let evs = Arc::new(Mutex::new(Vec::new()));
         s.events = Some(Arc::clone(&evs));
-        evs.lock().unwrap().push(RiotEvent::WhisperMessageReceived(msg.clone()));
-        evs.lock().unwrap().push(RiotEvent::WhisperMessageReceived(msg));
+        evs.lock()
+            .unwrap()
+            .push(RiotEvent::WhisperMessageReceived(msg.clone()));
+        evs.lock()
+            .unwrap()
+            .push(RiotEvent::WhisperMessageReceived(msg));
         assert!(s.drain_riot_events());
         assert_eq!(s.active_whisper.as_ref().unwrap().messages.len(), 1);
 

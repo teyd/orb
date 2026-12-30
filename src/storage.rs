@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, params_from_iter};
 use thiserror::Error;
 
 use crate::models::{
@@ -314,8 +314,10 @@ impl Storage {
             .filter_map(|r| r.ok())
             .any(|name| name.eq_ignore_ascii_case("self_rr_delta"));
         if !has_col {
-            self.conn
-                .execute("ALTER TABLE recorded_matches ADD COLUMN self_rr_delta INTEGER", [])?;
+            self.conn.execute(
+                "ALTER TABLE recorded_matches ADD COLUMN self_rr_delta INTEGER",
+                [],
+            )?;
         }
         Ok(())
     }
@@ -407,7 +409,11 @@ impl Storage {
                     role_str,
                     i32::from(p.is_self),
                     p.character_id.to_ascii_lowercase(),
-                    p.party_id.as_deref().unwrap_or("").trim().to_ascii_lowercase(),
+                    p.party_id
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase(),
                     p.recorded_tier.map(|v| v as i64),
                     p.recorded_rr.map(|v| v as i64),
                     p.kills.map(|v| v as i64),
@@ -433,10 +439,13 @@ impl Storage {
     // New keys are lowercase. Reuse an existing legacy spelling to preserve foreign keys.
     fn player_key(conn: &Connection, puuid: &str) -> Result<String> {
         let key = puuid.to_ascii_lowercase();
-        let legacy = conn.prepare_cached(
-            "SELECT puuid FROM players WHERE puuid != lower(puuid) AND lower(puuid) = ?1
+        let legacy = conn
+            .prepare_cached(
+                "SELECT puuid FROM players WHERE puuid != lower(puuid) AND lower(puuid) = ?1
              ORDER BY puuid LIMIT 1",
-        )?.query_row([&key], |r| r.get(0)).optional()?;
+            )?
+            .query_row([&key], |r| r.get(0))
+            .optional()?;
         Ok(legacy.unwrap_or(key))
     }
 
@@ -509,7 +518,9 @@ impl Storage {
 
     /// Flag or update a player on the local Dodge List (Yes/No + optional note).
     pub fn set_dodge(&mut self, puuid: &str, note: &str, now: i64) -> Result<DodgeEntry> {
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let puuid = Self::player_key(&tx, puuid)?;
         {
             // Ensure parent player row exists even if flagged before full name resolution.
@@ -1197,7 +1208,11 @@ impl Storage {
                     role_str,
                     i32::from(p.is_self),
                     p.character_id.to_ascii_lowercase(),
-                    p.party_id.as_deref().unwrap_or("").trim().to_ascii_lowercase(),
+                    p.party_id
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase(),
                     p.recorded_tier.map(|v| v as i64),
                     p.recorded_rr.map(|v| v as i64),
                     p.kills.map(|v| v as i64),
@@ -1232,20 +1247,18 @@ impl Storage {
              WHERE {}",
             compiled.where_sql
         );
-        let stats = self.conn.query_row(
-            &agg_sql,
-            params_from_iter(compiled.params.iter()),
-            |r| {
-                Ok(crate::filter::HistoryAggregateStats {
-                    total_matches: r.get::<_, i64>(0)?.max(0) as usize,
-                    wins: r.get::<_, i64>(1)?.max(0) as usize,
-                    losses: r.get::<_, i64>(2)?.max(0) as usize,
-                    draws: r.get::<_, i64>(3)?.max(0) as usize,
-                    total_kills: r.get::<_, i64>(4)?.max(0) as u64,
-                    total_deaths: r.get::<_, i64>(5)?.max(0) as u64,
-                })
-            },
-        )?;
+        let stats =
+            self.conn
+                .query_row(&agg_sql, params_from_iter(compiled.params.iter()), |r| {
+                    Ok(crate::filter::HistoryAggregateStats {
+                        total_matches: r.get::<_, i64>(0)?.max(0) as usize,
+                        wins: r.get::<_, i64>(1)?.max(0) as usize,
+                        losses: r.get::<_, i64>(2)?.max(0) as usize,
+                        draws: r.get::<_, i64>(3)?.max(0) as usize,
+                        total_kills: r.get::<_, i64>(4)?.max(0) as u64,
+                        total_deaths: r.get::<_, i64>(5)?.max(0) as u64,
+                    })
+                })?;
 
         let limit_idx = compiled.params.len() + 1;
         let offset_idx = compiled.params.len() + 2;
@@ -2000,7 +2013,10 @@ mod tests {
             .unwrap();
         assert_eq!(db.conn.total_changes(), after_rename);
 
-        let rec = db.get_player_record(&puuid.to_ascii_lowercase()).unwrap().unwrap();
+        let rec = db
+            .get_player_record(&puuid.to_ascii_lowercase())
+            .unwrap()
+            .unwrap();
         assert_eq!(rec.puuid, puuid.to_ascii_lowercase());
         assert_eq!(rec.riot_id(), "NewName#EUW");
         assert!(rec.last_incognito);
@@ -2122,12 +2138,21 @@ mod tests {
     #[test]
     fn mixed_case_writes_reuse_new_and_legacy_players() {
         let mut db = Storage::open_in_memory().unwrap();
-        db.conn.execute_batch("INSERT INTO players VALUES ('Old-ID','Old','EU',1,1)").unwrap();
+        db.conn
+            .execute_batch("INSERT INTO players VALUES ('Old-ID','Old','EU',1,1)")
+            .unwrap();
         for id in ["Old-ID", "New-ID"] {
             db.set_dodge(id, "note", 2).unwrap();
-            db.observe_player(&id.to_lowercase(), "Current", "EU", true, 3, true).unwrap();
-            assert_eq!(db.get_dodge(&id.to_uppercase()).unwrap().unwrap().note, "note");
-            assert_eq!(db.get_player_record(id).unwrap().unwrap().game_name, "Current");
+            db.observe_player(&id.to_lowercase(), "Current", "EU", true, 3, true)
+                .unwrap();
+            assert_eq!(
+                db.get_dodge(&id.to_uppercase()).unwrap().unwrap().note,
+                "note"
+            );
+            assert_eq!(
+                db.get_player_record(id).unwrap().unwrap().game_name,
+                "Current"
+            );
             assert!(db.remove_dodge(&id.to_lowercase()).unwrap().is_some());
         }
         assert_eq!(db.list_all_players(10).unwrap().len(), 2);
@@ -2140,10 +2165,7 @@ mod tests {
         let created = db.set_dodge(puuid, "First note", 1_500).unwrap();
         assert_eq!(created.created_at, 1_500);
         assert_eq!(created.updated_at, 1_500);
-        assert_eq!(
-            db.get_player_record(puuid).unwrap().unwrap().game_name,
-            ""
-        );
+        assert_eq!(db.get_player_record(puuid).unwrap().unwrap().game_name, "");
 
         let updated = db.set_dodge(puuid, "Second note", 1_800).unwrap();
         assert_eq!(updated.created_at, 1_500);
@@ -2206,7 +2228,11 @@ mod tests {
             db.get_match_payload("m-immutable").unwrap().as_deref(),
             Some(first.as_slice())
         );
-        assert!(db.get_match_payloads_compressed_batch(&[]).unwrap().is_empty());
+        assert!(
+            db.get_match_payloads_compressed_batch(&[])
+                .unwrap()
+                .is_empty()
+        );
         let batch = db
             .get_match_payloads_compressed_batch(&["m-immutable", "m-immutable", "missing"])
             .unwrap();

@@ -120,7 +120,9 @@ fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         }
     }
 
-    if !current_in_list && let Some(strip) = crate::ui::theme::penalties_strip(s, k, Some("Current account")) {
+    if !current_in_list
+        && let Some(strip) = crate::ui::theme::penalties_strip(s, k, Some("Current account"))
+    {
         section = section.child(strip);
     }
 
@@ -128,10 +130,10 @@ fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 }
 
 fn account_row(s: &AppState, acct: &SavedAccount, k: &Kit, m: DensityMetrics) -> El {
-    let is_current = !matches!(s.phase, GamePhase::WaitingForRiot) && s
-        .self_puuid
-        .as_deref()
-        .is_some_and(|p| p.eq_ignore_ascii_case(&acct.puuid));
+    let is_current = !matches!(s.phase, GamePhase::WaitingForRiot)
+        && s.self_puuid
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case(&acct.puuid));
 
     let cur_rank_el = match acct.current_tier {
         Some(tier) if tier > 2 => {
@@ -143,7 +145,12 @@ fn account_row(s: &AppState, acct: &SavedAccount, k: &Kit, m: DensityMetrics) ->
                 .w(110.0)
                 .gap(6.0)
                 .center_y()
-                .child(rank_icon(k, s.tier_image(tier), m.tier_size, tier_short_name(tier)))
+                .child(rank_icon(
+                    k,
+                    s.tier_image(tier),
+                    m.tier_size,
+                    tier_short_name(tier),
+                ))
                 .child(text(rr).font(tabular_style(k, 12.0)).color(k.c.text_base))
         }
         Some(_) => row()
@@ -151,17 +158,23 @@ fn account_row(s: &AppState, acct: &SavedAccount, k: &Kit, m: DensityMetrics) ->
             .gap(6.0)
             .center_y()
             .child(rank_icon(k, s.tier_image(0), m.tier_size, "—"))
-            .child(text("Unranked").font(ui_style(k, 12.0)).color(k.c.text_faint)),
+            .child(
+                text("Unranked")
+                    .font(ui_style(k, 12.0))
+                    .color(k.c.text_faint),
+            ),
         None => el()
             .w(110.0)
             .child(text("—").font(ui_style(k, 12.0)).color(k.c.text_faint)),
     };
 
     let peak_el = match acct.peak_tier {
-        Some(pt) if pt > 2 => el()
-            .w(48.0)
-            .center_y()
-            .child(rank_icon(k, s.tier_image(pt), m.tier_size, tier_short_name(pt))),
+        Some(pt) if pt > 2 => el().w(48.0).center_y().child(rank_icon(
+            k,
+            s.tier_image(pt),
+            m.tier_size,
+            tier_short_name(pt),
+        )),
         _ => el()
             .w(48.0)
             .child(text("—").font(ui_style(k, 12.0)).color(k.c.text_faint)),
@@ -173,7 +186,9 @@ fn account_row(s: &AppState, acct: &SavedAccount, k: &Kit, m: DensityMetrics) ->
         .unwrap_or_else(|| "—".to_string());
 
     let status_badge = if is_current {
-        Badge::new("Current").variant(BadgeVariant::Success).build(k)
+        Badge::new("Current")
+            .variant(BadgeVariant::Success)
+            .build(k)
     } else if acct.has_session {
         Badge::new("Ready").variant(BadgeVariant::Accent).build(k)
     } else {
@@ -233,8 +248,11 @@ fn account_row(s: &AppState, acct: &SavedAccount, k: &Kit, m: DensityMetrics) ->
         .child(cur_rank_el)
         .child(peak_el)
         .child(
-            el().w(56.0)
-                .child(text(lvl_str).font(tabular_style(k, 12.0)).color(k.c.text_faint)),
+            el().w(56.0).child(
+                text(lvl_str)
+                    .font(tabular_style(k, 12.0))
+                    .color(k.c.text_faint),
+            ),
         )
         .child(el().w(96.0).child(status_badge))
         .child(el().w(84.0).child(action_btn))

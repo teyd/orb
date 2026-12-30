@@ -278,7 +278,10 @@ impl RemoteRiotClient {
             .http2_keep_alive_timeout(Duration::from_secs(10))
             .http2_keep_alive_while_idle(true)
             .build()?;
-        Ok(Self { http, history: Default::default() })
+        Ok(Self {
+            http,
+            history: Default::default(),
+        })
     }
 
     pub fn http(&self) -> &Client {
@@ -301,9 +304,7 @@ impl RemoteRiotClient {
             .header("X-Riot-ClientPlatform", &auth.client_platform);
 
         if let Some(json) = body {
-            req = req
-                .header("Content-Type", "application/json")
-                .body(json);
+            req = req.header("Content-Type", "application/json").body(json);
         }
 
         let resp = req.send().await?;
@@ -329,7 +330,10 @@ impl RemoteRiotClient {
         Ok(resp.bytes().await?.to_vec())
     }
 
-    pub async fn get_seasons(&self, auth: &RiotSessionAuth) -> Result<SeasonMetadata, RiotApiError> {
+    pub async fn get_seasons(
+        &self,
+        auth: &RiotSessionAuth,
+    ) -> Result<SeasonMetadata, RiotApiError> {
         let url = format!("{}/content-service/v3/content", auth.shared_base());
         let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
         let parsed: ContentResponse = serde_json::from_slice(&bytes)?;
@@ -375,11 +379,7 @@ impl RemoteRiotClient {
         &self,
         auth: &RiotSessionAuth,
     ) -> Result<String, RiotApiError> {
-        let url = format!(
-            "{}/pregame/v1/players/{}",
-            auth.glz_base(),
-            auth.self_puuid
-        );
+        let url = format!("{}/pregame/v1/players/{}", auth.glz_base(), auth.self_puuid);
         let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
         let parsed: MatchIdResponse = serde_json::from_slice(&bytes)?;
         Ok(parsed.match_id)
@@ -455,7 +455,11 @@ impl RemoteRiotClient {
 
     /// Fetch the local player's account level (`GET /account-xp/v1/players/{puuid}`).
     pub async fn get_account_level(&self, auth: &RiotSessionAuth) -> Result<u32, RiotApiError> {
-        let url = format!("{}/account-xp/v1/players/{}", auth.pd_base(), auth.self_puuid);
+        let url = format!(
+            "{}/account-xp/v1/players/{}",
+            auth.pd_base(),
+            auth.self_puuid
+        );
         let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
         #[derive(Deserialize)]
         #[serde(rename_all = "PascalCase")]
@@ -504,9 +508,13 @@ impl RemoteRiotClient {
         let end = start + 20;
         let query = format!("{puuid}?startIndex={start}&endIndex={end}&queue=competitive");
         let base = auth.pd_base();
-        let url = format!("{base}/mmr/v1/players/{puuid}/competitiveupdates?startIndex={start}&endIndex={end}&queue=competitive");
+        let url = format!(
+            "{base}/mmr/v1/players/{puuid}/competitiveupdates?startIndex={start}&endIndex={end}&queue=competitive"
+        );
         limiter.pace_request(super::PD_MIN_REQUEST_GAP_MS).await;
-        let result = self.send_bytes(Method::GET, &url, auth, None).await
+        let result = self
+            .send_bytes(Method::GET, &url, auth, None)
+            .await
             .and_then(|bytes| Ok(serde_json::from_slice::<MatchHistoryResponse>(&bytes)?.history));
         let mut items = match result {
             Err(err @ RiotApiError::RateLimited(_)) => return Err(err),
@@ -566,13 +574,11 @@ impl RemoteRiotClient {
         catalog: &StaticCatalog,
         limiter: &super::SharedRateLimiter,
     ) -> Result<ShopSnapshot, RiotApiError> {
-        let url = format!(
-            "{}/store/v3/storefront/{}",
-            auth.pd_base(),
-            auth.self_puuid
-        );
+        let url = format!("{}/store/v3/storefront/{}", auth.pd_base(), auth.self_puuid);
         limiter.pace_request(super::PD_MIN_REQUEST_GAP_MS).await;
-        let bytes = self.send_bytes(Method::POST, &url, auth, Some("{}".to_string())).await?;
+        let bytes = self
+            .send_bytes(Method::POST, &url, auth, Some("{}".to_string()))
+            .await?;
         let mut shop = parse_storefront_v3(&bytes, catalog)?;
         limiter.pace_request(super::PD_MIN_REQUEST_GAP_MS).await;
         shop.wallet = self.get_wallet(auth).await?;
@@ -642,7 +648,9 @@ impl RemoteRiotClient {
             crate::models::PartyAccessibility::Closed => "CLOSED",
         };
         let body = serde_json::json!({ "accessibility": val }).to_string();
-        let bytes = self.send_bytes(Method::POST, &url, auth, Some(body)).await?;
+        let bytes = self
+            .send_bytes(Method::POST, &url, auth, Some(body))
+            .await?;
         parse_party_state(&bytes, &auth.self_puuid)
     }
 
@@ -657,7 +665,9 @@ impl RemoteRiotClient {
             auth.glz_base(),
             party_id
         );
-        let bytes = self.send_bytes(Method::POST, &url, auth, Some("{}".into())).await?;
+        let bytes = self
+            .send_bytes(Method::POST, &url, auth, Some("{}".into()))
+            .await?;
         parse_party_state(&bytes, &auth.self_puuid)
     }
 
@@ -688,7 +698,9 @@ impl RemoteRiotClient {
             auth.glz_base(),
             encoded
         );
-        let bytes = self.send_bytes(Method::POST, &url, auth, Some("{}".into())).await?;
+        let bytes = self
+            .send_bytes(Method::POST, &url, auth, Some("{}".into()))
+            .await?;
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
         Ok(v.get("CurrentPartyID")
             .and_then(|x| x.as_str())
@@ -713,7 +725,9 @@ impl RemoteRiotClient {
             enc_name,
             enc_tag
         );
-        let _ = self.send_bytes(Method::POST, &url, auth, Some("{}".into())).await?;
+        let _ = self
+            .send_bytes(Method::POST, &url, auth, Some("{}".into()))
+            .await?;
         Ok(())
     }
 }
@@ -764,9 +778,10 @@ fn parse_penalties_v3(bytes: &[u8]) -> Result<Vec<crate::models::AccountPenalty>
                 .and_then(|v| v.as_array());
             let comp_only = queues.is_some_and(|qs| {
                 !qs.is_empty()
-                    && qs
-                        .iter()
-                        .all(|q| q.as_str().is_some_and(|s| s.eq_ignore_ascii_case("competitive")))
+                    && qs.iter().all(|q| {
+                        q.as_str()
+                            .is_some_and(|s| s.eq_ignore_ascii_case("competitive"))
+                    })
             });
             if comp_only {
                 "Competitive queue restricted".to_string()
@@ -1003,7 +1018,10 @@ fn parse_storefront_v3(
                     }
                 })
                 .collect();
-            (panel.single_item_offers_remaining_duration_in_seconds, offers)
+            (
+                panel.single_item_offers_remaining_duration_in_seconds,
+                offers,
+            )
         }
         None => (0, Vec::new()),
     };
@@ -1029,7 +1047,10 @@ fn parse_storefront_v3(
                     }
                 })
                 .collect();
-            (Some(bonus.bonus_store_remaining_duration_in_seconds), offers)
+            (
+                Some(bonus.bonus_store_remaining_duration_in_seconds),
+                offers,
+            )
         }
         _ => (None, Vec::new()),
     };
@@ -1045,10 +1066,7 @@ fn parse_storefront_v3(
 }
 
 /// Extract current competitive rank and normalized all-time peak rank from `/mmr/v1/players/{puuid}`.
-pub fn extract_ranks_from_mmr(
-    mmr: &serde_json::Value,
-    seasons: &SeasonMetadata,
-) -> ExtractedRanks {
+pub fn extract_ranks_from_mmr(mmr: &serde_json::Value, seasons: &SeasonMetadata) -> ExtractedRanks {
     let Some(seasonal_map) = mmr
         .pointer("/QueueSkills/competitive/SeasonalInfoBySeasonID")
         .and_then(|v| v.as_object())
@@ -1265,36 +1283,57 @@ pub fn parse_match_summary(raw_json: &[u8], target_puuid: &str) -> Option<MatchS
     let mut ls: u32 = 0;
     let mut has_round_damage = false;
     let mut combat = crate::models::RoundStats::default();
-    let team = |id: &str| parsed.players.iter()
-        .find(|p| p.subject == id && !p.team_id.is_empty()).map(|p| p.team_id);
+    let team = |id: &str| {
+        parsed
+            .players
+            .iter()
+            .find(|p| p.subject == id && !p.team_id.is_empty())
+            .map(|p| p.team_id)
+    };
     let enemy = |id: &str| team(id).is_some_and(|t| t != player.team_id);
     let me = player.subject;
 
     if let Some(rounds) = &parsed.round_results {
         for round in rounds {
             let rows = &round.player_stats;
-            let present = !player.team_id.is_empty() && rows.iter().any(|p| p.subject == me)
+            let present = !player.team_id.is_empty()
+                && rows.iter().any(|p| p.subject == me)
                 && rows.iter().any(|p| enemy(p.subject));
             if present && rows.iter().all(|p| p.kills.is_some()) {
                 let kills = rows.iter().flat_map(|p| p.kills.iter().flatten());
-                let duels = kills.clone().filter(|k| {
-                    matches!((team(k.killer), team(k.victim)), (Some(a), Some(b)) if a != b)
-                });
+                let duels = kills.clone().filter(
+                    |k| matches!((team(k.killer), team(k.victim)), (Some(a), Some(b)) if a != b),
+                );
                 if let Some(first) = duels.clone().min_by_key(|k| k.round_time) {
                     combat.first_bloods += u32::from(first.killer == me);
                     combat.first_deaths += u32::from(first.victim == me);
                 }
                 let mut deaths = kills.filter(|k| k.victim == me);
-                let contributed = duels.clone().any(|k| k.killer == me || k.assistants.contains(&me));
-                let traded = deaths.clone().any(|death| enemy(death.killer) && duels.clone().any(|k| {
-                    k.victim == death.killer && k.killer != me && team(k.killer) == Some(player.team_id)
-                        && matches!(k.round_time.checked_sub(death.round_time), Some(1..=5000))
-                }));
+                let contributed = duels
+                    .clone()
+                    .any(|k| k.killer == me || k.assistants.contains(&me));
+                let traded = deaths.clone().any(|death| {
+                    enemy(death.killer)
+                        && duels.clone().any(|k| {
+                            k.victim == death.killer
+                                && k.killer != me
+                                && team(k.killer) == Some(player.team_id)
+                                && matches!(
+                                    k.round_time.checked_sub(death.round_time),
+                                    Some(1..=5000)
+                                )
+                        })
+                });
                 combat.rounds += 1;
                 combat.kast += u32::from(contributed || traded || deaths.next().is_none());
             }
-            if present && rows.iter().all(|p| p.damage.as_ref()
-                .is_some_and(|hits| hits.iter().all(|d| !d.receiver.is_empty()))) {
+            if present
+                && rows.iter().all(|p| {
+                    p.damage
+                        .as_ref()
+                        .is_some_and(|hits| hits.iter().all(|d| !d.receiver.is_empty()))
+                })
+            {
                 combat.damage_rounds += 1;
                 for p in rows {
                     for hit in p.damage.iter().flatten() {
@@ -1310,7 +1349,9 @@ pub fn parse_match_summary(raw_json: &[u8], target_puuid: &str) -> Option<MatchS
                 if !ps.subject.eq_ignore_ascii_case(target_puuid) {
                     continue;
                 }
-                if let Some(hits) = &ps.damage && !hits.is_empty() {
+                if let Some(hits) = &ps.damage
+                    && !hits.is_empty()
+                {
                     has_round_damage = true;
                     for d in hits {
                         total_dmg = total_dmg.saturating_add(d.damage);
@@ -1339,8 +1380,14 @@ pub fn parse_match_summary(raw_json: &[u8], target_puuid: &str) -> Option<MatchS
             }
         }
         let total_rounds = ally_rounds.unwrap_or(0) + enemy_rounds.unwrap_or(0);
-        if parsed.match_info.completion_state.eq_ignore_ascii_case("Remake")
-            || (parsed.match_info.completion_state.eq_ignore_ascii_case("Surrendered")
+        if parsed
+            .match_info
+            .completion_state
+            .eq_ignore_ascii_case("Remake")
+            || (parsed
+                .match_info
+                .completion_state
+                .eq_ignore_ascii_case("Surrendered")
                 && total_rounds <= 2)
             || (ally_won == Some(false) && enemy_won == Some(false) && total_rounds <= 2)
         {
@@ -1486,8 +1533,14 @@ pub fn parse_recorded_match_details(
             }
         }
         let total_rounds = ally_rounds.unwrap_or(0) + enemy_rounds.unwrap_or(0);
-        if parsed.match_info.completion_state.eq_ignore_ascii_case("Remake")
-            || (parsed.match_info.completion_state.eq_ignore_ascii_case("Surrendered")
+        if parsed
+            .match_info
+            .completion_state
+            .eq_ignore_ascii_case("Remake")
+            || (parsed
+                .match_info
+                .completion_state
+                .eq_ignore_ascii_case("Surrendered")
                 && total_rounds <= 2)
             || (ally_won == Some(false) && enemy_won == Some(false) && total_rounds <= 2)
         {
@@ -1538,38 +1591,54 @@ mod tests {
     fn competitive_updates_keep_signed_rr_and_legacy_history_has_no_delta() {
         let data = br#"{"Matches":[{"MatchID":"m1","MatchStartTime":123,"RankedRatingEarned":-17},
             {"MatchID":"m2","RankedRatingEarned":0},{"MatchID":"m3","RankedRatingEarned":21}]}"#;
-        let items = serde_json::from_slice::<MatchHistoryResponse>(data).unwrap().history;
+        let items = serde_json::from_slice::<MatchHistoryResponse>(data)
+            .unwrap()
+            .history;
         assert_eq!(items[0].game_start_time, 123);
-        assert_eq!(items.iter().map(|m| m.rr_delta).collect::<Vec<_>>(), [Some(-17), Some(0), Some(21)]);
+        assert_eq!(
+            items.iter().map(|m| m.rr_delta).collect::<Vec<_>>(),
+            [Some(-17), Some(0), Some(21)]
+        );
         let old = br#"{"History":[{"MatchID":"m","GameStartTime":456}]}"#;
-        assert_eq!(serde_json::from_slice::<MatchHistoryResponse>(old).unwrap().history[0].rr_delta, None);
+        assert_eq!(
+            serde_json::from_slice::<MatchHistoryResponse>(old)
+                .unwrap()
+                .history[0]
+                .rr_delta,
+            None
+        );
     }
 
     #[test]
     fn trade_window_and_openings_use_round_time_and_opposing_teams() {
-        let kill = |killer, victim, time| serde_json::json!({
-            "killer": killer, "victim": victim, "roundTime": time
-        });
-        let round = |time| serde_json::json!({"playerStats": [
-            {"subject":"ally", "kills":[kill("ally","enemy",time)], "damage":[]},
-            {"subject":"me", "kills":[kill("me","ally",1)], "damage":[
-                {"receiver":"enemy","damage":80},{"receiver":"ally","damage":10}]},
-            {"subject":"enemy", "kills":[kill("enemy","me",100)], "damage":[{"receiver":"me","damage":150}]}
-        ]});
+        let kill = |killer, victim, time| {
+            serde_json::json!({
+                "killer": killer, "victim": victim, "roundTime": time
+            })
+        };
+        let round = |time| {
+            serde_json::json!({"playerStats": [
+                {"subject":"ally", "kills":[kill("ally","enemy",time)], "damage":[]},
+                {"subject":"me", "kills":[kill("me","ally",1)], "damage":[
+                    {"receiver":"enemy","damage":80},{"receiver":"ally","damage":10}]},
+                {"subject":"enemy", "kills":[kill("enemy","me",100)], "damage":[{"receiver":"me","damage":150}]}
+            ]})
+        };
         let raw = serde_json::json!({
             "matchInfo":{"matchId":"test"},
             "players":[{"subject":"me","teamId":"A","stats":{}},
                 {"subject":"ally","teamId":"A"},{"subject":"enemy","teamId":"B"}],
             "roundResults":[round(5100),round(5101),{"playerStats":[{"subject":"me"}]}]
         });
-        let stats = parse_match_summary(raw.to_string().as_bytes(), "me").unwrap().combat;
+        let stats = parse_match_summary(raw.to_string().as_bytes(), "me")
+            .unwrap()
+            .combat;
         assert_eq!(stats.kast_pct(), Some(50.0));
         assert_eq!(stats.first_deaths, 2);
         assert_eq!(stats.opening_pct(), Some(0.0));
         assert_eq!(stats.dd_per_round(), Some(-70.0));
         assert_eq!(crate::models::RoundStats::default().opening_pct(), None);
     }
-
 
     use super::*;
 

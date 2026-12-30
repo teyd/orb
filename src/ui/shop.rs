@@ -17,10 +17,12 @@ pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .padding(m.page_inset)
         .gap(16.0);
 
-    let retry = || Button::new("Retry")
-        .variant(ButtonVariant::Neutral)
-        .on_press(|s: &mut AppState| s.request_shop(true))
-        .build(k);
+    let retry = || {
+        Button::new("Retry")
+            .variant(ButtonVariant::Neutral)
+            .on_press(|s: &mut AppState| s.request_shop(true))
+            .build(k)
+    };
     let Some(shop) = &s.shop else {
         let (title, hint, actions) = match s.shop_status {
             ShopStatus::Loading => (
@@ -58,7 +60,9 @@ pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 Vec::new(),
             ),
         };
-        return page.child(disconnected_state_block(k, &ICON_SHOP, title, hint, actions));
+        return page.child(disconnected_state_block(
+            k, &ICON_SHOP, title, hint, actions,
+        ));
     };
 
     let note = |label: &str| text(label).font(ui_style(k, 12.0)).color(k.c.text_muted);
@@ -66,7 +70,11 @@ pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         ShopStatus::Loading => note("Refreshing…"),
         ShopStatus::Fresh => note("Updated"),
         ShopStatus::Limited => note("Rate limited"),
-        ShopStatus::Failed => row().gap(8.0).center_y().child(note("Refresh failed")).child(retry()),
+        ShopStatus::Failed => row()
+            .gap(8.0)
+            .center_y()
+            .child(note("Refresh failed"))
+            .child(retry()),
         ShopStatus::Idle => Button::new("Refresh")
             .variant(ButtonVariant::Ghost)
             .on_press(|s: &mut AppState| s.request_shop(true))
@@ -87,7 +95,12 @@ pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .gap(20.0)
                 .center_y()
                 .child(wallet_item("VP", shop.wallet.vp, k.c.text_accent, k))
-                .child(wallet_item("Radianite", shop.wallet.radianite, k.c.text_base, k))
+                .child(wallet_item(
+                    "Radianite",
+                    shop.wallet.radianite,
+                    k.c.text_base,
+                    k,
+                ))
                 .child(wallet_item(
                     "Kingdom Credits",
                     shop.wallet.kingdom_credits,
@@ -174,27 +187,23 @@ pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         .center_y()
                         .justify_between()
                         .child(
-                            row()
-                                .gap(16.0)
-                                .center_y()
-                                .child(img_slot)
-                                .child(
-                                    col()
-                                        .gap(4.0)
-                                        .child(
-                                            text(&bundle.display_name)
-                                                .font(ui_medium_style(k, 15.0))
-                                                .color(k.c.text_base),
-                                        )
-                                        .child(
-                                            text(format!(
-                                                "Ends in {}",
-                                                format_duration(bundle.remaining_secs)
-                                            ))
-                                            .font(tabular_style(k, 12.0))
-                                            .color(k.c.text_faint),
-                                        ),
-                                ),
+                            row().gap(16.0).center_y().child(img_slot).child(
+                                col()
+                                    .gap(4.0)
+                                    .child(
+                                        text(&bundle.display_name)
+                                            .font(ui_medium_style(k, 15.0))
+                                            .color(k.c.text_base),
+                                    )
+                                    .child(
+                                        text(format!(
+                                            "Ends in {}",
+                                            format_duration(bundle.remaining_secs)
+                                        ))
+                                        .font(tabular_style(k, 12.0))
+                                        .color(k.c.text_faint),
+                                    ),
+                            ),
                         )
                         .child(
                             text(price_str)
@@ -257,11 +266,7 @@ fn daily_offer_card(s: &AppState, offer: &ShopOfferItem, k: &Kit) -> El {
             .fill(accent.alpha(0.08))
             .center_y()
             .px(12.0)
-            .child(
-                text(&offer.tier_name)
-                    .font(ui_style(k, 12.0))
-                    .color(accent),
-            )
+            .child(text(&offer.tier_name).font(ui_style(k, 12.0)).color(accent))
     };
 
     col()

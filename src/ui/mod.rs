@@ -45,7 +45,10 @@ pub fn monitor_frames(app: rune::App<AppState>) -> rune::App<AppState> {
     if !crate::runtime::is_dev() {
         return app;
     }
-    let config = MonitorConfig { export_capacity: 0, ..Default::default() };
+    let config = MonitorConfig {
+        export_capacity: 0,
+        ..Default::default()
+    };
     let mut monitor = WindowMonitor::new(config).expect("valid monitor configuration");
     monitor.set_visible(true);
     let mut last_report = None;
@@ -55,10 +58,15 @@ pub fn monitor_frames(app: rune::App<AppState>) -> rune::App<AppState> {
         if encoded
             && let Some(frame) = monitor.latest_frame()
             && let Some(work) = frame.work
-            && last_report.is_none_or(|last| frame.at.duration_since(last) >= Duration::from_secs(1))
+            && last_report
+                .is_none_or(|last| frame.at.duration_since(last) >= Duration::from_secs(1))
         {
             last_report = Some(frame.at);
-            eprintln!("[Orb Dev] frame {} | work {work:.2?} | input p95 {:?}", frame.seq, monitor.input_to_frame_p95());
+            eprintln!(
+                "[Orb Dev] frame {} | work {work:.2?} | input p95 {:?}",
+                frame.seq,
+                monitor.input_to_frame_p95()
+            );
         }
     })
 }
@@ -583,7 +591,10 @@ fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
 
         if rec.finalized {
             right = right.child(external_links::picker(
-                s, k, link_menu, external_links::Target::Match(rec),
+                s,
+                k,
+                link_menu,
+                external_links::Target::Match(rec),
             ));
         }
 
@@ -693,12 +704,17 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let mut top = col()
         .gap(2.0)
         .child(
-            row().h(48.0)
+            row()
+                .h(48.0)
                 .gap(8.0)
                 .px(10.0)
                 .center_y()
                 .child(icon(&theme::BRAND_MARK, 21.0).color(k.c.text_base))
-                .child(text(crate::runtime::app_display_name()).font(ui_medium_style(k, 15.0)).color(k.c.text_base)),
+                .child(
+                    text(crate::runtime::app_display_name())
+                        .font(ui_medium_style(k, 15.0))
+                        .color(k.c.text_base),
+                ),
         )
         .child(nav_item(
             "Live Match",

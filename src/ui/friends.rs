@@ -61,13 +61,21 @@ pub(super) fn chat_unavailable(s: &AppState, k: &Kit, m: DensityMetrics, blockli
         )
     };
     col()
-        .key(if blocklist { "blocklist-view" } else { "friends-view" })
+        .key(if blocklist {
+            "blocklist-view"
+        } else {
+            "friends-view"
+        })
         .grow(1.0)
         .min_h(0.0)
         .padding(m.page_inset)
         .child(disconnected_state_block(
             k,
-            if blocklist { &super::theme::ICON_BLOCK } else { &ICON_FRIENDS },
+            if blocklist {
+                &super::theme::ICON_BLOCK
+            } else {
+                &ICON_FRIENDS
+            },
             title,
             message,
             actions,
@@ -201,7 +209,13 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             .padding(m.page_inset)
             .gap(m.group_gap)
             .child(toolbar)
-            .child(disconnected_state_block(k, &ICON_FRIENDS, title, desc, actions));
+            .child(disconnected_state_block(
+                k,
+                &ICON_FRIENDS,
+                title,
+                desc,
+                actions,
+            ));
     }
 
     let query = s.friends_search_edit.text.trim().to_ascii_lowercase();
@@ -325,10 +339,7 @@ fn friend_rows_card(items: &[&FriendEntry], s: &AppState, k: &Kit, m: DensityMet
                 el().size(7.0, 7.0).radius(3.5).fill(k.c.success.fg)
             }
             FriendStatus::Away => el().size(7.0, 7.0).radius(3.5).fill(k.c.warning.fg),
-            FriendStatus::Offline => el()
-                .size(7.0, 7.0)
-                .radius(3.5)
-                .border(1.0, k.c.text_faint),
+            FriendStatus::Offline => el().size(7.0, 7.0).radius(3.5).border(1.0, k.c.text_faint),
         };
 
         let pill_variant = match f.status {
@@ -696,7 +707,9 @@ fn view_friend_requests(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 /// Right-side Whisper chat drawer shown when a friend is selected on the Friends page.
 pub fn view_whisper_panel(w: &ActiveWhisperState, k: &Kit, _m: DensityMetrics) -> El {
     let cid_refresh = w.cid.clone();
-    let (name, tag) = w.riot_id.split_at(w.riot_id.rfind('#').unwrap_or(w.riot_id.len()));
+    let (name, tag) = w
+        .riot_id
+        .split_at(w.riot_id.rfind('#').unwrap_or(w.riot_id.len()));
     let header = row()
         .h(46.0)
         .px(16.0)

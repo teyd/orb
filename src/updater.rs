@@ -190,7 +190,10 @@ pub async fn check_for_updates(http: &reqwest::Client) -> (UpdateState, Option<P
                 None,
             )),
             Ok(None) => Some((UpdateState::UpToDate, None)),
-            Err(e) => Some((UpdateState::Error(format!("Update check failed: {e}")), None)),
+            Err(e) => Some((
+                UpdateState::Error(format!("Update check failed: {e}")),
+                None,
+            )),
         }
     })
     .await

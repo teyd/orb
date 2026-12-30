@@ -76,18 +76,24 @@ fn seed_50k_players_5k_matches(path: &Path) -> Duration {
     .unwrap();
 
     let maps = [
-        "/Game/Maps/Triad/Triad",       // Haven
-        "/Game/Maps/Ascent/Ascent",     // Ascent
-        "/Game/Maps/Duality/Duality",   // Bind
-        "/Game/Maps/Bonsai/Bonsai",     // Split
-        "/Game/Maps/Port/Port",         // Icebox
-        "/Game/Maps/Foxtrot/Foxtrot",   // Breeze
-        "/Game/Maps/Canyon/Canyon",     // Fracture
-        "/Game/Maps/Pitt/Pitt",         // Pearl
-        "/Game/Maps/Jam/Jam",           // Lotus
-        "/Game/Maps/Juliett/Juliett",   // Sunset
+        "/Game/Maps/Triad/Triad",     // Haven
+        "/Game/Maps/Ascent/Ascent",   // Ascent
+        "/Game/Maps/Duality/Duality", // Bind
+        "/Game/Maps/Bonsai/Bonsai",   // Split
+        "/Game/Maps/Port/Port",       // Icebox
+        "/Game/Maps/Foxtrot/Foxtrot", // Breeze
+        "/Game/Maps/Canyon/Canyon",   // Fracture
+        "/Game/Maps/Pitt/Pitt",       // Pearl
+        "/Game/Maps/Jam/Jam",         // Lotus
+        "/Game/Maps/Juliett/Juliett", // Sunset
     ];
-    let queues = ["competitive", "unrated", "swiftplay", "deathmatch", "spikerush"];
+    let queues = [
+        "competitive",
+        "unrated",
+        "swiftplay",
+        "deathmatch",
+        "spikerush",
+    ];
     let agents = [
         "add6443a-41bd-e414-f6ad-e58d267f4e95", // Jett
         "a3bfb853-43b2-7238-a4f1-ad90e9e46bcc", // Reyna
@@ -132,7 +138,13 @@ fn seed_50k_players_5k_matches(path: &Path) -> Duration {
                 .unwrap();
             if i % 5 == 0 {
                 a_stmt
-                    .execute(params![puuid, format!("Old{i:05}"), "OLD", seen - 86400, seen - 3600])
+                    .execute(params![
+                        puuid,
+                        format!("Old{i:05}"),
+                        "OLD",
+                        seen - 86400,
+                        seen - 3600
+                    ])
                     .unwrap();
             }
             if i < DODGED_COUNT {
@@ -200,8 +212,16 @@ fn seed_50k_players_5k_matches(path: &Path) -> Duration {
                 };
                 let puuid = synthetic_puuid(pidx);
                 let riot_id = format!("Player{pidx:05}#EU{:02}", pidx % 100);
-                let team = if slot < 5 { TeamSide::Blue } else { TeamSide::Red };
-                let agent = if slot == 0 { self_agent } else { agents[(m + slot) % agents.len()] };
+                let team = if slot < 5 {
+                    TeamSide::Blue
+                } else {
+                    TeamSide::Red
+                };
+                let agent = if slot == 0 {
+                    self_agent
+                } else {
+                    agents[(m + slot) % agents.len()]
+                };
                 let party_id = if (slot as i64) < party_size {
                     Some(format!("party-{m}"))
                 } else {
@@ -323,7 +343,8 @@ fn sqlite_5k_matches_50k_players_scale_benchmark() {
     let ckpt_start = Instant::now();
     {
         let raw = Connection::open(&db.path).unwrap();
-        raw.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+        raw.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
     }
     let ckpt_ms = ckpt_start.elapsed().as_secs_f64() * 1000.0;
     let db_after = file_size(&db.path);
@@ -331,8 +352,12 @@ fn sqlite_5k_matches_50k_players_scale_benchmark() {
 
     let (page_count, page_size): (i64, i64) = {
         let raw = Connection::open(&db.path).unwrap();
-        let pc: i64 = raw.query_row("PRAGMA page_count;", [], |r| r.get(0)).unwrap();
-        let ps: i64 = raw.query_row("PRAGMA page_size;", [], |r| r.get(0)).unwrap();
+        let pc: i64 = raw
+            .query_row("PRAGMA page_count;", [], |r| r.get(0))
+            .unwrap();
+        let ps: i64 = raw
+            .query_row("PRAGMA page_size;", [], |r| r.get(0))
+            .unwrap();
         (pc, ps)
     };
 

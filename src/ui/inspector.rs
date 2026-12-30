@@ -11,8 +11,7 @@ use crate::ui::live_match::outcome_mark;
 use crate::ui::match_history::match_key as recorded_match_key;
 use crate::ui::state::{AppState, InspectorState, Route};
 use crate::ui::theme::{
-    agent_portrait, copy_button, CopyTarget, tabular_style,
-    ui_medium_style, ui_style,
+    CopyTarget, agent_portrait, copy_button, tabular_style, ui_medium_style, ui_style,
 };
 
 fn format_date_short(ts: i64) -> String {
@@ -23,7 +22,12 @@ fn format_date_short(ts: i64) -> String {
 
 /// 100% local, zero-Riot-API player encounter history panel shown on Players, Dodge List,
 /// and Match History detail views.
-pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: super::theme::DensityMetrics) -> El {
+pub fn view_inspector(
+    s: &AppState,
+    ins: &InspectorState,
+    k: &Kit,
+    _m: super::theme::DensityMetrics,
+) -> El {
     let record = s.find_player_record(&ins.puuid);
     let recorded_player = s.recorded_matches.iter().find_map(|m| {
         m.players
@@ -100,7 +104,9 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: super::th
     let mut header_actions = row().gap(6.0).center_y();
     if proj.can_open_external {
         header_actions = header_actions.child(super::external_links::picker(
-            s, k, &mut link_menu,
+            s,
+            k,
+            &mut link_menu,
             super::external_links::Target::Profile(ins, riot_id.as_deref().unwrap_or_default()),
         ));
     }
@@ -269,11 +275,7 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: super::th
                                 .width(None)
                                 .placeholder("Add note (e.g. AFK, toxic)…")
                                 .on_edit(|s: &mut AppState| {
-                                    &mut s
-                                        .inspector
-                                        .as_mut()
-                                        .expect("inspector active")
-                                        .note_draft
+                                    &mut s.inspector.as_mut().expect("inspector active").note_draft
                                 })
                                 .build(k),
                         ),
@@ -437,11 +439,8 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: super::th
                     );
                 }
                 if !kda.is_empty() {
-                    right_col = right_col.child(
-                        text(kda)
-                            .font(tabular_style(k, 10.5))
-                            .color(k.c.text_faint),
-                    );
+                    right_col = right_col
+                        .child(text(kda).font(tabular_style(k, 10.5)).color(k.c.text_faint));
                 }
                 enc_row = enc_row.child(right_col);
             }

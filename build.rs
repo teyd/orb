@@ -21,7 +21,10 @@ fn main() {
         .expect("Failed to embed Windows icon and version resources");
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let manifest_path = manifest_dir.join("assets").join("windows").join("app.manifest");
+    let manifest_path = manifest_dir
+        .join("assets")
+        .join("windows")
+        .join("app.manifest");
 
     // 8 MiB main thread stack (Windows defaults to 1 MiB; Rune layout recursion expects 8 MiB).
     println!("cargo:rustc-link-arg-bin=orb=/STACK:8388608");

@@ -89,7 +89,9 @@ fn strip_twitch_affixes(s: &str) -> String {
             cur = rest.trim().to_string();
         }
     }
-    for suf in [" ttv", "_ttv", ".ttv", "ttv", " twitch", "_twitch", "_tv", " tv"] {
+    for suf in [
+        " ttv", "_ttv", ".ttv", "ttv", " twitch", "_twitch", "_tv", " tv",
+    ] {
         if let Some(rest) = cur.strip_suffix(suf)
             && rest.trim().len() >= 3
         {
@@ -291,10 +293,18 @@ mod tests {
     #[test]
     fn extracts_tier1_and_tier2_candidates_cleanly() {
         let cands = extract_twitch_candidates("Nikyo", "TTV");
-        assert!(cands.iter().any(|c| c.login == "nikyo" && c.high_confidence));
+        assert!(
+            cands
+                .iter()
+                .any(|c| c.login == "nikyo" && c.high_confidence)
+        );
 
         let cands2 = extract_twitch_candidates("ttv Cloudey", "EUW");
-        assert!(cands2.iter().any(|c| c.login == "cloudey" && c.high_confidence));
+        assert!(
+            cands2
+                .iter()
+                .any(|c| c.login == "cloudey" && c.high_confidence)
+        );
 
         let cands3 = extract_twitch_candidates("1234", "EUW");
         assert!(cands3.is_empty());
