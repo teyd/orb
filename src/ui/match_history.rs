@@ -2,7 +2,7 @@ use chrono::{DateTime, Local, Utc};
 use rune::{Color, El, ScrollSpec, TextEdit, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover,
-    TextInput,
+    ScrollBar, TextInput,
 };
 use rune_theme_opencode::icons as oc_icons;
 
@@ -50,6 +50,7 @@ pub fn outcome_accent_color(outcome: MatchOutcome, finalized: bool, k: &Kit) -> 
         MatchOutcome::Win => k.c.success.fg,
         MatchOutcome::Loss => k.c.danger.fg,
         MatchOutcome::Draw => Color::srgb(0x819BC0),
+        MatchOutcome::Remake => k.c.text_muted,
         MatchOutcome::Unknown => k.c.text_faint,
     }
 }
@@ -200,7 +201,8 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
-            .child(list_body),
+            .child(list_body)
+            .scroll_bar(k),
     )
 }
 
@@ -391,7 +393,14 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
             ),
         )
         .child(el().h(0.5).fill(k.c.border_muted))
-        .child(col().max_h(280.0).scroll(ScrollSpec::default()).child(body));
+        .child(
+            col()
+                .key("history-popover-scroll")
+                .max_h(280.0)
+                .scroll(ScrollSpec::default())
+                .child(body)
+                .scroll_bar(k),
+        );
 
     Popover::new("history-add-filter")
         .anchor_key("add-filter-btn")
@@ -451,6 +460,7 @@ fn build_facet_options(
             ("Win", MatchOutcome::Win),
             ("Loss", MatchOutcome::Loss),
             ("Draw", MatchOutcome::Draw),
+            ("Remake", MatchOutcome::Remake),
         ]
         .into_iter()
         .filter(|(l, _)| matches_q(l))
@@ -646,6 +656,7 @@ fn recorded_outcome_mark(outcome: MatchOutcome, finalized: bool, k: &Kit) -> Opt
         MatchOutcome::Win => (&ICON_WIN, "Win"),
         MatchOutcome::Loss => (&ICON_LOSS, "Loss"),
         MatchOutcome::Draw => (&ICON_DRAW, "Draw"),
+        MatchOutcome::Remake => (&ICON_DRAW, "Remake"),
         MatchOutcome::Unknown => return None,
     };
     Some(icon(glyph, 14.0).color(tint).role("img").label(label))
@@ -669,6 +680,8 @@ fn recorded_match_row(s: &AppState, rec: &RecordedMatch, k: &Kit) -> El {
 
     let score_str = if rec.is_ffa || !rec.finalized {
         String::new()
+    } else if rec.outcome == MatchOutcome::Remake {
+        "Remake".to_string()
     } else {
         match (rec.ally_rounds, rec.enemy_rounds) {
             (Some(a), Some(e)) => format!("{a}–{e}"),
@@ -871,6 +884,7 @@ fn view_match_detail(s: &AppState, rec: &RecordedMatch, k: &Kit, m: DensityMetri
         .scroll(ScrollSpec::default())
         .padding(m.page_inset)
         .child(roster_card)
+        .scroll_bar(k)
 }
 
 fn plain_header(title: &str, k: &Kit, m: DensityMetrics) -> El {

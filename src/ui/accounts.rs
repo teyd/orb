@@ -1,5 +1,5 @@
 use rune::{El, ScrollSpec, col, el, row, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, ScrollBar};
 
 use crate::models::{GamePhase, SavedAccount, tier_short_name};
 use crate::riot::RiotCommand;
@@ -15,6 +15,7 @@ pub fn view_accounts(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .padding(m.page_inset)
         .gap(m.group_gap)
         .child(view_accounts_section(s, k, m))
+        .scroll_bar(k)
 }
 
 fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
@@ -57,7 +58,7 @@ fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         .color(k.c.text_base),
                 )
                 .child(
-                    text("Local Riot Client sessions encrypted with Windows DPAPI. Use Add Account instead of Sign Out.")
+                    text("Local Riot Client sessions encrypted locally on this PC. Use Add Account instead of Sign Out.")
                         .font(ui_style(k, 12.0))
                         .color(k.c.text_faint),
                 ),

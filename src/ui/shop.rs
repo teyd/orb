@@ -1,5 +1,5 @@
 use rune::{Color, El, ScrollSpec, SurfaceFit, col, el, row, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, ScrollBar};
 
 use crate::models::{GamePhase, NightMarketOffer, ShopOfferItem};
 use crate::riot::RiotCommand;
@@ -227,7 +227,7 @@ pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         );
     }
 
-    page
+    page.scroll_bar(k)
 }
 
 fn wallet_item(label: &str, amount: i64, color: Color, k: &Kit) -> El {
@@ -245,11 +245,13 @@ fn wallet_item(label: &str, amount: i64, color: Color, k: &Kit) -> El {
 fn daily_offer_card(s: &AppState, offer: &ShopOfferItem, k: &Kit) -> El {
     let accent = Color::srgb(offer.tier_color_rgb);
     let art = if let Some(img) = s.shop_image(&offer.offer_id) {
-        el().w(220.0)
+        el().w_full()
+            .min_w(0.0)
             .h(92.0)
             .pixels_fit(img.pixels(), SurfaceFit::Fit)
     } else {
-        el().w(220.0)
+        el().w_full()
+            .min_w(0.0)
             .h(92.0)
             .radius(6.0)
             .fill(accent.alpha(0.08))

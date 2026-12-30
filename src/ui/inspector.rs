@@ -1,8 +1,8 @@
 use chrono::{DateTime, Local};
 use rune::{El, ScrollSpec, col, el, icon, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Switch,
-    TextInput,
+    Badge, BadgeVariant, Button, ButtonVariant, IconButton, IconButtonVariant, Kit, ScrollBar,
+    Switch, TextInput,
 };
 use rune_theme_opencode::icons as oc_icons;
 
@@ -129,13 +129,14 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: DensityMe
     header_actions = header_actions.child(
         IconButton::new(&oc_icons::CLOSE)
             .label("Close panel")
+            .help("Close (Esc)")
             .variant(IconButtonVariant::GhostMuted)
             .on_press(|s: &mut AppState| s.close_inspector())
             .build(k),
     );
 
     let header = row()
-        .h(48.0)
+        .h(46.0)
         .px(16.0)
         .gap(8.0)
         .center_y()
@@ -512,5 +513,5 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: DensityMe
         .fill(k.c.bg_base)
         .child(header)
         .child(el().h(0.5).fill(k.c.border_muted))
-        .child(body)
+        .child(body.scroll_bar(k))
 }

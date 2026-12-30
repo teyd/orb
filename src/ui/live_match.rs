@@ -1,5 +1,7 @@
 use rune::{Color, El, ScrollSpec, SurfaceFit, col, el, icon, row, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, IconButton, IconButtonVariant, Kit};
+use rune_kit::{
+    Badge, BadgeVariant, Button, ButtonVariant, IconButton, IconButtonVariant, Kit, ScrollBar,
+};
 use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{
@@ -74,6 +76,7 @@ pub fn view_live_match(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .padding(m.page_inset)
         .gap(m.group_gap)
         .child(content)
+        .scroll_bar(k)
 }
 
 fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
@@ -165,7 +168,7 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     .color(k.c.text_base),
             )
             .child(
-                text("Caching match details and refreshing competitive rank.")
+                text("Saving match details and refreshing competitive rank.")
                     .font(ui_style(k, 12.0))
                     .color(k.c.text_muted),
             )
@@ -178,7 +181,7 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             _ => "—".to_string(),
         };
         let kda = format!("{}/{}/{}", last.kills, last.deaths, last.assists);
-        let open_puuid = self_puuid.clone();
+        let _ = self_puuid;
 
         row()
             .key("last-match-card")
@@ -201,12 +204,11 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     .child(text(kda).font(tabular_style(k, 13.0)).color(k.c.text_muted)),
             )
             .child(
-                Button::new("Open")
+                Button::new("Match History")
                     .variant(ButtonVariant::Ghost)
-                    .on_press(move |s: &mut AppState| {
-                        if let Some(puuid) = open_puuid.clone() {
-                            s.open_inspector(puuid);
-                        }
+                    .on_press(|s: &mut AppState| {
+                        s.route = Route::MatchHistory;
+                        s.hydrate_visible_icons();
                     })
                     .build(k),
             )
@@ -1154,6 +1156,7 @@ pub fn outcome_mark(outcome: MatchOutcome, k: &Kit) -> El {
         MatchOutcome::Win => (&ICON_WIN, k.c.success.fg, "Win"),
         MatchOutcome::Loss => (&ICON_LOSS, k.c.danger.fg, "Loss"),
         MatchOutcome::Draw => (&ICON_DRAW, k.c.text_muted, "Draw"),
+        MatchOutcome::Remake => (&ICON_DRAW, k.c.text_faint, "Remake"),
         MatchOutcome::Unknown => (&glyphs::CLOCK, k.c.text_faint, "Result unavailable"),
     };
     icon(symbol, 14.0).color(tint).role("img").label(label)

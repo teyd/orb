@@ -138,13 +138,29 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
             _ => {}
         }
     }
+    if ev.mods.alt && ev.key == Key::Left {
+        if s.route == Route::MatchHistory && s.selected_recorded_match.is_some() {
+            s.selected_recorded_match = None;
+            s.close_inspector();
+            return true;
+        }
+    }
     if ev.key == Key::Escape {
+        if s.history_popover.is_some() {
+            s.history_popover = None;
+            s.history_popover_search = rune::TextEdit::default();
+            return true;
+        }
         if s.batch_open_menu.is_some() {
             s.batch_open_menu = None;
             return true;
         }
         if s.tool_editor.is_some() {
             s.tool_editor = None;
+            return true;
+        }
+        if s.route == Route::Friends && s.active_whisper.is_some() {
+            s.active_whisper = None;
             return true;
         }
         if let Some(ins) = &mut s.inspector {
@@ -351,6 +367,7 @@ fn view_panel_header(s: &AppState, k: &Kit) -> El {
                 MatchOutcome::Win => "Win",
                 MatchOutcome::Loss => "Loss",
                 MatchOutcome::Draw => "Draw",
+                MatchOutcome::Remake => "Remake",
                 MatchOutcome::Unknown => "",
             };
             right = right.child(
@@ -426,7 +443,7 @@ fn view_panel_header(s: &AppState, k: &Kit) -> El {
             Button::new(format!("Update v{version} ready"))
                 .variant(ButtonVariant::Neutral)
                 .on_press(|s: &mut AppState| {
-                    s.route = Route::Settings;
+                    navigate_to(s, Route::Settings);
                     s.settings_category = SettingsCategory::AboutUpdates;
                 })
                 .build(k),
@@ -443,7 +460,7 @@ fn view_panel_header(s: &AppState, k: &Kit) -> El {
                 .hover(k.c.hover)
                 .help("Streamer Mode hides incognito players · Click to configure")
                 .on_press(|s: &mut AppState| {
-                    s.route = Route::Settings;
+                    navigate_to(s, Route::Settings);
                     s.settings_category = SettingsCategory::AppearancePrivacy;
                 })
                 .child(icon(&oc_icons::OUTLINE_EYE_SLASH, 13.0).color(k.c.text_faint))
@@ -581,6 +598,9 @@ fn navigate_to(s: &mut AppState, target: Route) {
     if target == Route::Accounts && !s.settings.account_manager_enabled { return; }
     if s.route != target {
         s.close_inspector();
+        s.history_popover = None;
+        s.batch_open_menu = None;
+        s.tool_editor = None;
     }
     s.route = target;
     if s.is_fixture_scene {

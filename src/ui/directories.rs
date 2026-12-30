@@ -1,5 +1,5 @@
 use rune::{Color, El, ScrollSpec, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, Kit, ScrollBar, SegmentedControl, TextInput};
 use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{PlayerRecord, ProjectedIdentity};
@@ -86,6 +86,7 @@ pub fn view_dodge_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 ),
         )
         .child(list)
+        .scroll_bar(k)
 }
 
 pub fn view_players_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
@@ -103,27 +104,15 @@ pub fn view_players_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 
     let mut filter_row = row().gap(6.0).center_y();
     if s.settings.rename_history_enabled {
-        filter_row = filter_row
-            .child(
-                Button::new("All")
-                    .variant(if !s.players_renamed_only {
-                        ButtonVariant::Neutral
-                    } else {
-                        ButtonVariant::Ghost
-                    })
-                    .on_press(|s: &mut AppState| s.players_renamed_only = false)
-                    .build(k),
-            )
-            .child(
-                Button::new("Renamed")
-                    .variant(if s.players_renamed_only {
-                        ButtonVariant::Neutral
-                    } else {
-                        ButtonVariant::Ghost
-                    })
-                    .on_press(|s: &mut AppState| s.players_renamed_only = true)
-                    .build(k),
-            );
+        filter_row = filter_row.child(
+            SegmentedControl::new(&["All", "Renamed"], Some(usize::from(s.players_renamed_only)))
+                .key("players-filter-seg")
+                .fit()
+                .on_pick(|s: &mut AppState, idx: usize, _tx| {
+                    s.players_renamed_only = idx == 1;
+                })
+                .build(k),
+        );
     }
 
     let mut list = col()
@@ -195,6 +184,7 @@ pub fn view_players_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 ),
         )
         .child(list)
+        .scroll_bar(k)
 }
 
 fn dodge_row(s: &AppState, rec: &PlayerRecord, k: &Kit, m: DensityMetrics) -> El {
