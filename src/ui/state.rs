@@ -270,6 +270,7 @@ pub struct AppState {
     pub friend_request_pending_pids: HashSet<String>,
     pub friend_request_sending: bool,
     pub whisper_inspector_return: bool,
+    pub valorant_active: bool,
     pub party: Option<crate::models::PartyState>,
     pub party_loading: bool,
     pub party_error: Option<String>,
@@ -438,6 +439,7 @@ impl AppState {
             friend_request_pending_pids: HashSet::new(),
             friend_request_sending: false,
             whisper_inspector_return: false,
+            valorant_active: false,
             party: None,
             party_loading: false,
             party_error: None,
@@ -677,8 +679,28 @@ impl AppState {
         }
     }
 
+    pub fn party_available(&self) -> bool {
+        self.valorant_active && matches!(
+            self.phase,
+            GamePhase::Menu | GamePhase::InQueue { .. } | GamePhase::PostGame
+        )
+    }
+
+    fn clear_party_state(&mut self) {
+        self.party = None;
+        self.party_loading = false;
+        self.party_error = None;
+        self.party_manage_open = false;
+        self.party_join_open = false;
+        self.party_join_input = TextEdit::default();
+        self.party_join_confirm_leave = false;
+        self.party_busy = false;
+        self.party_invited_puuids.clear();
+        self.party_inviting_puuids.clear();
+    }
+
     pub fn request_party(&mut self) {
-        if self.is_fixture_scene {
+        if self.is_fixture_scene || !self.party_available() {
             return;
         }
         self.party_loading = self.party.is_none();
@@ -708,7 +730,7 @@ impl AppState {
     }
 
     pub fn submit_join_party_by_code(&mut self, force_leave: bool) {
-        if self.party_busy {
+        if self.party_busy || !self.party_available() {
             return;
         }
         let Some(code) = Self::parse_party_join_code(&self.party_join_input.text) else {
@@ -738,6 +760,9 @@ impl AppState {
     }
 
     pub fn invite_friend_to_party(&mut self, friend: &FriendEntry) {
+        if !self.party_available() {
+            return;
+        }
         let Some(party_id) = self.party.as_ref().map(|p| p.party_id.clone()) else {
             return;
         };
@@ -2126,16 +2151,8 @@ impl AppState {
                         self.account_penalties.clear();
                         self.penalties_unverified = false;
                         self.penalties_expanded = false;
-                        self.party = None;
-                        self.party_loading = false;
-                        self.party_error = None;
-                        self.party_manage_open = false;
-                        self.party_join_open = false;
-                        self.party_join_input = TextEdit::default();
-                        self.party_join_confirm_leave = false;
-                        self.party_busy = false;
-                        self.party_invited_puuids.clear();
-                        self.party_inviting_puuids.clear();
+                        self.valorant_active = false;
+                        self.clear_party_state();
                         self.inspector = None;
                         self.shop = None;
                         self.shop_status = ShopStatus::Idle;
@@ -2540,12 +2557,29 @@ impl AppState {
                         self.friend_request_error = Some(err);
                     }
                 }
+                RiotEvent::ValorantSessionChanged { active } => {
+                    let was_active = self.valorant_active;
+                    self.valorant_active = active;
+                    if !active {
+                        self.clear_party_state();
+                    } else if !was_active && self.party.is_none() && !self.party_loading {
+                        self.request_party();
+                    }
+                }
                 RiotEvent::PartyLoaded { puuid, party } => {
+                    if !self.party_available() {
+                        self.clear_party_state();
+                        continue;
+                    }
                     if self
                         .self_puuid
                         .as_deref()
                         .is_none_or(|me| me.eq_ignore_ascii_case(&puuid))
                     {
+                        if party.is_none() {
+                            self.clear_party_state();
+                            continue;
+                        }
                         let changed_party = self.party.as_ref().map(|p| p.party_id.as_str())
                             != party.as_ref().map(|p| p.party_id.as_str());
                         if changed_party {
@@ -2564,6 +2598,10 @@ impl AppState {
                     }
                 }
                 RiotEvent::PartyFailed { error } => {
+                    if !self.party_available() {
+                        self.clear_party_state();
+                        continue;
+                    }
                     self.party_loading = false;
                     self.party_busy = false;
                     self.party_error = Some(error);
@@ -2571,6 +2609,9 @@ impl AppState {
                 RiotEvent::PartyInviteResult { puuid, ok, error } => {
                     let key = puuid.to_ascii_lowercase();
                     self.party_inviting_puuids.remove(&key);
+                    if !self.party_available() {
+                        continue;
+                    }
                     if ok {
                         self.party_invited_puuids.insert(key);
                     } else if let Some(err) = error {
@@ -2677,6 +2718,15 @@ fn rank_batch_preserves_match_identity_and_final_results() {
 pub static SCENES: &[(&str, fn(&mut AppState))] = &[
     ("waiting", scene_waiting),
     ("menu", scene_menu),
+    ("riot_client_only", |s| {
+        scene_menu(s);
+        s.valorant_active = false;
+        s.party_error = Some("Party unavailable (not found (404))".into());
+    }),
+    ("party_unavailable", |s| {
+        scene_menu(s);
+        s.party_error = Some("Party unavailable (unexpected status 503)".into());
+    }),
     ("in_queue", scene_in_queue),
     ("pregame", scene_pregame),
     ("ingame", scene_ingame),
@@ -3090,6 +3140,7 @@ fn scene_waiting(s: &mut AppState) {
 fn scene_menu(s: &mut AppState) {
     init_fixture_base(s);
     s.phase = GamePhase::Menu;
+    s.valorant_active = true;
     s.self_puuid = Some("self-1".into());
     s.self_riot_id = Some("Nova#EUW".into());
     s.self_level = Some(173);
@@ -3877,5 +3928,182 @@ mod whisper_tests {
 
         s.toggle_or_add_history_rule(haven.clone());
         assert!(s.history_rules.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod party_state_tests {
+    use super::*;
+    use crate::models::{FriendEntry, FriendStatus, PartyAccessibility, PartyMember, PartyState};
+
+    fn sample_party() -> PartyState {
+        PartyState {
+            party_id: "party-1".into(),
+            accessibility: Some(PartyAccessibility::Closed),
+            queue_id: "competitive".into(),
+            max_size: Some(5),
+            invite_code: Some("ORB123".into()),
+            can_manage: true,
+            members: vec![PartyMember {
+                puuid: "self-1".into(),
+                riot_id: Some("Nova#EUW".into()),
+                is_self: true,
+                is_leader: true,
+                is_ready: Some(true),
+                incognito: Some(false),
+            }],
+        }
+    }
+
+    fn sample_friend() -> FriendEntry {
+        FriendEntry {
+            puuid: "friend-1".into(),
+            pid: "friend-1@eu1.pvp.net".into(),
+            game_name: "Finn".into(),
+            tag_line: "ONE".into(),
+            status: FriendStatus::InMenus,
+            activity_detail: "In Menus".into(),
+            party_info: None,
+        }
+    }
+
+    #[test]
+    fn riot_client_only_hides_party_actions_and_ignores_stale_party_events() {
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        s.cmd_tx = Some(tx);
+        let evs = Arc::new(Mutex::new(Vec::new()));
+        s.events = Some(Arc::clone(&evs));
+
+        // Boot with Riot Client only (old ShooterGame.log -> Menu phase, valorant_active = false).
+        evs.lock().unwrap().extend([
+            RiotEvent::ValorantSessionChanged { active: false },
+            RiotEvent::PhaseChanged {
+                phase: GamePhase::Menu,
+                self_puuid: Some("self-1".into()),
+                self_riot_id: Some("Nova#EUW".into()),
+            },
+        ]);
+        s.drain_riot_events();
+
+        assert_eq!(s.phase, GamePhase::Menu);
+        assert_eq!(s.self_puuid.as_deref(), Some("self-1"));
+        assert!(!s.party_available());
+        assert!(s.party.is_none());
+        assert!(!s.party_loading);
+        assert!(s.party_error.is_none());
+
+        // LoadPenalties + ResolveNames may run, but LoadParty must NOT be sent.
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cmds.push(cmd);
+        }
+        assert!(!cmds.iter().any(|c| matches!(c, RiotCommand::LoadParty)));
+
+        // Party actions are gated off while only Riot Client is running.
+        s.request_party();
+        s.party_join_input = TextEdit::new("ORB123");
+        s.submit_join_party_by_code(false);
+        s.invite_friend_to_party(&sample_friend());
+        assert!(rx.try_recv().is_err());
+        assert!(!s.party_loading);
+        assert!(!s.party_busy);
+
+        // Stale in-flight party responses/errors must not leak into client-only UI.
+        evs.lock().unwrap().extend([
+            RiotEvent::PartyLoaded {
+                puuid: "self-1".into(),
+                party: Some(sample_party()),
+            },
+            RiotEvent::PartyFailed {
+                error: "Party unavailable (not found (404))".into(),
+            },
+        ]);
+        s.drain_riot_events();
+        assert!(s.party.is_none());
+        assert!(s.party_error.is_none());
+    }
+
+    #[test]
+    fn party_transitions_in_and_out_clear_stale_state_and_keep_active_errors() {
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        s.cmd_tx = Some(tx);
+        let evs = Arc::new(Mutex::new(Vec::new()));
+        s.events = Some(Arc::clone(&evs));
+
+        // Start in client-only Menu.
+        evs.lock().unwrap().extend([
+            RiotEvent::ValorantSessionChanged { active: false },
+            RiotEvent::PhaseChanged {
+                phase: GamePhase::Menu,
+                self_puuid: Some("self-1".into()),
+                self_riot_id: Some("Nova#EUW".into()),
+            },
+        ]);
+        s.drain_riot_events();
+        while rx.try_recv().is_ok() {}
+
+        // Transition IN: VALORANT launches -> automatically requests party.
+        evs.lock()
+            .unwrap()
+            .push(RiotEvent::ValorantSessionChanged { active: true });
+        s.drain_riot_events();
+        assert!(s.party_available());
+        assert!(s.party_loading);
+        assert!(matches!(rx.try_recv(), Ok(RiotCommand::LoadParty)));
+
+        // Real error in active VALORANT stays visible and allows Retry.
+        evs.lock().unwrap().push(RiotEvent::PartyFailed {
+            error: "Party unavailable (unexpected status 503)".into(),
+        });
+        s.drain_riot_events();
+        assert!(!s.party_loading);
+        assert_eq!(
+            s.party_error.as_deref(),
+            Some("Party unavailable (unexpected status 503)")
+        );
+        s.request_party();
+        assert!(s.party_loading);
+        assert!(s.party_error.is_none());
+        assert!(matches!(rx.try_recv(), Ok(RiotCommand::LoadParty)));
+
+        // Party loads successfully and user opens drawers/invites.
+        evs.lock().unwrap().push(RiotEvent::PartyLoaded {
+            puuid: "self-1".into(),
+            party: Some(sample_party()),
+        });
+        s.drain_riot_events();
+        assert!(s.party.is_some());
+        s.party_manage_open = true;
+        s.party_join_open = true;
+        s.party_join_input = TextEdit::new("XYZ999");
+        s.party_invited_puuids.insert("friend-1".into());
+
+        // Transition OUT: VALORANT closes while Riot Client remains open.
+        evs.lock()
+            .unwrap()
+            .push(RiotEvent::ValorantSessionChanged { active: false });
+        s.drain_riot_events();
+        assert!(!s.party_available());
+        assert!(s.party.is_none());
+        assert!(!s.party_loading);
+        assert!(s.party_error.is_none());
+        assert!(!s.party_manage_open);
+        assert!(!s.party_join_open);
+        assert!(s.party_join_input.text.is_empty());
+        assert!(s.party_invited_puuids.is_empty());
+        // Menu phase and identity remain intact for Shop / Rank access.
+        assert_eq!(s.phase, GamePhase::Menu);
+        assert_eq!(s.self_puuid.as_deref(), Some("self-1"));
+    }
+
+    #[test]
+    fn menu_fixture_requires_an_active_session_to_show_party() {
+        let mut s = AppState::default();
+        scene_menu_party(&mut s);
+        assert!(s.party_available());
+        s.valorant_active = false;
+        assert!(!s.party_available());
     }
 }

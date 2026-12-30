@@ -341,6 +341,7 @@ fn friend_rows_card(items: &[&FriendEntry], s: &AppState, k: &Kit, m: DensityMet
         let friend_owned = (*f).clone();
         let friend_for_key = (*f).clone();
         let can_invite = s.phase == GamePhase::Menu
+            && s.party_available()
             && matches!(f.status, FriendStatus::InMenus | FriendStatus::OtherGame)
             && s.party.as_ref().is_some_and(|p| {
                 !p.is_full()

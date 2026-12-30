@@ -595,7 +595,7 @@ impl RemoteRiotClient {
         let url = format!("{}/parties/v1/players/{}", auth.glz_base(), auth.self_puuid);
         let bytes = match self.send_bytes(Method::GET, &url, auth, None).await {
             Ok(b) => b,
-            Err(RiotApiError::Status(404)) => return Ok(None),
+            Err(RiotApiError::NotFound | RiotApiError::Status(404)) => return Ok(None),
             Err(e) => return Err(e),
         };
         #[derive(Deserialize)]

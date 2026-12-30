@@ -252,6 +252,9 @@ pub enum RiotEvent {
         accepted: bool,
         error: Option<String>,
     },
+    ValorantSessionChanged {
+        active: bool,
+    },
     PartyLoaded {
         puuid: String,
         party: Option<crate::models::PartyState>,
@@ -657,6 +660,7 @@ async fn run_service_loop(
     let mut active_auth: Option<RiotSessionAuth> = None;
     let mut seasons = SeasonMetadata::default();
     let mut current_phase = GamePhase::WaitingForRiot;
+    let mut valorant_active = false;
     let mut last_queue_id = String::new();
     let mut last_core_match_id: Option<String> = None;
     let mmr_cache = MmrTtlCache::default();
@@ -706,6 +710,7 @@ async fn run_service_loop(
             session_tasks.shutdown().await;
             active_local = None;
             active_auth = None;
+            valorant_active = false;
             active_pregame_id = None;
             last_core_match_id = None;
             last_queue_id.clear();
@@ -734,6 +739,7 @@ async fn run_service_loop(
             match bootstrap_session(&local, &remote, &catalog).await {
                 Ok(BootstrapResult::RiotClientOnly { puuid, alias }) => {
                     pending_switch = None;
+                    valorant_active = false;
                     last_active_puuid = Some(puuid.clone());
                     if account_manager_enabled
                         && let Ok(raw) = platform::snapshot_riot_private_settings(Some(&puuid))
@@ -774,10 +780,12 @@ async fn run_service_loop(
                     self_riot_id,
                     season_meta,
                     initial_phase,
+                    valorant_active: initial_valorant_active,
                 }) => {
                     pending_switch = None;
                     last_active_puuid = Some(auth.self_puuid.clone());
                     auth_wait_logged = false;
+                    valorant_active = initial_valorant_active;
                     info!("connected to local Riot Client & VALORANT session");
                     seasons = season_meta;
                     dev_capture.record_phase_transition(
@@ -810,6 +818,13 @@ async fn run_service_loop(
                             track_renames,
                         );
                     }
+                    push_event(
+                        &events,
+                        &waker,
+                        RiotEvent::ValorantSessionChanged {
+                            active: initial_valorant_active,
+                        },
+                    );
                     push_event(
                         &events,
                         &waker,
@@ -1046,6 +1061,23 @@ async fn run_service_loop(
                 }
             }
             Some(cmd) = cmd_rx.recv() => {
+                if matches!(
+                    cmd,
+                    RiotCommand::LoadParty
+                        | RiotCommand::SetPartyAccessibility { .. }
+                        | RiotCommand::GeneratePartyCode { .. }
+                        | RiotCommand::DisablePartyCode { .. }
+                        | RiotCommand::JoinPartyByCode { .. }
+                        | RiotCommand::InviteFriendToParty { .. }
+                ) && (active_auth.is_none() || !valorant_active)
+                {
+                    push_event(
+                        &events,
+                        &waker,
+                        RiotEvent::ValorantSessionChanged { active: false },
+                    );
+                    continue;
+                }
                 match cmd {
                     RiotCommand::SetAccountManager(enabled) => {
                         account_manager_enabled = enabled;
@@ -1678,10 +1710,15 @@ async fn run_service_loop(
                         });
                     }
                     RiotCommand::LoadParty => {
-                        let Some(auth) = active_auth.clone() else {
-                            continue;
-                        };
+                        let Some(auth) = active_auth.clone() else { continue };
                         let Some(remote) = get_remote(&mut remote_slot) else {
+                            push_event(
+                                &events,
+                                &waker,
+                                RiotEvent::PartyFailed {
+                                    error: "Party unavailable (network client unavailable)".into(),
+                                },
+                            );
                             continue;
                         };
                         let ev = Arc::clone(&events);
@@ -1820,7 +1857,7 @@ async fn run_service_loop(
                                         },
                                     ),
                                 },
-                                Err(RiotApiError::Status(404)) => push_event(
+                                Err(RiotApiError::NotFound | RiotApiError::Status(404)) => push_event(
                                     &ev,
                                     &wk,
                                     RiotEvent::PartyFailed {
@@ -2264,7 +2301,12 @@ async fn run_service_loop(
                     };
                     auth.access_token = ent.access_token;
                     auth.entitlements_jwt = ent.token;
-                    if let Ok(sess) = remote.get_session(auth).await {
+                    let session = remote.get_session(auth).await;
+                    if let Ok(sess) = session {
+                        if !valorant_active {
+                            valorant_active = true;
+                            push_event(&events, &waker, RiotEvent::ValorantSessionChanged { active: true });
+                        }
                         match sess.loop_state.as_str() {
                             "PREGAME" => {
                                 if current_phase != GamePhase::PreGame || active_pregame_id.is_none() {
@@ -2364,7 +2406,7 @@ async fn run_service_loop(
                             }
                             _ => {
                                 active_pregame_id = None;
-                                if current_phase == GamePhase::InGame {
+                                if current_phase == GamePhase::InGame || last_core_match_id.is_some() {
                                     dev_capture.record_phase_transition(
                                         current_phase.label(),
                                         GamePhase::PostGame.label(),
@@ -2434,6 +2476,25 @@ async fn run_service_loop(
                                 }
                             }
                         }
+                    } else if valorant_active && matches!(session, Err(RiotApiError::NotFound)) {
+                        // Keep the Riot account connected. A pending match still needs finalization
+                        // when GLZ next confirms a menu session.
+                        valorant_active = false;
+                        active_pregame_id = None;
+                        push_event(&events, &waker, RiotEvent::ValorantSessionChanged { active: false });
+                        if current_phase != GamePhase::Menu {
+                            dev_capture.record_phase_transition(
+                                current_phase.label(),
+                                GamePhase::Menu.label(),
+                                Some(&auth.self_puuid),
+                            );
+                            current_phase = GamePhase::Menu;
+                            push_event(&events, &waker, RiotEvent::PhaseChanged {
+                                phase: GamePhase::Menu,
+                                self_puuid: Some(auth.self_puuid.clone()),
+                                self_riot_id: None,
+                            });
+                        }
                     }
                 }
             }
@@ -2469,6 +2530,7 @@ enum BootstrapResult {
         self_riot_id: Option<String>,
         season_meta: SeasonMetadata,
         initial_phase: GamePhase,
+        valorant_active: bool,
     },
 }
 
@@ -2517,17 +2579,33 @@ async fn bootstrap_session(
         base_url_override: None,
     };
 
-    let season_meta = remote.get_seasons(&auth).await.unwrap_or_default();
+    let (season_res, session_res, presences_res) = tokio::join!(
+        remote.get_seasons(&auth),
+        remote.get_session(&auth),
+        local.fetch_presences(),
+    );
+    let season_meta = season_res.unwrap_or_default();
 
-    // Determine initial phase from local presence or GLZ session.
+    // Determine initial phase and whether VALORANT is actively running (vs Riot Client only).
     let mut initial_phase = GamePhase::Menu;
-    if let Ok(presences) = local.fetch_presences().await {
+    let mut valorant_active = false;
+    if let Ok(sess) = session_res {
+        valorant_active = true;
+        initial_phase = match sess.loop_state.as_str() {
+            "PREGAME" => GamePhase::PreGame,
+            "INGAME" => GamePhase::InGame,
+            _ => GamePhase::Menu,
+        };
+    }
+    if let Ok(presences) = presences_res {
         for p in presences.presences {
             if p.puuid.eq_ignore_ascii_case(&auth.self_puuid)
-                && p.product == "valorant"
+                && p.product.eq_ignore_ascii_case("valorant")
+                && !is_offline_presence(&p)
                 && let Some(priv_b64) = p.private.as_deref()
                 && let Some(parsed) = parse_valorant_private_presence(priv_b64)
             {
+                valorant_active = true;
                 initial_phase = phase_from_parsed_presence(&parsed);
             }
         }
@@ -2538,6 +2616,7 @@ async fn bootstrap_session(
         self_riot_id: alias,
         season_meta,
         initial_phase,
+        valorant_active,
     })
 }
 
@@ -4173,7 +4252,11 @@ async fn load_party_with_names(
     let Some(party_id) = remote.get_player_party_id(auth).await? else {
         return Ok(None);
     };
-    let mut party = remote.get_party(auth, &party_id).await?;
+    let mut party = match remote.get_party(auth, &party_id).await {
+        Ok(party) => party,
+        Err(RiotApiError::NotFound | RiotApiError::Status(404)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
     resolve_party_member_names(remote, auth, &mut party).await;
     Ok(Some(party))
 }
@@ -4464,5 +4547,72 @@ mod tests {
             deduper.acquire("match-drop"),
             MatchFlightRole::Leader(_)
         ));
+    }
+
+    async fn spawn_party_mock_server(responses: Vec<(u16, &'static str)>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for (status, body) in responses {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let reason = match status {
+                    200 => "OK",
+                    404 => "Not Found",
+                    503 => "Service Unavailable",
+                    _ => "Error",
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(reply.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn mock_auth(base_url: String) -> RiotSessionAuth {
+        RiotSessionAuth {
+            access_token: "tok".into(),
+            entitlements_jwt: "ent".into(),
+            client_version: "release-09.04".into(),
+            client_platform: "plat".into(),
+            region: "eu".into(),
+            shard: "eu".into(),
+            self_puuid: "self-puuid".into(),
+            base_url_override: Some(base_url),
+        }
+    }
+
+    #[tokio::test]
+    async fn load_party_treats_expected_404_as_none_and_preserves_real_errors() {
+        let remote = RemoteRiotClient::new().unwrap();
+
+        // 1. Missing player party (HTTP 404) -> Ok(None), no spurious error.
+        let base_404 = spawn_party_mock_server(vec![(404, r#"{"errorCode":"PLAYER_DOES_NOT_EXIST"}"#)]).await;
+        let res = load_party_with_names(&remote, &mock_auth(base_404)).await;
+        assert_eq!(res.unwrap(), None);
+
+        // 2. Party disappeared between player lookup and party fetch (HTTP 404) -> Ok(None).
+        let base_party_404 = spawn_party_mock_server(vec![
+            (200, r#"{"CurrentPartyID":"party-gone"}"#),
+            (404, r#"{"errorCode":"PARTY_DOES_NOT_EXIST"}"#),
+        ])
+        .await;
+        let res = load_party_with_names(&remote, &mock_auth(base_party_404)).await;
+        assert_eq!(res.unwrap(), None);
+
+        // 3. Real server error (HTTP 503) -> Err(Status(503)) preserved for active VALORANT retry.
+        let base_503 = spawn_party_mock_server(vec![(503, r#"{"message":"unavailable"}"#)]).await;
+        let err = load_party_with_names(&remote, &mock_auth(base_503))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RiotApiError::Status(503)));
     }
 }

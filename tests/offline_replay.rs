@@ -23,7 +23,7 @@ use orb::models::{
     AppSettings, GamePhase, MatchOutcome, ParticipantRole, RecordedMatch, RecordedMatchPlayer,
     TeamSide,
 };
-use orb::riot::api::{RemoteRiotClient, RiotSessionAuth};
+use orb::riot::api::{RemoteRiotClient, RiotApiError, RiotSessionAuth};
 use orb::riot::local::{LocalRiotClient, LockfileData};
 use orb::riot::static_data::StaticCatalog;
 use orb::riot::{
@@ -114,6 +114,40 @@ async fn spawn_mock_http(
     });
 
     (port, handle)
+}
+
+#[tokio::test]
+async fn party_lookup_distinguishes_absence_from_service_failure() {
+    let (port, server) = spawn_mock_http(Arc::new(|path, hit| {
+        assert_eq!(path, "/parties/v1/players/self");
+        match hit {
+            1 => MockRouteResponse::status(404, "Not Found", "{}"),
+            2 => MockRouteResponse::status(503, "Service Unavailable", "{}"),
+            _ => MockRouteResponse::ok_json(json!({ "CurrentPartyID": "party-1" })),
+        }
+    }))
+    .await;
+    let remote = RemoteRiotClient::new().unwrap();
+    let auth = RiotSessionAuth {
+        access_token: "mock".into(),
+        entitlements_jwt: "mock".into(),
+        client_version: "test".into(),
+        client_platform: RiotSessionAuth::default_client_platform_b64(),
+        region: "eu".into(),
+        shard: "eu".into(),
+        self_puuid: "self".into(),
+        base_url_override: Some(format!("http://127.0.0.1:{port}")),
+    };
+    assert_eq!(remote.get_player_party_id(&auth).await.unwrap(), None);
+    assert!(matches!(
+        remote.get_player_party_id(&auth).await,
+        Err(RiotApiError::Status(503))
+    ));
+    assert_eq!(
+        remote.get_player_party_id(&auth).await.unwrap().as_deref(),
+        Some("party-1")
+    );
+    server.abort();
 }
 
 fn seed_unfinalized_match(storage: &mut Storage, match_id: &str, self_puuid: &str, riot_id: &str) {

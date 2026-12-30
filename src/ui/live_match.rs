@@ -259,6 +259,9 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 }
 
 fn view_party_card(s: &AppState, k: &Kit, m: DensityMetrics) -> Option<El> {
+    if !s.party_available() {
+        return None;
+    }
     let is_menu = s.phase == GamePhase::Menu;
     let is_read_only = matches!(s.phase, GamePhase::InQueue { .. } | GamePhase::PostGame);
     if !is_menu && !is_read_only {
