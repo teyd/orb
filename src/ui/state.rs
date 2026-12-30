@@ -39,6 +39,9 @@ pub struct ActiveWhisperState {
     pub messages: Vec<crate::models::WhisperMessage>,
     pub draft: TextEdit,
     pub loading: bool,
+    pub sending: bool,
+    pub send_error: Option<String>,
+    pub last_poll_at: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -200,6 +203,7 @@ pub struct AppState {
     pub friends_search_edit: TextEdit,
     pub friends_offline_open: bool,
     pub active_whisper: Option<ActiveWhisperState>,
+    pub whisper_drafts: HashMap<String, TextEdit>,
     pub blocked_players: Vec<crate::models::BlockedPlayer>,
     pub blocklist_status: FriendsStatus,
     pub block_input: TextEdit,
@@ -343,6 +347,7 @@ impl AppState {
             friends_search_edit: TextEdit::default(),
             friends_offline_open: false,
             active_whisper: None,
+            whisper_drafts: HashMap::new(),
             blocked_players: Vec::new(),
             blocklist_status: FriendsStatus::Idle,
             block_input: TextEdit::default(),
@@ -560,13 +565,46 @@ impl AppState {
             friend.pid.clone()
         };
         self.inspector = None;
+
+        // Re-clicking the already-open friend preserves the current draft and transcript.
+        if let Some(w) = &mut self.active_whisper
+            && w.puuid.eq_ignore_ascii_case(&friend.puuid)
+        {
+            w.cid = cid.clone();
+            w.riot_id = friend.riot_id();
+            if !self.is_fixture_scene
+                && let Some(tx) = &self.cmd_tx
+            {
+                let _ = tx.send(RiotCommand::LoadWhisper { cid });
+            }
+            return;
+        }
+
+        // Persist any non-empty draft from the previously open conversation.
+        if let Some(prev) = self.active_whisper.take() {
+            let key = prev.puuid.to_ascii_lowercase();
+            if prev.draft.text.trim().is_empty() {
+                self.whisper_drafts.remove(&key);
+            } else {
+                self.whisper_drafts.insert(key, prev.draft);
+            }
+        }
+
+        let restored_draft = self
+            .whisper_drafts
+            .remove(&friend.puuid.to_ascii_lowercase())
+            .unwrap_or_default();
+
         self.active_whisper = Some(ActiveWhisperState {
             puuid: friend.puuid.clone(),
             cid: cid.clone(),
             riot_id: friend.riot_id(),
             messages: Vec::new(),
-            draft: TextEdit::default(),
+            draft: restored_draft,
             loading: !self.is_fixture_scene,
+            sending: false,
+            send_error: None,
+            last_poll_at: 0.0,
         });
         if !self.is_fixture_scene
             && let Some(tx) = &self.cmd_tx
@@ -579,12 +617,16 @@ impl AppState {
         let Some(w) = &mut self.active_whisper else {
             return;
         };
+        if w.sending {
+            return;
+        }
         let body = w.draft.text.trim().to_string();
         if body.is_empty() {
             return;
         }
         let cid = w.cid.clone();
         w.draft = TextEdit::default();
+        w.send_error = None;
         if self.is_fixture_scene {
             w.messages.push(crate::models::WhisperMessage {
                 id: format!("local-{}", w.messages.len()),
@@ -597,6 +639,7 @@ impl AppState {
             });
             return;
         }
+        w.sending = true;
         if let Some(tx) = &self.cmd_tx {
             let _ = tx.send(RiotCommand::SendWhisper { cid, body });
         }
@@ -1768,6 +1811,36 @@ impl AppState {
                     {
                         w.messages = messages;
                         w.loading = false;
+                        w.sending = false;
+                        w.send_error = None;
+                    }
+                }
+                RiotEvent::WhisperMessageReceived(msg) => {
+                    if let Some(w) = &mut self.active_whisper
+                        && (w.cid == msg.cid
+                            || (!msg.is_self && msg.sender_puuid.eq_ignore_ascii_case(&w.puuid)))
+                    {
+                        let already = !msg.id.is_empty() && w.messages.iter().any(|m| m.id == msg.id);
+                        if !already {
+                            w.messages.push(msg.clone());
+                            w.messages.sort_by_key(|m| m.time_ms);
+                        }
+                        w.loading = false;
+                        if msg.is_self {
+                            w.sending = false;
+                            w.send_error = None;
+                        }
+                    }
+                }
+                RiotEvent::WhisperSendFailed { cid, body, error } => {
+                    if let Some(w) = &mut self.active_whisper
+                        && w.cid == cid
+                    {
+                        w.sending = false;
+                        w.send_error = Some(error);
+                        if w.draft.text.trim().is_empty() {
+                            w.draft = TextEdit::new(body);
+                        }
                     }
                 }
                 RiotEvent::BlocklistLoaded(list) => {
@@ -2871,4 +2944,85 @@ fn scene_match_history(s: &mut AppState) {
 fn scene_match_history_detail(s: &mut AppState) {
     scene_match_history(s);
     s.selected_recorded_match = Some("00000000-0000-4000-8000-000000000001:self-1".into());
+}
+
+#[cfg(test)]
+mod whisper_tests {
+    use super::*;
+    use crate::models::{FriendEntry, FriendStatus, WhisperMessage};
+    use crate::riot::RiotEvent;
+
+    fn sample_friend(puuid: &str, name: &str) -> FriendEntry {
+        FriendEntry {
+            puuid: puuid.into(),
+            pid: format!("{puuid}@eu1.pvp.net"),
+            game_name: name.into(),
+            tag_line: "EUW".into(),
+            status: FriendStatus::InMenus,
+            activity_detail: "In Lobby".into(),
+            party_info: None,
+        }
+    }
+
+    #[test]
+    fn reclicking_same_friend_preserves_draft_and_switching_restores_saved_draft() {
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        s.is_fixture_scene = true;
+        let alice = sample_friend("f-alice", "Alice");
+        let bob = sample_friend("f-bob", "Bob");
+
+        s.open_whisper(&alice);
+        s.active_whisper.as_mut().unwrap().draft = TextEdit::new("still typing this");
+        s.open_whisper(&alice);
+        assert_eq!(
+            s.active_whisper.as_ref().unwrap().draft.text,
+            "still typing this"
+        );
+
+        s.open_whisper(&bob);
+        assert!(s.active_whisper.as_ref().unwrap().draft.text.is_empty());
+
+        s.open_whisper(&alice);
+        assert_eq!(
+            s.active_whisper.as_ref().unwrap().draft.text,
+            "still typing this"
+        );
+    }
+
+    #[test]
+    fn incoming_whisper_appends_deduped_and_send_failure_restores_draft() {
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        s.is_fixture_scene = true;
+        let alice = sample_friend("f-alice", "Alice");
+        s.open_whisper(&alice);
+        let cid = s.active_whisper.as_ref().unwrap().cid.clone();
+
+        let msg = WhisperMessage {
+            id: "msg-1".into(),
+            cid: cid.clone(),
+            sender_puuid: "f-alice".into(),
+            sender_name: "Alice#EUW".into(),
+            body: "Ready to queue?".into(),
+            time_ms: 1_700_000_000_000,
+            is_self: false,
+        };
+        let evs = Arc::new(Mutex::new(Vec::new()));
+        s.events = Some(Arc::clone(&evs));
+        evs.lock().unwrap().push(RiotEvent::WhisperMessageReceived(msg.clone()));
+        evs.lock().unwrap().push(RiotEvent::WhisperMessageReceived(msg));
+        assert!(s.drain_riot_events());
+        assert_eq!(s.active_whisper.as_ref().unwrap().messages.len(), 1);
+
+        s.active_whisper.as_mut().unwrap().sending = true;
+        evs.lock().unwrap().push(RiotEvent::WhisperSendFailed {
+            cid,
+            body: "On my way!".into(),
+            error: "HTTP 503".into(),
+        });
+        assert!(s.drain_riot_events());
+        let w = s.active_whisper.as_ref().unwrap();
+        assert!(!w.sending);
+        assert_eq!(w.send_error.as_deref(), Some("HTTP 503"));
+        assert_eq!(w.draft.text, "On my way!");
+    }
 }

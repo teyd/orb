@@ -68,6 +68,22 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= s.copy_feedback.poll(now);
+    // Keep the open Whisper drawer synced with incoming messages even when only Riot Client is running.
+    if s.route == Route::Friends
+        && !s.is_fixture_scene
+        && let Some(w) = &mut s.active_whisper
+    {
+        const WHISPER_POLL_INTERVAL_SECS: f64 = 4.0;
+        if w.last_poll_at == 0.0 {
+            w.last_poll_at = now;
+        } else if now - w.last_poll_at >= WHISPER_POLL_INTERVAL_SECS {
+            w.last_poll_at = now;
+            if let Some(cmd_tx) = &s.cmd_tx {
+                let _ = cmd_tx.send(crate::riot::RiotCommand::LoadWhisper { cid: w.cid.clone() });
+            }
+        }
+        tx.wake_at(w.last_poll_at + WHISPER_POLL_INTERVAL_SECS);
+    }
     // Auto-dismiss transient non-undo toasts after 4 seconds without polling continuously.
     if s.toast_message.is_some() && s.undo_dodge.is_none() {
         match s.toast_shown_at {

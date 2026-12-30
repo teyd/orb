@@ -1,4 +1,5 @@
-use rune::{Color, El, ScrollSpec, col, el, row, text};
+use chrono::{DateTime, Local};
+use rune::{Color, El, Key, KeyEvent, ScrollSpec, col, el, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Collapsible, IconButton, IconButtonVariant, Kit,
     ScrollBar, SegmentedControl, TextInput,
@@ -325,6 +326,7 @@ fn friend_rows_card(items: &[&FriendEntry], s: &AppState, k: &Kit, m: DensityMet
         };
 
         let friend_owned = (*f).clone();
+        let friend_for_key = (*f).clone();
         card = card.child(
             row()
                 .key(format!("friend-{}", f.puuid))
@@ -333,6 +335,7 @@ fn friend_rows_card(items: &[&FriendEntry], s: &AppState, k: &Kit, m: DensityMet
                 .py(6.0)
                 .justify_between()
                 .center_y()
+                .focusable(true)
                 .fill(if selected {
                     selected_row_bg(k)
                 } else {
@@ -340,6 +343,13 @@ fn friend_rows_card(items: &[&FriendEntry], s: &AppState, k: &Kit, m: DensityMet
                 })
                 .hover(k.c.hover)
                 .on_press(move |s: &mut AppState| s.open_whisper(&friend_owned))
+                .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
+                    if ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " ") {
+                        s.open_whisper(&friend_for_key);
+                        return true;
+                    }
+                    false
+                })
                 .child(
                     row()
                         .gap(10.0)
@@ -540,10 +550,13 @@ pub fn view_whisper_panel(w: &ActiveWhisperState, k: &Kit, _m: DensityMetrics) -
         );
     } else {
         for msg in &w.messages {
-            let bubble = col()
-                .max_w(320.0)
+            let ts = DateTime::from_timestamp_millis(msg.time_ms)
+                .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string());
+            let mut bubble = col()
+                .max_w(300.0)
                 .px(10.0)
                 .py(7.0)
+                .gap(3.0)
                 .radius(k.radius.md)
                 .fill(if msg.is_self {
                     k.c.layer_03
@@ -553,9 +566,20 @@ pub fn view_whisper_panel(w: &ActiveWhisperState, k: &Kit, _m: DensityMetrics) -
                 .border(0.5, k.c.border_muted)
                 .child(
                     text(&msg.body)
+                        .wrap()
                         .font(ui_style(k, 12.5))
                         .color(k.c.text_base),
                 );
+            if let Some(time_label) = ts {
+                let ts_el = text(time_label)
+                    .font(ui_style(k, 10.5))
+                    .color(k.c.text_faint);
+                bubble = bubble.child(if msg.is_self {
+                    row().justify_end().child(ts_el)
+                } else {
+                    row().child(ts_el)
+                });
+            }
             let line = if msg.is_self {
                 row().justify_end().child(bubble)
             } else {
@@ -565,27 +589,42 @@ pub fn view_whisper_panel(w: &ActiveWhisperState, k: &Kit, _m: DensityMetrics) -
         }
     }
 
-    let composer = row()
-        .px(12.0)
-        .py(10.0)
-        .gap(8.0)
-        .center_y()
-        .child(
-            el().grow(1.0).min_w(0.0).child(
-                TextInput::new(&w.draft)
-                    .width(None)
-                    .placeholder(format!("Whisper {}…", w.riot_id))
-                    .on_edit(|s: &mut AppState| &mut s.active_whisper.as_mut().unwrap().draft)
-                    .on_submit(|s: &mut AppState, _| s.send_active_whisper())
+    let mut composer_wrap = col();
+    if let Some(err) = &w.send_error {
+        composer_wrap = composer_wrap.child(
+            el().px(12.0).pt(6.0).child(
+                text(err)
+                    .wrap()
+                    .font(ui_style(k, 11.5))
+                    .color(k.c.danger.fg),
+            ),
+        );
+    }
+    let send_label = if w.sending { "Sending…" } else { "Send" };
+    let composer = composer_wrap.child(
+        row()
+            .px(12.0)
+            .py(10.0)
+            .gap(8.0)
+            .center_y()
+            .child(
+                el().grow(1.0).min_w(0.0).child(
+                    TextInput::new(&w.draft)
+                        .width(None)
+                        .placeholder(format!("Whisper {}…", w.riot_id))
+                        .on_edit(|s: &mut AppState| &mut s.active_whisper.as_mut().unwrap().draft)
+                        .on_submit(|s: &mut AppState, _| s.send_active_whisper())
+                        .build(k),
+                ),
+            )
+            .child(
+                Button::new(send_label)
+                    .variant(ButtonVariant::Contrast)
+                    .disabled(w.sending)
+                    .on_press(|s: &mut AppState| s.send_active_whisper())
                     .build(k),
             ),
-        )
-        .child(
-            Button::new("Send")
-                .variant(ButtonVariant::Contrast)
-                .on_press(|s: &mut AppState| s.send_active_whisper())
-                .build(k),
-        );
+    );
 
     col()
         .key("whisper-panel")

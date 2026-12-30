@@ -161,6 +161,12 @@ pub enum RiotEvent {
         cid: String,
         messages: Vec<WhisperMessage>,
     },
+    WhisperMessageReceived(WhisperMessage),
+    WhisperSendFailed {
+        cid: String,
+        body: String,
+        error: String,
+    },
     BlocklistLoaded(Vec<BlockedPlayer>),
     BlocklistFailed,
     BlocklistStopped,
@@ -1304,12 +1310,26 @@ async fn run_service_loop(
                                             );
                                         }
                                     }
-                                    Err(_) => push_event(
+                                    Err(err) => push_event(
                                         &events_c,
                                         &waker_c,
-                                        RiotEvent::StatusMessage("Failed to send whisper message".into()),
+                                        RiotEvent::WhisperSendFailed {
+                                            cid,
+                                            body,
+                                            error: format!("Couldn’t send message ({err})"),
+                                        },
                                     ),
                                 }
+                            } else {
+                                push_event(
+                                    &events_c,
+                                    &waker_c,
+                                    RiotEvent::WhisperSendFailed {
+                                        cid,
+                                        body,
+                                        error: "Riot Client chat is unavailable.".into(),
+                                    },
+                                );
                             }
                         });
                     }
@@ -2242,6 +2262,7 @@ async fn run_local_ws_listener(
 
     for topic in [
         "OnJsonApiEvent_chat_v4_presences",
+        "OnJsonApiEvent_chat_v6_messages",
         "OnJsonApiEvent_riot-messaging-service_v1_message",
         "OnJsonApiEvent_rnet-lifecycle_v1_product-context-phase",
     ] {
@@ -2296,6 +2317,14 @@ async fn run_local_ws_listener(
                         );
                     }
                 }
+            }
+        }
+        if topic == "OnJsonApiEvent_chat_v6_messages"
+            && let Some(raw_msgs) = arr.pointer("/2/data/messages")
+            && let Ok(msgs) = serde_json::from_value::<Vec<local::LocalChatMessage>>(raw_msgs.clone())
+        {
+            for mapped in map_whisper_messages(msgs, &auth.self_puuid) {
+                push_event(&events, &waker, RiotEvent::WhisperMessageReceived(mapped));
             }
         }
         let _ = (&remote, &seasons, &storage, track_renames);
