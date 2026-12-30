@@ -5,6 +5,13 @@
 - Migrate auto-updates and Windows release packaging from Velopack + `.NET 10` to official pure-Rust **`rune-update`** (`.tar.zst` bundles + `latest.json` GitHub Releases feed).
 - Replace C `zstd` (`zstd-sys`) and the custom Win32 directory watcher with official **`rune-zstd`** and **`rune-fs-watch`**, and add an opt-in **`perf-monitor`** feature (`rune-perf-monitor`).
 
+### fixes
+
+- Hide party controls when only Riot Client is open. An absent party no longer shows a 404 warning.
+- Keep the tag and all whisper actions visible for long Riot IDs. Hover over the name to see the full ID.
+- Group mobile-only friends under Offline and show the active game when a friend has multiple presences.
+- Resolve a full Riot ID to a unique PUUID before blocking. Keep the entered ID if the request fails and prevent duplicate submissions.
+
 ## Orb 0.9.3
 
 ### new

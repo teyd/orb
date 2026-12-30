@@ -24,8 +24,11 @@
   - `subject` -> local player's immutable `puuid`
   - *Note:* During Riot Client startup, returns `400`/`500` (`"Entitlements token is not ready yet"` / `"RPC_ERROR"`); retry with backoff.
 - `GET /player-account/aliases/v1/active` -> `{ active, game_name, tag_line, created_datetime }` (works even when only Riot Client is running).
+- `GET /player-account/aliases/v1/lookup?gameName=...&tagLine=...` returns an array of `{ alias: { game_name, tag_line }, puuid }`. Encode each query value and require a unique match for the full Riot ID before blocking. Cached aliases can belong to a different player after a rename.
+- `POST /chat/v4/blocked` uses `ChatBlockPid` in the client's `GET /swagger/v3/openapi.json`. Orb sends `{"puuid":"<resolved PUUID>"}`. The documented success response is HTTP 204 with no body. Refresh with `GET /chat/v4/blocked`. The friend request fields `game_name` and `game_tag` do not identify a block target.
 - `GET /chat/v4/presences` -> `{ presences: [...] }`
   - `product` can be `"valorant"`, `"riot_client"`, `"league_of_legends"`, `"bacon"`, etc. — parse with a string/fallback variant.
+  - A player can have multiple records. Group by PUUID and prefer an active game over the launcher. Orb groups mobile-only and offline records under Offline.
   - `private` is Base64 JSON only when `product == "valorant"` and non-empty.
   - **Defensive `sessionLoopState` extraction** (Riot alternates between flat and nested JSON):
     ```text
