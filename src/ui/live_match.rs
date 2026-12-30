@@ -1,6 +1,7 @@
 use rune::{Color, El, ScrollSpec, SurfaceFit, col, el, icon, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, IconButton, IconButtonVariant, Kit, ScrollBar,
+    SegmentedControl, TextInput,
 };
 use rune_theme_opencode::icons as oc_icons;
 
@@ -247,7 +248,400 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         );
     }
 
-    root.child(self_card).child(last_match_section)
+    root = root.child(self_card);
+    if let Some(strip) = crate::ui::theme::penalties_strip(s, k, None) {
+        root = root.child(strip);
+    }
+    if let Some(party_card) = view_party_card(s, k, m) {
+        root = root.child(party_card);
+    }
+    root.child(last_match_section)
+}
+
+fn view_party_card(s: &AppState, k: &Kit, m: DensityMetrics) -> Option<El> {
+    let is_menu = s.phase == GamePhase::Menu;
+    let is_read_only = matches!(s.phase, GamePhase::InQueue { .. } | GamePhase::PostGame);
+    if !is_menu && !is_read_only {
+        return None;
+    }
+
+    if s.party_loading && s.party.is_none() {
+        return Some(
+            row()
+                .key("party-card")
+                .fill(k.c.layer_01)
+                .border(0.5, k.c.border_muted)
+                .radius(k.radius.lg)
+                .px(m.page_inset)
+                .py(10.0)
+                .child(
+                    text("Loading party…")
+                        .font(ui_style(k, 12.5))
+                        .color(k.c.text_muted),
+                ),
+        );
+    }
+
+    if s.party.is_none() {
+        if let Some(err) = &s.party_error {
+            return Some(
+                row()
+                    .key("party-card")
+                    .fill(k.c.layer_01)
+                    .border(0.5, k.c.border_muted)
+                    .radius(k.radius.lg)
+                    .px(m.page_inset)
+                    .py(10.0)
+                    .justify_between()
+                    .center_y()
+                    .child(text(err).font(ui_style(k, 12.5)).color(k.c.text_muted))
+                    .child(
+                        Button::new("Retry")
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(|s: &mut AppState| s.request_party())
+                            .build(k),
+                    ),
+            );
+        }
+        return None;
+    }
+
+    let party = s.party.as_ref()?;
+    let count = party.members.len();
+    let ready = party.ready_count();
+    let summary = if let Some(max) = party.max_size {
+        if party.is_full() {
+            format!("Party {count}/{max} · Party full")
+        } else if count > 1 {
+            format!("Party {count}/{max} · {ready} ready")
+        } else {
+            format!("Party {count}/{max}")
+        }
+    } else if count > 1 {
+        format!("Party {count} · {ready} ready")
+    } else {
+        format!("Party {count}")
+    };
+
+    let mut header_right = row().gap(8.0).center_y();
+    if let Some(acc) = party.accessibility {
+        header_right = header_right.child(
+            text(acc.label())
+                .font(ui_style(k, 12.0))
+                .color(k.c.text_faint),
+        );
+    }
+    if is_menu {
+        header_right = header_right.child(
+            Button::new(if s.party_join_open { "Cancel join" } else { "Join by code" })
+                .variant(ButtonVariant::Ghost)
+                .press_on_return(true)
+                .on_press(|s: &mut AppState| {
+                    s.party_join_open = !s.party_join_open;
+                    s.party_join_confirm_leave = false;
+                    s.party_error = None;
+                })
+                .build(k),
+        );
+    }
+    header_right = header_right.child(
+        Button::new(if s.party_manage_open { "Done" } else { "Manage" })
+            .variant(ButtonVariant::Neutral)
+            .press_on_return(true)
+            .on_press(|s: &mut AppState| s.party_manage_open = !s.party_manage_open)
+            .build(k),
+    );
+
+    let mut card = col()
+        .key("party-card")
+        .fill(k.c.layer_01)
+        .border(0.5, k.c.border_muted)
+        .radius(k.radius.lg)
+        .px(m.page_inset)
+        .py(10.0)
+        .gap(10.0)
+        .child(
+            row()
+                .justify_between()
+                .center_y()
+                .gap(12.0)
+                .child(
+                    text(summary)
+                        .font(ui_medium_style(k, 13.0))
+                        .color(k.c.text_base),
+                )
+                .child(header_right),
+        );
+
+    if s.party_join_open && is_menu {
+        let mut join_row = row()
+            .gap(8.0)
+            .center_y()
+            .child(
+                el().grow(1.0).min_w(0.0).child(
+                    TextInput::new(&s.party_join_input)
+                        .label("Party code")
+                        .width(None)
+                        .placeholder("Party code or orb://join/…")
+                        .on_edit(|s: &mut AppState| &mut s.party_join_input)
+                        .on_submit(|s: &mut AppState, _| s.submit_join_party_by_code(false))
+                        .build(k)
+                        .key("party-join-input"),
+                ),
+            );
+        if s.party_join_confirm_leave {
+            join_row = join_row.child(
+                Button::new("Leave and join")
+                    .variant(ButtonVariant::Contrast)
+                    .disabled(s.party_busy)
+                    .press_on_return(true)
+                    .on_press(|s: &mut AppState| s.submit_join_party_by_code(true))
+                    .build(k),
+            );
+        } else {
+            join_row = join_row.child(
+                Button::new(if s.party_busy { "Joining…" } else { "Join" })
+                    .variant(ButtonVariant::Contrast)
+                    .disabled(s.party_busy)
+                    .press_on_return(true)
+                    .on_press(|s: &mut AppState| s.submit_join_party_by_code(false))
+                    .build(k),
+            );
+        }
+        let mut join_box = col().gap(6.0).child(join_row);
+        if s.party_join_confirm_leave {
+            join_box = join_box.child(
+                text("You are in a party with other players. Confirm to leave it and join the new code.")
+                    .wrap()
+                    .font(ui_style(k, 12.0))
+                    .color(k.c.warning.fg),
+            );
+        }
+        if let Some(err) = &s.party_error {
+            join_box = join_box.child(
+                text(err)
+                    .wrap()
+                    .font(ui_style(k, 12.0))
+                    .color(k.c.danger.fg),
+            );
+        }
+        card = card.child(el().h(0.5).fill(k.c.border_muted)).child(join_box);
+    }
+
+    if s.party_manage_open {
+        card = card.child(el().h(0.5).fill(k.c.border_muted));
+
+        // 1. Members list
+        let mut members_col = col().gap(4.0);
+        for mem in &party.members {
+            let masked = s.settings.streamer_mode
+                && !mem.is_self
+                && (mem.incognito != Some(false) || mem.riot_id.is_none());
+            let name = if masked {
+                "Hidden".to_string()
+            } else {
+                mem.riot_id
+                    .clone()
+                    .or_else(|| s.player_name(&mem.puuid, None))
+                    .unwrap_or_else(|| if mem.is_self { "You".into() } else { "Player".into() })
+            };
+            let mut left = row()
+                .gap(6.0)
+                .center_y()
+                .min_w(0.0)
+                .shrink()
+                .child(
+                    text(name)
+                        .min_w(0.0)
+                        .shrink()
+                        .truncate()
+                        .font(ui_medium_style(k, 12.5))
+                        .color(if masked { k.c.text_muted } else { k.c.text_base }),
+                );
+            if mem.is_self {
+                left = left.child(text("You").font(ui_style(k, 11.0)).color(k.c.text_accent));
+            }
+            if mem.is_leader {
+                left = left.child(Badge::new("Leader").variant(BadgeVariant::Subtle).build(k));
+            }
+            let ready_str = match mem.is_ready {
+                Some(true) => ("Ready", k.c.success.fg),
+                Some(false) => ("Not ready", k.c.text_faint),
+                None => ("—", k.c.text_faint),
+            };
+            members_col = members_col.child(
+                row()
+                    .h(32.0)
+                    .justify_between()
+                    .center_y()
+                    .child(left)
+                    .child(text(ready_str.0).font(ui_style(k, 12.0)).color(ready_str.1)),
+            );
+        }
+        card = card.child(members_col);
+
+        // 2. Access & Invite Code (Menu only)
+        if is_menu {
+            if let Some(acc) = party.accessibility {
+                let party_id = party.party_id.clone();
+                let access_right = if party.can_manage {
+                    let idx = usize::from(acc == crate::models::PartyAccessibility::Open);
+                    SegmentedControl::new(&["Closed", "Open"], Some(idx))
+                        .key("party-access-seg")
+                        .label("Party access")
+                        .fit()
+                        .no_focus_follows()
+                        .on_pick(move |s: &mut AppState, picked: usize, _| {
+                            let next = if picked == 1 {
+                                crate::models::PartyAccessibility::Open
+                            } else {
+                                crate::models::PartyAccessibility::Closed
+                            };
+                            if let Some(p) = &mut s.party {
+                                p.accessibility = Some(next);
+                            }
+                            if !s.is_fixture_scene
+                                && let Some(tx) = &s.cmd_tx
+                            {
+                                s.party_busy = true;
+                                let _ = tx.send(RiotCommand::SetPartyAccessibility {
+                                    party_id: party_id.clone(),
+                                    accessibility: next,
+                                });
+                            }
+                        })
+                        .build(k)
+                } else {
+                    text(acc.label())
+                        .font(ui_style(k, 12.0))
+                        .color(k.c.text_muted)
+                };
+                card = card.child(
+                    row()
+                        .justify_between()
+                        .center_y()
+                        .child(
+                            text("Party access")
+                                .font(ui_style(k, 12.5))
+                                .color(k.c.text_muted),
+                        )
+                        .child(access_right),
+                );
+            }
+
+            // 3. Party Invite Code
+            let party_id_gen = party.party_id.clone();
+            let party_id_dis = party.party_id.clone();
+            let code_row = if let Some(code) = &party.invite_code {
+                let shown = if s.settings.streamer_mode {
+                    "••••••".to_string()
+                } else {
+                    code.clone()
+                };
+                let raw_code = code.clone();
+                let link_code = format!("orb://join/{code}");
+                let mut actions = row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(crate::ui::theme::copy_button(
+                        k,
+                        s,
+                        crate::ui::theme::CopyTarget::PartyCode,
+                        "Copy code",
+                        move || raw_code.clone(),
+                    ))
+                    .child(crate::ui::theme::copy_button(
+                        k,
+                        s,
+                        crate::ui::theme::CopyTarget::PartyLink,
+                        "Copy link",
+                        move || link_code.clone(),
+                    ));
+                if party.can_manage {
+                    actions = actions.child(
+                        Button::new("Disable code")
+                            .variant(ButtonVariant::Ghost)
+                            .disabled(s.party_busy)
+                            .press_on_return(true)
+                            .on_press(move |s: &mut AppState| {
+                                if s.is_fixture_scene {
+                                    if let Some(p) = &mut s.party {
+                                        p.invite_code = None;
+                                    }
+                                    return;
+                                }
+                                if let Some(tx) = &s.cmd_tx {
+                                    s.party_busy = true;
+                                    let _ = tx.send(RiotCommand::DisablePartyCode {
+                                        party_id: party_id_dis.clone(),
+                                    });
+                                }
+                            })
+                            .build(k),
+                    );
+                }
+                row()
+                    .justify_between()
+                    .center_y()
+                    .gap(10.0)
+                    .child(
+                        row()
+                            .gap(8.0)
+                            .center_y()
+                            .child(
+                                text("Party code")
+                                    .font(ui_style(k, 12.5))
+                                    .color(k.c.text_muted),
+                            )
+                            .child(
+                                text(shown)
+                                    .font(crate::ui::theme::mono_style(k, 12.5))
+                                    .color(k.c.text_base),
+                            ),
+                    )
+                    .child(actions)
+            } else if party.can_manage {
+                row()
+                    .justify_between()
+                    .center_y()
+                    .child(
+                        text("Party code")
+                            .font(ui_style(k, 12.5))
+                            .color(k.c.text_muted),
+                    )
+                    .child(
+                        Button::new(if s.party_busy { "Generating…" } else { "Generate code" })
+                            .variant(ButtonVariant::Neutral)
+                            .disabled(s.party_busy)
+                            .press_on_return(true)
+                            .on_press(move |s: &mut AppState| {
+                                if s.is_fixture_scene {
+                                    if let Some(p) = &mut s.party {
+                                        p.invite_code = Some("ORB42X".into());
+                                    }
+                                    return;
+                                }
+                                if let Some(tx) = &s.cmd_tx {
+                                    s.party_busy = true;
+                                    let _ = tx.send(RiotCommand::GeneratePartyCode {
+                                        party_id: party_id_gen.clone(),
+                                    });
+                                }
+                            })
+                            .build(k),
+                    )
+            } else {
+                row().child(
+                    text("No active party code")
+                        .font(ui_style(k, 12.0))
+                        .color(k.c.text_faint),
+                )
+            };
+            card = card.child(code_row);
+        }
+    }
+
+    Some(card)
 }
 
 fn view_map_banner(

@@ -311,6 +311,8 @@ pub enum CopyTarget {
     Config,
     DiagnosticsPrompt,
     ConfigPrompt,
+    PartyCode,
+    PartyLink,
     Inspector(String),
     Roster(String),
 }
@@ -361,7 +363,18 @@ pub fn copy_button(
     if matches!(target, CopyTarget::Manifest) && s.catalog.manifest_id.is_empty() {
         return el();
     }
-    let labeled = matches!(target, CopyTarget::DiagnosticsPrompt | CopyTarget::ConfigPrompt);
+    let labeled = matches!(
+        target,
+        CopyTarget::DiagnosticsPrompt
+            | CopyTarget::ConfigPrompt
+            | CopyTarget::PartyCode
+            | CopyTarget::PartyLink
+    );
+    let fixed_w = match target {
+        CopyTarget::DiagnosticsPrompt | CopyTarget::ConfigPrompt => Some(196.0),
+        CopyTarget::PartyCode | CopyTarget::PartyLink => Some(104.0),
+        _ => None,
+    };
     let copied = s.copy_feedback.target.as_ref() == Some(&target);
     let copy = move |s: &mut super::state::AppState, tx: &mut Tx| {
         let value = payload();
@@ -386,12 +399,12 @@ pub fn copy_button(
         }
     };
     if labeled && copied {
-        return rune_kit::Button::new("Copied")
+        let b = rune_kit::Button::new("Copied")
             .variant(ButtonVariant::Neutral)
             .help("Copied to clipboard")
             .on_press(copy)
-            .build(k)
-            .w(196.0);
+            .build(k);
+        return if let Some(w) = fixed_w { b.w(w) } else { b };
     }
     let button = CopyButton::on_press_tx(copy)
         .icon(&oc_icons::COPY)
@@ -405,7 +418,7 @@ pub fn copy_button(
         .copied_label("Copied")
         .copied_help("Copied to clipboard")
         .build(k);
-    if labeled { button.w(196.0) } else { button }
+    if let Some(w) = fixed_w { button.w(w) } else { button }
 }
 
 /// Calm, centered empty/disconnected state block shared across Live Match, Friends, and Shop.

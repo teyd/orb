@@ -6,12 +6,12 @@ use rune_kit::{
 };
 use rune_theme_opencode::icons as oc_icons;
 
-use crate::models::{FriendEntry, FriendStatus, GamePhase};
+use crate::models::{FriendEntry, FriendRequestDirection, FriendStatus, GamePhase};
 use crate::riot::RiotCommand;
 use crate::ui::state::{ActiveWhisperState, AppState, FriendsStatus};
 use crate::ui::theme::{
-    DensityMetrics, ICON_FRIENDS, disconnected_state_block, selected_row_bg, ui_medium_style,
-    ui_style,
+    DensityMetrics, ICON_FRIENDS, ICON_HISTORY, disconnected_state_block, selected_row_bg,
+    ui_medium_style, ui_style,
 };
 
 pub(super) fn chat_unavailable(s: &AppState, k: &Kit, m: DensityMetrics, blocklist: bool) -> El {
@@ -100,6 +100,64 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             ));
     }
 
+    if s.friend_requests_open {
+        return view_friend_requests(s, k, m);
+    }
+
+    let incoming_count = s
+        .friend_requests
+        .iter()
+        .filter(|r| r.direction == FriendRequestDirection::Incoming)
+        .count();
+    let requests_label = if incoming_count > 0 {
+        format!("Requests ({incoming_count})")
+    } else {
+        "Requests".to_string()
+    };
+
+    let toolbar = row()
+        .justify_between()
+        .center_y()
+        .gap(8.0)
+        .child(
+            el().grow(1.0).min_w(0.0).max_w(320.0).child(
+                TextInput::new(&s.friends_search_edit)
+                    .label("Search friends")
+                    .width(None)
+                    .placeholder("Search friends…")
+                    .on_edit(|s: &mut AppState| &mut s.friends_search_edit)
+                    .build(k)
+                    .key("search-friends"),
+            ),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    Button::new(requests_label)
+                        .variant(ButtonVariant::Neutral)
+                        .press_on_return(true)
+                        .on_press(|s: &mut AppState| {
+                            s.friend_requests_open = true;
+                            s.friend_request_error = None;
+                            s.request_friend_requests();
+                        })
+                        .build(k)
+                        .key("friends-requests-btn"),
+                )
+                .child(
+                    Button::new("Refresh")
+                        .variant(ButtonVariant::Ghost)
+                        .press_on_return(true)
+                        .on_press(|s: &mut AppState| {
+                            s.request_friends();
+                            s.request_friend_requests();
+                        })
+                        .build(k),
+                ),
+        );
+
     if s.friends.is_empty() {
         let (title, desc, actions) = match s.friends_status {
             FriendsStatus::ChatStopped | FriendsStatus::ChatUnavailable => {
@@ -121,14 +179,9 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 ],
             ),
             FriendsStatus::Loaded => (
-                "No friends returned",
-                "If you expected friends here, check Riot chat and refresh.",
-                vec![
-                    Button::new("Refresh")
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(|s: &mut AppState| s.request_friends())
-                        .build(k),
-                ],
+                "No friends yet",
+                "Open Requests above to add a friend by Name#TAG.",
+                Vec::new(),
             ),
             FriendsStatus::Idle => (
                 "Connect to Riot Client",
@@ -146,6 +199,8 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             .grow(1.0)
             .min_h(0.0)
             .padding(m.page_inset)
+            .gap(m.group_gap)
+            .child(toolbar)
             .child(disconnected_state_block(k, &ICON_FRIENDS, title, desc, actions));
     }
 
@@ -189,24 +244,7 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .scroll(ScrollSpec::default())
         .padding(m.page_inset)
         .gap(m.group_gap)
-        .child(
-            row()
-                .justify_between()
-                .center_y()
-                .child(
-                    TextInput::new(&s.friends_search_edit)
-                        .width(Some(280.0))
-                        .placeholder("Search friends…")
-                        .on_edit(|s: &mut AppState| &mut s.friends_search_edit)
-                        .build(k),
-                )
-                .child(
-                    Button::new("Refresh")
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(|s: &mut AppState| s.request_friends())
-                        .build(k),
-                ),
-        );
+        .child(toolbar);
 
     if filtered.is_empty() {
         return content.child(
@@ -302,54 +340,356 @@ fn friend_rows_card(items: &[&FriendEntry], s: &AppState, k: &Kit, m: DensityMet
 
         let friend_owned = (*f).clone();
         let friend_for_key = (*f).clone();
-        card = card.child(
-            row()
-                .key(format!("friend-{}", f.puuid))
-                .min_h(m.roster_row_h)
-                .px(m.cell_inset)
-                .py(6.0)
-                .justify_between()
-                .center_y()
-                .focusable(true)
-                .fill(if selected {
-                    selected_row_bg(k)
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover(k.c.hover)
-                .on_press(move |s: &mut AppState| s.open_whisper(&friend_owned))
-                .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
-                    if ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " ") {
-                        s.open_whisper(&friend_for_key);
-                        return true;
-                    }
-                    false
-                })
-                .child(
-                    row()
-                        .gap(10.0)
-                        .center_y()
-                        .child(dot)
-                        .child(
-                            text(&f.game_name)
-                                .font(ui_medium_style(k, 13.0))
-                                .color(k.c.text_base),
-                        )
-                        .child(
-                            text(format!("#{}", f.tag_line))
-                                .font(ui_style(k, 12.0))
-                                .color(k.c.text_faint),
-                        ),
-                )
-                .child(
-                    Badge::new(&f.activity_detail)
-                        .variant(pill_variant)
+        let can_invite = s.phase == GamePhase::Menu
+            && matches!(f.status, FriendStatus::InMenus | FriendStatus::OtherGame)
+            && s.party.as_ref().is_some_and(|p| {
+                !p.is_full()
+                    && !p
+                        .members
+                        .iter()
+                        .any(|mem| mem.puuid.eq_ignore_ascii_case(&f.puuid))
+            });
+        let puuid_low = f.puuid.to_ascii_lowercase();
+        let is_inviting = s.party_inviting_puuids.contains(&puuid_low);
+        let is_invited = s.party_invited_puuids.contains(&puuid_low);
+
+        let primary_row = row()
+            .key(format!("friend-{}", f.puuid))
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(m.roster_row_h)
+            .px(m.cell_inset)
+            .py(6.0)
+            .justify_between()
+            .center_y()
+            .focusable(true)
+            .on_press(move |s: &mut AppState| s.open_whisper(&friend_owned))
+            .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
+                if ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " ") {
+                    s.open_whisper(&friend_for_key);
+                    return true;
+                }
+                false
+            })
+            .child(
+                row()
+                    .gap(10.0)
+                    .center_y()
+                    .min_w(0.0)
+                    .shrink()
+                    .child(dot)
+                    .child(
+                        text(&f.game_name)
+                            .min_w(0.0)
+                            .shrink()
+                            .truncate()
+                            .font(ui_medium_style(k, 13.0))
+                            .color(k.c.text_base),
+                    )
+                    .child(
+                        text(format!("#{}", f.tag_line))
+                            .font(ui_style(k, 12.0))
+                            .color(k.c.text_faint),
+                    ),
+            )
+            .child(
+                Badge::new(&f.activity_detail)
+                    .variant(pill_variant)
+                    .build(k),
+            );
+
+        let mut outer = row()
+            .center_y()
+            .fill(if selected {
+                selected_row_bg(k)
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover(k.c.hover)
+            .child(primary_row);
+
+        if can_invite {
+            let friend_inv = (*f).clone();
+            let inv_label = if is_inviting {
+                "Sending…"
+            } else if is_invited {
+                "Invited"
+            } else {
+                "Invite"
+            };
+            outer = outer.child(
+                el().pr(m.cell_inset).child(
+                    Button::new(inv_label)
+                        .variant(ButtonVariant::Ghost)
+                        .disabled(is_inviting || is_invited)
+                        .press_on_return(true)
+                        .on_press(move |s: &mut AppState| s.invite_friend_to_party(&friend_inv))
                         .build(k),
                 ),
-        );
+            );
+        }
+
+        card = card.child(outer);
     }
 
     card
+}
+
+fn view_friend_requests(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
+    let header = row()
+        .justify_between()
+        .center_y()
+        .child(
+            Button::new("Back to friends")
+                .icon(&oc_icons::ARROW_LEFT)
+                .variant(ButtonVariant::Ghost)
+                .press_on_return(true)
+                .on_press(|s: &mut AppState| s.friend_requests_open = false)
+                .build(k),
+        )
+        .child(
+            Button::new("Refresh")
+                .variant(ButtonVariant::Ghost)
+                .press_on_return(true)
+                .on_press(|s: &mut AppState| s.request_friend_requests())
+                .build(k),
+        );
+
+    let mut add_box = col()
+        .fill(k.c.layer_01)
+        .border(0.5, k.c.border_muted)
+        .radius(k.radius.lg)
+        .px(m.cell_inset + 4.0)
+        .py(10.0)
+        .gap(6.0)
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    el().grow(1.0).min_w(0.0).child(
+                        TextInput::new(&s.friend_request_input)
+                            .label("Add friend")
+                            .width(None)
+                            .placeholder("Name#TAG")
+                            .on_edit(|s: &mut AppState| &mut s.friend_request_input)
+                            .on_submit(|s: &mut AppState, _| s.submit_friend_request())
+                            .build(k)
+                            .key("add-friend-input"),
+                    ),
+                )
+                .child(
+                    Button::new(if s.friend_request_sending {
+                        "Sending…"
+                    } else {
+                        "Send request"
+                    })
+                    .variant(ButtonVariant::Contrast)
+                    .disabled(s.friend_request_sending)
+                    .press_on_return(true)
+                    .on_press(|s: &mut AppState| s.submit_friend_request())
+                    .build(k),
+                ),
+        );
+    if let Some(err) = &s.friend_request_error {
+        add_box = add_box.child(
+            text(err)
+                .wrap()
+                .font(ui_style(k, 12.0))
+                .color(k.c.danger.fg),
+        );
+    }
+
+    let incoming: Vec<&crate::models::FriendRequest> = s
+        .friend_requests
+        .iter()
+        .filter(|r| r.direction == FriendRequestDirection::Incoming)
+        .collect();
+    let outgoing: Vec<&crate::models::FriendRequest> = s
+        .friend_requests
+        .iter()
+        .filter(|r| r.direction == FriendRequestDirection::Outgoing)
+        .collect();
+
+    let mut page = col()
+        .key("friend-requests-view")
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .padding(m.page_inset)
+        .gap(m.group_gap)
+        .child(header)
+        .child(add_box);
+
+    if s.friend_requests_status == FriendsStatus::Loading && s.friend_requests.is_empty() {
+        page = page.child(
+            el().fill(k.c.layer_01)
+                .border(0.5, k.c.border_muted)
+                .radius(k.radius.lg)
+                .padding(m.page_inset)
+                .child(
+                    text("Loading requests…")
+                        .font(ui_style(k, 13.0))
+                        .color(k.c.text_muted),
+                ),
+        );
+    } else if incoming.is_empty() && outgoing.is_empty() {
+        page = page.child(
+            el().fill(k.c.layer_01)
+                .border(0.5, k.c.border_muted)
+                .radius(k.radius.lg)
+                .padding(m.page_inset)
+                .child(
+                    text("No pending requests.")
+                        .font(ui_style(k, 13.0))
+                        .color(k.c.text_muted),
+                ),
+        );
+    } else {
+        if !incoming.is_empty() {
+            let mut card = col()
+                .fill(k.c.layer_01)
+                .border(0.5, k.c.border_muted)
+                .radius(k.radius.lg)
+                .clip_soft(0.0);
+            for (idx, req) in incoming.iter().enumerate() {
+                if idx > 0 {
+                    card = card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                }
+                let busy = s.friend_request_pending_pids.contains(&req.pid);
+                let req_acc = (*req).clone();
+                let pid_dec = req.pid.clone();
+                card = card.child(
+                    row()
+                        .min_h(m.roster_row_h)
+                        .px(m.cell_inset)
+                        .py(6.0)
+                        .justify_between()
+                        .center_y()
+                        .gap(10.0)
+                        .child(
+                            row()
+                                .min_w(0.0)
+                                .shrink()
+                                .center_y()
+                                .child(
+                                    text(&req.game_name)
+                                        .min_w(0.0)
+                                        .shrink()
+                                        .truncate()
+                                        .font(ui_medium_style(k, 13.0))
+                                        .color(k.c.text_base),
+                                )
+                                .child(
+                                    text(format!("#{}", req.tag_line))
+                                        .font(ui_style(k, 12.0))
+                                        .color(k.c.text_faint),
+                                ),
+                        )
+                        .child(
+                            row()
+                                .gap(8.0)
+                                .center_y()
+                                .child(
+                                    Button::new("Accept")
+                                        .variant(ButtonVariant::Neutral)
+                                        .disabled(busy)
+                                        .press_on_return(true)
+                                        .on_press(move |s: &mut AppState| {
+                                            s.accept_friend_request(&req_acc);
+                                        })
+                                        .build(k),
+                                )
+                                .child(
+                                    Button::new("Decline")
+                                        .variant(ButtonVariant::Ghost)
+                                        .disabled(busy)
+                                        .press_on_return(true)
+                                        .on_press(move |s: &mut AppState| {
+                                            s.delete_friend_request(&pid_dec);
+                                        })
+                                        .build(k),
+                                ),
+                        ),
+                );
+            }
+            page = page.child(
+                col()
+                    .gap(6.0)
+                    .child(
+                        text(format!("Incoming ({})", incoming.len()))
+                            .font(ui_medium_style(k, 12.0))
+                            .color(k.c.text_muted),
+                    )
+                    .child(card),
+            );
+        }
+
+        if !outgoing.is_empty() {
+            let mut card = col()
+                .fill(k.c.layer_01)
+                .border(0.5, k.c.border_muted)
+                .radius(k.radius.lg)
+                .clip_soft(0.0);
+            for (idx, req) in outgoing.iter().enumerate() {
+                if idx > 0 {
+                    card = card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                }
+                let busy = s.friend_request_pending_pids.contains(&req.pid);
+                let pid_cancel = req.pid.clone();
+                card = card.child(
+                    row()
+                        .min_h(m.roster_row_h)
+                        .px(m.cell_inset)
+                        .py(6.0)
+                        .justify_between()
+                        .center_y()
+                        .gap(10.0)
+                        .child(
+                            row()
+                                .min_w(0.0)
+                                .shrink()
+                                .center_y()
+                                .child(
+                                    text(&req.game_name)
+                                        .min_w(0.0)
+                                        .shrink()
+                                        .truncate()
+                                        .font(ui_medium_style(k, 13.0))
+                                        .color(k.c.text_base),
+                                )
+                                .child(
+                                    text(format!("#{}", req.tag_line))
+                                        .font(ui_style(k, 12.0))
+                                        .color(k.c.text_faint),
+                                ),
+                        )
+                        .child(
+                            Button::new("Cancel")
+                                .variant(ButtonVariant::Ghost)
+                                .disabled(busy)
+                                .press_on_return(true)
+                                .on_press(move |s: &mut AppState| {
+                                    s.delete_friend_request(&pid_cancel);
+                                })
+                                .build(k),
+                        ),
+                );
+            }
+            page = page.child(
+                col()
+                    .gap(6.0)
+                    .child(
+                        text(format!("Outgoing ({})", outgoing.len()))
+                            .font(ui_medium_style(k, 12.0))
+                            .color(k.c.text_muted),
+                    )
+                    .child(card),
+            );
+        }
+    }
+
+    page.scroll_bar(k)
 }
 
 /// Right-side Whisper chat drawer shown when a friend is selected on the Friends page.
@@ -392,10 +732,21 @@ pub fn view_whisper_panel(w: &ActiveWhisperState, k: &Kit, _m: DensityMetrics) -
                         .build(k),
                 )
                 .child(
+                    IconButton::new(&ICON_HISTORY)
+                        .variant(IconButtonVariant::GhostMuted)
+                        .label("View encounters")
+                        .help("View local encounters")
+                        .press_on_return(true)
+                        .on_press(|s: &mut AppState| s.open_whisper_inspector())
+                        .build(k)
+                        .key("whisper-encounters"),
+                )
+                .child(
                     IconButton::new(&oc_icons::CLOSE)
                         .variant(IconButtonVariant::GhostMuted)
                         .label("Close whisper chat")
                         .help("Close (Esc)")
+                        .press_on_return(true)
                         .on_press(|s: &mut AppState| s.active_whisper = None)
                         .build(k),
                 ),
