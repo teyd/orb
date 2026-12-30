@@ -52,6 +52,7 @@ fn sample_catalog_with_custom_entries() -> StaticCatalog {
     cat
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sample_match(
     id: &str,
     map_id: &str,

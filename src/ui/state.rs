@@ -2714,8 +2714,10 @@ fn rank_batch_preserves_match_identity_and_final_results() {
     assert_eq!(state.recorded_matches[0].players[0].recorded_rr, Some(42));
 }
 
+pub type SceneEntry = (&'static str, fn(&mut AppState));
+
 /// Deterministic synthetic scenes for headless `--scene <name> --snap <file.png>` verification.
-pub static SCENES: &[(&str, fn(&mut AppState))] = &[
+pub static SCENES: &[SceneEntry] = &[
     ("waiting", scene_waiting),
     ("menu", scene_menu),
     ("riot_client_only", |s| {

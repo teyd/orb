@@ -412,7 +412,7 @@ fn assert_v1_seed_intact(conn: &Connection) {
     let settings: AppSettings = serde_json::from_str(&settings_json).expect("parse settings");
     assert_eq!(settings.match_history_depth, 20);
 
-    let account: (
+    type AccountRow = (
         String,
         String,
         String,
@@ -425,7 +425,8 @@ fn assert_v1_seed_intact(conn: &Connection) {
         i64,
         i64,
         i64,
-    ) = conn
+    );
+    let account: AccountRow = conn
         .query_row(
             "SELECT game_name, tag_line, region, shard, account_level, current_tier,
                     current_rr, peak_tier, session_blob_dpapi, session_saved_at,

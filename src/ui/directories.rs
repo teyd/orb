@@ -46,7 +46,7 @@ pub fn view_dodge_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         let empty_msg = if s.dodged_players.is_empty() {
             "No flagged players yet. Click any player in a match to add them."
         } else {
-            "No results matching your search."
+            "No players match your search."
         };
         list = list.child(
             el().padding(m.page_inset)
@@ -150,7 +150,7 @@ pub fn view_players_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         let msg = if s.all_players.is_empty() {
             "Players appear here automatically after your first match."
         } else {
-            "No results matching your search."
+            "No players match your search."
         };
         list = list.child(
             el().padding(m.page_inset)

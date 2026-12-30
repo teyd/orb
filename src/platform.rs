@@ -350,10 +350,10 @@ pub fn has_persisted_riot_session(yaml: &str) -> bool {
     let mut in_ssid_cookie = false;
     for line in yaml.lines() {
         let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("refresh_token:") {
-            if parse_yaml_scalar(rest).is_some() {
-                return true;
-            }
+        if let Some(rest) = trimmed.strip_prefix("refresh_token:")
+            && parse_yaml_scalar(rest).is_some()
+        {
+            return true;
         }
         if let Some(rest) = trimmed.strip_prefix("- name:").or_else(|| trimmed.strip_prefix("name:")) {
             in_ssid_cookie = parse_yaml_scalar(rest).is_some_and(|v| v == "ssid");

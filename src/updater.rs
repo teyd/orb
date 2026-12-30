@@ -33,7 +33,10 @@ pub enum UpdateState {
 impl UpdateState {
     pub fn summary_text(&self) -> String {
         match self {
-            Self::Idle => format!("Version {} · click Check for Updates", env!("CARGO_PKG_VERSION")),
+            Self::Idle => format!(
+                "Version {} · Click Check for Updates",
+                env!("CARGO_PKG_VERSION")
+            ),
             Self::UpToDate => format!("Up to date ({})", env!("CARGO_PKG_VERSION")),
             Self::Checking => "Checking for updates…".to_string(),
             Self::Available {
@@ -48,7 +51,7 @@ impl UpdateState {
                 format!("Downloading v{version}… {percent}%")
             }
             Self::ReadyToRestart { version } => {
-                format!("v{version} downloaded — restart Orb to finish updating")
+                format!("Update v{version} downloaded — restart Orb to finish updating")
             }
             Self::Error(msg) => msg.clone(),
         }
@@ -72,8 +75,10 @@ pub fn updater_data_dir() -> PathBuf {
 
 fn build_platform() -> Option<Arc<dyn Platform>> {
     let exe = std::env::current_exe().ok()?;
-    let mut trust = TrustPolicy::default();
-    trust.signature_mode = SignatureMode::WhenPresent;
+    let trust = TrustPolicy {
+        signature_mode: SignatureMode::WhenPresent,
+        ..Default::default()
+    };
     let config = UpdaterConfig::new("Orb", env!("CARGO_PKG_VERSION"))
         .with_updates_dir(updater_data_dir())
         .with_user_agent(format!("Orb/{}", env!("CARGO_PKG_VERSION")))
@@ -200,8 +205,8 @@ pub fn download_update_blocking(
 ) -> Result<String, String> {
     let last = std::sync::atomic::AtomicU8::new(u8::MAX);
     let report = move |_step: rune_update::platform::StageStep, done: u64, total: u64| {
-        if total > 0 {
-            let pct = ((done.saturating_mul(100)) / total).min(100) as u8;
+        if let Some(raw_pct) = done.saturating_mul(100).checked_div(total) {
+            let pct = raw_pct.min(100) as u8;
             if last.swap(pct, std::sync::atomic::Ordering::Relaxed) != pct {
                 on_progress(pct);
             }

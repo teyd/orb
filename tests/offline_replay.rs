@@ -63,8 +63,10 @@ impl MockRouteResponse {
     }
 }
 
+type MockRouteHandler = Arc<dyn Fn(&str, usize) -> MockRouteResponse + Send + Sync>;
+
 async fn spawn_mock_http(
-    handler: Arc<dyn Fn(&str, usize) -> MockRouteResponse + Send + Sync>,
+    handler: MockRouteHandler,
 ) -> (u16, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();

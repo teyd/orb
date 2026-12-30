@@ -19,10 +19,10 @@ pub fn view_blocklist(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             .child(disconnected_state_block(
                 k,
                 &ICON_BLOCK,
-                "Riot Client isn’t connected",
-                "Sign in to Riot Client to view and manage your Riot blocklist. VALORANT doesn’t need to be open.",
+                "Waiting for Riot Client",
+                "Sign in to Riot Client to view and manage your blocklist.",
                 vec![
-                    Button::new("Open Riot Client")
+                    Button::new("Launch Riot Client")
                         .variant(ButtonVariant::Contrast)
                         .on_press(|s: &mut AppState| {
                             if let Some(tx) = &s.cmd_tx {

@@ -608,6 +608,7 @@ fn push_event(queue: &Arc<Mutex<Vec<RiotEvent>>>, waker: &rune::Waker, event: Ri
     waker();
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_service_loop(
     storage: Arc<Mutex<Storage>>,
     mut catalog: StaticCatalog,
@@ -745,14 +746,12 @@ async fn run_service_loop(
                         && let Ok(raw) = platform::snapshot_riot_private_settings(Some(&puuid))
                         && let Ok(blob) = platform::dpapi_protect(&raw)
                         && let Ok(db) = storage.lock()
-                    {
-                        if db
+                        && db
                             .update_account_session_if_saved(&puuid, &blob, Utc::now().timestamp())
                             .unwrap_or(false)
-                            && let Ok(accts) = db.list_saved_accounts()
-                        {
-                            push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
-                        }
+                        && let Ok(accts) = db.list_saved_accounts()
+                    {
+                        push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
                     }
                     if !matches!(&current_phase, GamePhase::WaitingForValorant { local_alias } if *local_alias == alias) {
                         let next_phase = GamePhase::WaitingForValorant {
@@ -782,6 +781,7 @@ async fn run_service_loop(
                     initial_phase,
                     valorant_active: initial_valorant_active,
                 }) => {
+                    let auth = *auth;
                     pending_switch = None;
                     last_active_puuid = Some(auth.self_puuid.clone());
                     auth_wait_logged = false;
@@ -2526,7 +2526,7 @@ enum BootstrapResult {
         alias: Option<String>,
     },
     Connected {
-        auth: RiotSessionAuth,
+        auth: Box<RiotSessionAuth>,
         self_riot_id: Option<String>,
         season_meta: SeasonMetadata,
         initial_phase: GamePhase,
@@ -2612,7 +2612,7 @@ async fn bootstrap_session(
     }
 
     Ok(BootstrapResult::Connected {
-        auth,
+        auth: Box::new(auth),
         self_riot_id: alias,
         season_meta,
         initial_phase,

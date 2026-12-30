@@ -67,7 +67,7 @@ pub(crate) fn show_orb_window(show: bool) {
                 if len == 3 {
                     let mut buf = [0u16; 4];
                     GetWindowTextW(hwnd, buf.as_mut_ptr(), 4);
-                    if &buf[..3] == [b'O' as u16, b'r' as u16, b'b' as u16] {
+                    if buf[..3] == [b'O' as u16, b'r' as u16, b'b' as u16] {
                         ctx.found = hwnd;
                         return 0;
                     }
@@ -202,7 +202,7 @@ mod win32_impl {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize);
 
             // Load embedded Orb icon resource #1, fallback to standard application icon.
-            let mut hicon = LoadIconW(hinstance, 1usize as *const u16);
+            let mut hicon = LoadIconW(hinstance, std::ptr::dangling::<u16>());
             if hicon.is_null() {
                 hicon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
             }
