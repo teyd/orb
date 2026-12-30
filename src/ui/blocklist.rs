@@ -64,8 +64,9 @@ pub fn view_blocklist(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         .build(k),
                 )
                 .child(
-                    Button::new("Block")
+                    Button::new(if s.block_pending { "Blocking…" } else { "Block" })
                         .variant(ButtonVariant::Contrast)
+                        .disabled(s.block_pending)
                         .on_press(|s: &mut AppState| s.submit_block_player())
                         .build(k),
                 ),

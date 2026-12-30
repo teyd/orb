@@ -207,6 +207,7 @@ pub struct AppState {
     pub blocked_players: Vec<crate::models::BlockedPlayer>,
     pub blocklist_status: FriendsStatus,
     pub block_input: TextEdit,
+    pub block_pending: bool,
     pub block_search: TextEdit,
     pub saved_accounts: Vec<SavedAccount>,
     pub valorant_running: bool,
@@ -380,6 +381,7 @@ impl AppState {
             blocked_players: Vec::new(),
             blocklist_status: FriendsStatus::Idle,
             block_input: TextEdit::default(),
+            block_pending: false,
             block_search: TextEdit::default(),
             saved_accounts: Vec::new(),
             valorant_running: false,
@@ -1167,23 +1169,29 @@ impl AppState {
         }
     }
 
+    fn block_target(&self) -> Option<(&str, &str)> {
+        let (name, tag) = self.block_input.text.split_once('#')?;
+        let (name, tag) = (name.trim(), tag.trim());
+        (!name.is_empty() && !tag.is_empty() && !tag.contains('#')).then_some((name, tag))
+    }
+
     pub fn submit_block_player(&mut self) {
-        let raw = self.block_input.text.trim().to_string();
-        let Some((name, tag)) = raw.split_once('#') else {
+        if self.block_pending {
+            return;
+        }
+        let Some((name, tag)) = self.block_target() else {
             self.toast_message = Some("Enter a full Riot ID (Name#TAG)".to_string());
             return;
         };
-        let (name, tag) = (name.trim(), tag.trim());
-        if name.is_empty() || tag.is_empty() {
-            self.toast_message = Some("Enter a full Riot ID (Name#TAG)".to_string());
-            return;
-        }
-        self.block_input = TextEdit::default();
-        if let Some(tx) = &self.cmd_tx {
-            let _ = tx.send(RiotCommand::BlockPlayer {
+        self.block_pending = self.cmd_tx.as_ref().is_some_and(|tx| {
+            tx.send(RiotCommand::BlockPlayer {
                 game_name: name.to_string(),
                 tag_line: tag.to_string(),
-            });
+            })
+            .is_ok()
+        });
+        if !self.block_pending {
+            self.toast_message = Some("Connect to Riot Client to block a player.".into());
         }
     }
 
@@ -2101,6 +2109,8 @@ impl AppState {
                         self.friend_request_pending_pids.clear();
                         self.friend_request_sending = false;
                         self.blocked_players.clear();
+                        self.block_pending = false;
+                        self.block_input = TextEdit::default();
                         self.blocklist_status = FriendsStatus::Idle;
                         self.block_search.text.clear();
                     }
@@ -2378,6 +2388,22 @@ impl AppState {
                             w.draft = TextEdit::new(body);
                         }
                     }
+                }
+                RiotEvent::BlockPlayerFinished { game_name, tag_line, result } => {
+                    if !self.block_pending {
+                        continue;
+                    }
+                    self.block_pending = false;
+                    self.toast_shown_at = None;
+                    self.toast_message = Some(match result {
+                        Ok(()) => {
+                            if self.block_target() == Some((game_name.as_str(), tag_line.as_str())) {
+                                self.block_input = TextEdit::default();
+                            }
+                            format!("Blocked {game_name}#{tag_line}")
+                        }
+                        Err(message) => message,
+                    });
                 }
                 RiotEvent::BlocklistLoaded(list) => {
                     self.blocked_players = list;
@@ -2716,6 +2742,13 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
         friend.tag_line = "WWW99".into();
         let selected = friend.clone();
         s.open_whisper(&selected);
+    }),
+    ("block_pending", |s| {
+        scene_menu(s);
+        s.route = Route::Blocklist;
+        s.blocklist_status = FriendsStatus::Loaded;
+        s.block_input = TextEdit::new("Sample Player#EUW");
+        s.block_pending = true;
     }),
     ("blocklist_unavailable", |s| {
         init_fixture_base(s);
@@ -3672,6 +3705,53 @@ fn scene_friend_requests(s: &mut AppState) {
     ];
     s.friend_requests_status = FriendsStatus::Loaded;
     s.friend_requests_open = true;
+}
+
+#[cfg(test)]
+mod block_tests {
+    use super::*;
+
+    #[test]
+    fn block_submits_once_and_only_clears_the_successful_target() {
+        let mut s = AppState::default();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        s.cmd_tx = Some(tx);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        s.events = Some(Arc::clone(&events));
+        let finish = |result| {
+            events.lock().unwrap().push(RiotEvent::BlockPlayerFinished {
+                game_name: "Test Name".into(),
+                tag_line: "EUW".into(),
+                result,
+            });
+        };
+        s.block_input = TextEdit::new("Test Name#EUW#extra");
+        s.submit_block_player();
+        assert!(rx.try_recv().is_err());
+        s.block_input = TextEdit::new(" Test Name # EUW ");
+        s.submit_block_player();
+        s.submit_block_player();
+        assert!(matches!(rx.try_recv(), Ok(RiotCommand::BlockPlayer { game_name, tag_line })
+            if game_name == "Test Name" && tag_line == "EUW"));
+        assert!(rx.try_recv().is_err());
+        finish(Err("Lookup failed".into()));
+        s.drain_riot_events();
+        assert!(!s.block_pending);
+        assert_eq!(s.toast_message.as_deref(), Some("Lookup failed"));
+        assert_eq!(s.block_input.text, " Test Name # EUW ");
+
+        s.submit_block_player();
+        s.block_input = TextEdit::new("New Player#ABC");
+        finish(Ok(()));
+        s.drain_riot_events();
+        assert_eq!(s.block_input.text, "New Player#ABC");
+        s.block_input = TextEdit::new("Test Name#EUW");
+        s.submit_block_player();
+        finish(Ok(()));
+        s.drain_riot_events();
+        assert!(s.block_input.text.is_empty());
+        assert!(!s.block_pending);
+    }
 }
 
 #[cfg(test)]

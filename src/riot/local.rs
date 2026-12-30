@@ -13,6 +13,7 @@ use serde::Deserialize;
 use thiserror::Error;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config};
+use tracing::{info, warn};
 
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
@@ -31,6 +32,27 @@ pub enum LocalError {
     Ws(#[from] tokio_tungstenite::tungstenite::Error),
     #[error("local endpoint returned status {0}")]
     Status(u16),
+}
+
+// These errors are shown to the user and logged. Never include a query URL or response body.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum BlockPlayerError {
+    #[error("Riot ID lookup failed (HTTP {0})")]
+    LookupStatus(u16),
+    #[error("Couldn’t reach Riot Client to look up this Riot ID")]
+    LookupTransport,
+    #[error("Riot ID lookup returned an unexpected response")]
+    LookupDecode,
+    #[error("Riot ID not found. Check the name and tag.")]
+    LookupNotFound,
+    #[error("Multiple accounts matched this Riot ID. No one was blocked.")]
+    LookupAmbiguous,
+    #[error("Riot ID lookup returned no account ID")]
+    LookupMissingPuuid,
+    #[error("Couldn’t block player (HTTP {0})")]
+    BlockStatus(u16),
+    #[error("Riot Client didn’t confirm the block. Refresh the blocklist to check.")]
+    BlockTransport,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,12 +227,48 @@ pub struct LocalEntitlements {
     pub subject: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct LocalAlias {
     #[serde(default)]
     pub game_name: String,
     #[serde(default)]
     pub tag_line: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct AliasLookupEntry {
+    #[serde(default)]
+    alias: LocalAlias,
+    #[serde(default)]
+    puuid: String,
+}
+
+fn resolve_unique_alias_puuid(
+    entries: &[AliasLookupEntry],
+    game_name: &str,
+    tag_line: &str,
+) -> Result<String, BlockPlayerError> {
+    let target_name = game_name.trim().to_lowercase();
+    let target_tag = tag_line.trim().to_lowercase();
+    if target_name.is_empty() || target_tag.is_empty() {
+        return Err(BlockPlayerError::LookupNotFound);
+    }
+
+    let mut matches = entries.iter().filter(|e| {
+        e.alias.game_name.to_lowercase() == target_name
+            && e.alias.tag_line.to_lowercase() == target_tag
+    });
+    let Some(first) = matches.next() else {
+        return Err(BlockPlayerError::LookupNotFound);
+    };
+    if matches.next().is_some() {
+        return Err(BlockPlayerError::LookupAmbiguous);
+    }
+    let puuid = first.puuid.trim();
+    if puuid.is_empty() {
+        return Err(BlockPlayerError::LookupMissingPuuid);
+    }
+    Ok(puuid.to_string())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -544,26 +602,69 @@ impl LocalRiotClient {
         Ok(parsed.blocked)
     }
 
+    pub async fn lookup_puuid_by_riot_id(
+        &self,
+        game_name: &str,
+        tag_line: &str,
+    ) -> Result<String, BlockPlayerError> {
+        let game_name = game_name.trim();
+        let tag_line = tag_line.trim();
+        if game_name.is_empty() || tag_line.is_empty() {
+            return Err(BlockPlayerError::LookupNotFound);
+        }
+
+        let url = format!(
+            "{}/player-account/aliases/v1/lookup",
+            self.lockfile.http_base_url()
+        );
+        let resp = self
+            .http
+            .get(url)
+            .query(&[("gameName", game_name), ("tagLine", tag_line)])
+            .header("Authorization", self.lockfile.basic_auth_header())
+            .send()
+            .await
+            .map_err(|_| BlockPlayerError::LookupTransport)?;
+
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            return Err(BlockPlayerError::LookupStatus(status));
+        }
+
+        let entries: Vec<AliasLookupEntry> = resp
+            .json()
+            .await
+            .map_err(|_| BlockPlayerError::LookupDecode)?;
+        resolve_unique_alias_puuid(&entries, game_name, tag_line)
+    }
+
     pub async fn block_player_by_riot_id(
         &self,
         game_name: &str,
         tag_line: &str,
-    ) -> Result<(), LocalError> {
+    ) -> Result<(), BlockPlayerError> {
+        let puuid = self
+            .lookup_puuid_by_riot_id(game_name, tag_line)
+            .await
+            .inspect_err(|err| warn!(stage = "lookup", error = %err, "Block failed"))?;
         let url = format!("{}/chat/v4/blocked", self.lockfile.http_base_url());
-        let payload = serde_json::json!({
-            "game_name": game_name,
-            "game_tag": tag_line,
-        });
         let resp = self
             .http
             .post(url)
             .header("Authorization", self.lockfile.basic_auth_header())
-            .json(&payload)
+            .json(&serde_json::json!({ "puuid": puuid }))
             .send()
-            .await?;
+            .await
+            .map_err(|_| {
+                warn!(stage = "block", "Block request failed");
+                BlockPlayerError::BlockTransport
+            })?;
+        let status = resp.status().as_u16();
         if !resp.status().is_success() {
-            return Err(LocalError::Status(resp.status().as_u16()));
+            warn!(stage = "block", status, "Riot Client rejected block");
+            return Err(BlockPlayerError::BlockStatus(status));
         }
+        info!(stage = "block", status, "Riot Client accepted block");
         Ok(())
     }
 
@@ -808,5 +909,22 @@ LogHttp: https://glz-eu-1.eu.a.pvp.net/session/v1/sessions/abc
         let p2 = parse_valorant_private_presence(&nested).unwrap();
         assert_eq!(p2.session_loop_state.as_deref(), Some("INGAME"));
         assert_eq!(p2.queue_id.as_deref(), Some("unrated"));
+    }
+
+    #[test]
+    fn block_target_requires_a_unique_full_riot_id_and_nonempty_puuid() {
+        let resolve = |data: &str| {
+            let entries: Vec<AliasLookupEntry> = serde_json::from_str(data).unwrap();
+            resolve_unique_alias_puuid(&entries, "Nova", "EUW")
+        };
+        let other_tag = r#"[{"alias":{"game_name":"Nova","tag_line":"NA1"},"puuid":"other"}]"#;
+        assert_eq!(resolve(other_tag), Err(BlockPlayerError::LookupNotFound));
+        let ambiguous = r#"[
+            {"alias":{"game_name":"Nova","tag_line":"EUW"},"puuid":"first"},
+            {"alias":{"game_name":"nova","tag_line":"euw"},"puuid":"second"}
+        ]"#;
+        assert_eq!(resolve(ambiguous), Err(BlockPlayerError::LookupAmbiguous));
+        let missing = r#"[{"alias":{"game_name":"Nova","tag_line":"EUW"},"puuid":" "}]"#;
+        assert_eq!(resolve(missing), Err(BlockPlayerError::LookupMissingPuuid));
     }
 }

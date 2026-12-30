@@ -204,6 +204,11 @@ pub enum RiotEvent {
         error: String,
     },
     BlocklistLoaded(Vec<BlockedPlayer>),
+    BlockPlayerFinished {
+        game_name: String,
+        tag_line: String,
+        result: Result<(), String>,
+    },
     BlocklistFailed,
     BlocklistStopped,
     BlocklistUnavailable,
@@ -1354,38 +1359,30 @@ async fn run_service_loop(
                         });
                     }
                     RiotCommand::BlockPlayer { game_name, tag_line } => {
-                        let events_c = Arc::clone(&events);
-                        let waker_c = waker.clone();
+                        let cap = dev_capture.clone();
+                        let events = Arc::clone(&events);
+                        let waker = waker.clone();
                         session_tasks.spawn(async move {
-                            if let Ok(lf) = LockfileData::read_default()
-                                && let Ok(local) = LocalRiotClient::new(lf)
-                            {
-                                match local.block_player_by_riot_id(&game_name, &tag_line).await {
-                                    Ok(()) => {
-                                        push_event(
-                                            &events_c,
-                                            &waker_c,
-                                            RiotEvent::StatusMessage(format!("Blocked {game_name}#{tag_line}")),
-                                        );
-                                        if let Ok(list) = local.fetch_blocked_players().await {
-                                            let mapped = list
-                                                .into_iter()
-                                                .map(|b| BlockedPlayer {
-                                                    puuid: b.puuid,
-                                                    pid: b.pid,
-                                                    game_name: b.game_name,
-                                                    tag_line: b.game_tag,
-                                                })
-                                                .collect();
-                                            push_event(&events_c, &waker_c, RiotEvent::BlocklistLoaded(mapped));
-                                        }
-                                    }
-                                    Err(_) => push_event(
-                                        &events_c,
-                                        &waker_c,
-                                        RiotEvent::StatusMessage("Could not block player — check Riot ID".into()),
-                                    ),
+                            let client = LockfileData::read_default().and_then(LocalRiotClient::new);
+                            let result = match &client {
+                                Ok(local) => local
+                                    .block_player_by_riot_id(&game_name, &tag_line)
+                                    .await
+                                    .map_err(|err| err.to_string()),
+                                Err(_) => {
+                                    warn!(stage = "client", "Riot Client unavailable for block");
+                                    Err("Connect to Riot Client to block a player.".into())
                                 }
+                            };
+                            let refresh = result.is_ok();
+                            push_event(
+                                &events,
+                                &waker,
+                                RiotEvent::BlockPlayerFinished { game_name, tag_line, result },
+                            );
+                            if refresh && let Ok(local) = client {
+                                let event = load_blocklist_event(&local, &cap).await;
+                                push_event(&events, &waker, event);
                             }
                         });
                     }
