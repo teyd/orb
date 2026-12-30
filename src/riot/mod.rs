@@ -89,6 +89,11 @@ pub enum RiotCommand {
     SetAutoUpdates(bool),
     SetPresenceMode(PresenceMode),
     RelaunchRiotProxied,
+    QueryMatchHistory {
+        generation: u64,
+        query: crate::filter::MatchFilterQuery,
+        streamer_mode: bool,
+    },
     CheckTwitchStreams(Vec<(String, String, String)>),
     ResolveNames(Vec<String>),
 }
@@ -156,6 +161,11 @@ pub enum RiotEvent {
         active_sessions: usize,
         config_port: Option<u16>,
         mode: PresenceMode,
+    },
+    MatchHistoryQueried {
+        generation: u64,
+        stats: crate::filter::HistoryAggregateStats,
+        matches: Vec<RecordedMatch>,
     },
     ConfigReloaded(AppSettings),
     UpdateStatus(crate::updater::UpdateState),
@@ -1215,6 +1225,31 @@ async fn run_service_loop(
                                     ),
                                 ),
                                 Err(e) => push_event(&events_c, &waker_c, RiotEvent::StatusMessage(e)),
+                            }
+                        });
+                    }
+                    RiotCommand::QueryMatchHistory {
+                        generation,
+                        query,
+                        streamer_mode,
+                    } => {
+                        let st = Arc::clone(&storage);
+                        let ev = Arc::clone(&events);
+                        let wk = waker.clone();
+                        tokio::task::spawn_blocking(move || {
+                            if let Ok(db) = st.lock()
+                                && let Ok((stats, matches)) =
+                                    db.query_match_history(&query, streamer_mode, Utc::now().timestamp())
+                            {
+                                push_event(
+                                    &ev,
+                                    &wk,
+                                    RiotEvent::MatchHistoryQueried {
+                                        generation,
+                                        stats,
+                                        matches,
+                                    },
+                                );
                             }
                         });
                     }

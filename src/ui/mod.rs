@@ -229,6 +229,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     panel = panel.child(panel_body);
 
     let mut overlays = Vec::new();
+    match_history::build_history_filter_overlay(s, &k, &mut overlays);
     if let Some(msg) = &s.toast_message {
         let mut actions = row().gap(6.0).center_y();
         if s.undo_dodge.is_some() {

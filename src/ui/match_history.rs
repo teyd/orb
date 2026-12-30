@@ -1,13 +1,20 @@
 use chrono::{DateTime, Local, Utc};
 use rune::{Color, El, ScrollSpec, TextEdit, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover,
+    TextInput,
+};
 use rune_theme_opencode::icons as oc_icons;
 
+use crate::filter::{
+    AgentRelation, CmpOp, DateFilter, DodgeFilter, FilterRule, HistoryAggregateStats,
+    NumericMetric, PartyBucket, SetOp,
+};
 use crate::models::{
     MatchOutcome, ParticipantRole, ProjectedIdentity, RecordedMatch, RecordedMatchPlayer, TeamSide,
     compute_party_groups,
 };
-use crate::ui::state::AppState;
+use crate::ui::state::{AppState, HistoryFilterFacet, HistoryFilterStep, Route};
 use crate::ui::theme::{
     DensityMetrics, agent_portrait, blue_team, party_badge, rank_icon, red_team, selected_row_bg,
     tabular_style, ui_medium_style, ui_style,
@@ -48,98 +55,58 @@ pub fn outcome_accent_color(outcome: MatchOutcome, finalized: bool, k: &Kit) -> 
 }
 
 fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
-    let query = s.history_search_edit.text.trim().to_ascii_lowercase();
+    let has_active_filters = !s.history_rules.is_empty()
+        || !s.history_search_edit.text.trim().is_empty();
 
-    let mut accounts: Vec<String> = Vec::new();
-    let mut queues: Vec<String> = Vec::new();
-    for rec in &s.recorded_matches {
-        if !rec.self_riot_id.is_empty() && !accounts.contains(&rec.self_riot_id) {
-            accounts.push(rec.self_riot_id.clone());
-        }
-        let q_label = queue_label(s, rec);
-        if !q_label.is_empty() && !queues.contains(&q_label) {
-            queues.push(q_label);
-        }
+    let (stats, filtered_owned): (HistoryAggregateStats, Vec<RecordedMatch>) =
+        if let Some(cached) = &s.history_filtered_matches {
+            let st = s.history_stats.unwrap_or_default();
+            (st, cached.clone())
+        } else {
+            let query = s.active_history_query();
+            let (st, refs) = crate::filter::filter_matches_in_memory(
+                &s.recorded_matches,
+                &query,
+                &s.catalog,
+                s.settings.streamer_mode,
+            );
+            (st, refs.into_iter().cloned().collect())
+        };
+
+    let summary_text = stats.format_summary();
+
+    let add_filter_btn = Popover::new("history-add-filter")
+        .trigger(
+            Button::new("+ Filter")
+                .variant(ButtonVariant::Neutral)
+                .help("Add structured filters (Map, Queue, Agent, Player, K/D, Party, Date)")
+                .on_press(|s: &mut AppState| {
+                    if s.history_popover.is_some() {
+                        s.history_popover = None;
+                    } else {
+                        s.history_popover = Some(HistoryFilterStep::Facets);
+                        s.history_popover_search = TextEdit::default();
+                    }
+                })
+                .build(k)
+                .key("add-filter-btn"),
+        )
+        .open(s.history_popover.is_some())
+        .build_trigger(k);
+
+    let mut right_summary = row().gap(10.0).center_y().child(
+        text(summary_text)
+            .font(tabular_style(k, 12.0))
+            .color(k.c.text_faint),
+    );
+    if has_active_filters {
+        right_summary = right_summary.child(
+            Button::new("Clear")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut AppState| s.clear_history_filters())
+                .build(k),
+        );
     }
-
-    let filtered: Vec<&RecordedMatch> = s
-        .recorded_matches
-        .iter()
-        .filter(|rec| {
-            if let Some(acc) = &s.history_account_filter
-                && rec.self_riot_id != *acc
-            {
-                return false;
-            }
-            if let Some(qf) = &s.history_queue_filter
-                && queue_label(s, rec) != *qf
-            {
-                return false;
-            }
-            if !query.is_empty() {
-                let map_name = s
-                    .resolve_map_name(&rec.map_id)
-                    .unwrap_or_else(|| rec.map_id.clone())
-                    .to_ascii_lowercase();
-                let acc_match = rec.self_riot_id.to_ascii_lowercase().contains(&query);
-                let player_match = rec.players.iter().any(|p| {
-                    let proj = ProjectedIdentity::project(
-                        s.player_name(&p.puuid, p.riot_id.clone()).as_deref(),
-                        s.resolve_agent_name(&p.character_id).as_deref(),
-                        p.incognito,
-                        p.account_level,
-                        p.hide_account_level,
-                        s.settings.streamer_mode,
-                    );
-                    proj.display_name.to_ascii_lowercase().contains(&query)
-                });
-                if !map_name.contains(&query) && !acc_match && !player_match {
-                    return false;
-                }
-            }
-            true
-        })
-        .collect();
-
-    let mut wins = 0usize;
-    let mut losses = 0usize;
-    let mut draws = 0usize;
-    let mut final_count = 0usize;
-    for rec in &filtered {
-        if rec.finalized && rec.outcome != MatchOutcome::Unknown {
-            match rec.outcome {
-                MatchOutcome::Win => wins += 1,
-                MatchOutcome::Loss => losses += 1,
-                MatchOutcome::Draw => draws += 1,
-                MatchOutcome::Unknown => {}
-            }
-            final_count += 1;
-            if final_count >= 10 {
-                break;
-            }
-        }
-    }
-    let summary_text = if final_count == 0 {
-        format!("{} recorded", filtered.len())
-    } else if draws > 0 {
-        format!("Last {final_count} · {wins}W {losses}L {draws}D")
-    } else {
-        format!("Last {final_count} · {wins}W {losses}L")
-    };
-
-    let acc_btn_label = s
-        .history_account_filter
-        .as_deref()
-        .unwrap_or("All accounts")
-        .to_string();
-    let accounts_cycle = accounts.clone();
-
-    let queue_btn_label = s
-        .history_queue_filter
-        .as_deref()
-        .unwrap_or("All queues")
-        .to_string();
-    let queues_cycle = queues.clone();
 
     let toolbar = row()
         .justify_between()
@@ -151,37 +118,28 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .center_y()
                 .child(
                     TextInput::new(&s.history_search_edit)
-                        .width(Some(240.0))
-                        .placeholder("Search map or player…")
+                        .width(Some(320.0))
+                        .placeholder("Search or filter (map:ascent vs:alice kd>=1.5)…")
                         .on_edit(|s: &mut AppState| &mut s.history_search_edit)
+                        .on_change(|s: &mut AppState, _| s.trigger_history_query())
+                        .on_submit(|s: &mut AppState, _| s.commit_history_search_bar())
                         .build(k),
                 )
-                .child(
-                    Button::new(acc_btn_label)
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(move |s: &mut AppState| {
-                            s.history_account_filter =
-                                cycle_filter(s.history_account_filter.as_deref(), &accounts_cycle);
-                        })
-                        .build(k),
-                )
-                .child(
-                    Button::new(queue_btn_label)
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(move |s: &mut AppState| {
-                            s.history_queue_filter =
-                                cycle_filter(s.history_queue_filter.as_deref(), &queues_cycle);
-                        })
-                        .build(k),
-                ),
+                .child(add_filter_btn),
         )
-        .child(
-            text(summary_text)
-                .font(tabular_style(k, 12.0))
-                .color(k.c.text_faint),
-        );
+        .child(right_summary);
 
-    let list_body = if s.recorded_matches.is_empty() {
+    let chips_row = if s.history_rules.is_empty() {
+        None
+    } else {
+        let mut wrap = row().flex_wrap().gap(6.0).center_y();
+        for (idx, rule) in s.history_rules.iter().enumerate() {
+            wrap = wrap.child(filter_chip(idx, rule, k));
+        }
+        Some(wrap)
+    };
+
+    let list_body = if s.recorded_matches.is_empty() && filtered_owned.is_empty() {
         col()
             .fill(k.c.layer_01)
             .border(0.5, k.c.border_muted)
@@ -192,7 +150,7 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     .font(ui_style(k, 13.0))
                     .color(k.c.text_muted),
             )
-    } else if filtered.is_empty() {
+    } else if filtered_owned.is_empty() {
         row()
             .fill(k.c.layer_01)
             .border(0.5, k.c.border_muted)
@@ -208,11 +166,7 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             .child(
                 Button::new("Clear filters")
                     .variant(ButtonVariant::Ghost)
-                    .on_press(|s: &mut AppState| {
-                        s.history_account_filter = None;
-                        s.history_queue_filter = None;
-                        s.history_search_edit = TextEdit::default();
-                    })
+                    .on_press(|s: &mut AppState| s.clear_history_filters())
                     .build(k),
             )
     } else {
@@ -221,7 +175,7 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             .border(0.5, k.c.border_muted)
             .radius(k.radius.lg)
             .clip_soft(0.0);
-        for (idx, rec) in filtered.iter().enumerate() {
+        for (idx, rec) in filtered_owned.iter().enumerate() {
             if idx > 0 {
                 card = card.child(el().h(0.5).mx(10.0).fill(k.c.border_muted));
             }
@@ -230,21 +184,455 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         card
     };
 
-    col()
+    let mut root = col()
         .key("match-history-root")
         .grow(1.0)
         .min_h(0.0)
         .padding(m.page_inset)
         .gap(m.group_gap)
-        .child(toolbar)
+        .child(toolbar);
+    if let Some(chips) = chips_row {
+        root = root.child(chips);
+    }
+    root.child(
+        col()
+            .key("match-history-scroll")
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(list_body),
+    )
+}
+
+fn filter_chip(idx: usize, rule: &FilterRule, k: &Kit) -> El {
+    row()
+        .key(format!("filter-chip-{idx}"))
+        .h(26.0)
+        .radius(k.radius.md)
+        .fill(k.c.layer_02)
+        .border(0.5, k.c.border_base)
+        .clip_rounded(k.radius.md)
+        .center_y()
         .child(
-            col()
-                .key("match-history-scroll")
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(list_body),
+            el().px(8.0)
+                .h_full()
+                .center_y()
+                .child(text(rule.field_label()).font(ui_style(k, 12.0)).color(k.c.text_muted)),
         )
+        .child(el().w(0.5).h_full().fill(k.c.border_muted))
+        .child(
+            row()
+                .px(6.0)
+                .h_full()
+                .center_y()
+                .hover(k.c.hover)
+                .help("Click to toggle operator")
+                .on_press(move |s: &mut AppState| s.toggle_history_rule_op(idx))
+                .child(text(rule.op_label()).font(ui_style(k, 12.0)).color(k.c.text_accent)),
+        )
+        .child(el().w(0.5).h_full().fill(k.c.border_muted))
+        .child(
+            el().px(8.0)
+                .h_full()
+                .center_y()
+                .child(
+                    text(rule.value_summary())
+                        .max_w(200.0)
+                        .truncate()
+                        .font(ui_medium_style(k, 12.0))
+                        .color(k.c.text_base),
+                ),
+        )
+        .child(
+            IconButton::new(&oc_icons::CLOSE)
+                .control_size(ControlSize::Mini)
+                .variant(IconButtonVariant::GhostMuted)
+                .label(format!("Remove {} filter", rule.field_label()))
+                .on_press(move |s: &mut AppState| s.remove_history_rule(idx))
+                .build(k),
+        )
+}
+
+pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El>) {
+    if s.route != Route::MatchHistory || s.selected_recorded_match.is_some() {
+        return;
+    }
+    let Some(step) = s.history_popover else {
+        return;
+    };
+
+    let q = s.history_popover_search.text.trim().to_ascii_lowercase();
+
+    let body = match step {
+        HistoryFilterStep::Facets => {
+            let groups: &[(&str, &[HistoryFilterFacet])] = &[
+                (
+                    "Match",
+                    &[
+                        HistoryFilterFacet::Date,
+                        HistoryFilterFacet::Map,
+                        HistoryFilterFacet::Queue,
+                        HistoryFilterFacet::Outcome,
+                        HistoryFilterFacet::Account,
+                    ],
+                ),
+                (
+                    "Agents & Players",
+                    &[
+                        HistoryFilterFacet::MyAgent,
+                        HistoryFilterFacet::AllyAgent,
+                        HistoryFilterFacet::EnemyAgent,
+                        HistoryFilterFacet::Dodge,
+                        HistoryFilterFacet::Party,
+                    ],
+                ),
+                (
+                    "Performance",
+                    &[
+                        HistoryFilterFacet::Kd,
+                        HistoryFilterFacet::Kills,
+                        HistoryFilterFacet::ScoreDiff,
+                        HistoryFilterFacet::Overtime,
+                    ],
+                ),
+            ];
+            let mut list = col().gap(2.0).padding(6.0);
+            for (group_name, facets) in groups {
+                let visible: Vec<HistoryFilterFacet> = facets
+                    .iter()
+                    .copied()
+                    .filter(|f| q.is_empty() || f.label().to_ascii_lowercase().contains(&q))
+                    .collect();
+                if visible.is_empty() {
+                    continue;
+                }
+                list = list.child(
+                    el().px(8.0)
+                        .pt(6.0)
+                        .pb(2.0)
+                        .child(text(*group_name).font(ui_medium_style(k, 11.0)).color(k.c.text_faint)),
+                );
+                for facet in visible {
+                    list = list.child(
+                        row()
+                            .h(28.0)
+                            .px(8.0)
+                            .radius(k.radius.sm)
+                            .justify_between()
+                            .center_y()
+                            .hover(k.c.hover)
+                            .on_press(move |s: &mut AppState| {
+                                if facet == HistoryFilterFacet::Overtime {
+                                    s.add_history_rule(FilterRule::Overtime(true));
+                                } else {
+                                    s.history_popover = Some(HistoryFilterStep::PickValues(facet));
+                                    s.history_popover_search = TextEdit::default();
+                                }
+                            })
+                            .child(text(facet.label()).font(ui_style(k, 12.5)).color(k.c.text_base)),
+                    );
+                }
+            }
+            list
+        }
+        HistoryFilterStep::PickValues(facet) => {
+            let mut list = col().gap(2.0).padding(6.0);
+            list = list.child(
+                row()
+                    .h(28.0)
+                    .px(6.0)
+                    .gap(6.0)
+                    .center_y()
+                    .radius(k.radius.sm)
+                    .hover(k.c.hover)
+                    .on_press(|s: &mut AppState| {
+                        s.history_popover = Some(HistoryFilterStep::Facets);
+                        s.history_popover_search = TextEdit::default();
+                    })
+                    .child(icon(&oc_icons::ARROW_LEFT, 13.0).color(k.c.text_muted))
+                    .child(text(facet.label()).font(ui_medium_style(k, 12.5)).color(k.c.text_base)),
+            );
+            list = list.child(el().h(0.5).my(4.0).fill(k.c.border_muted));
+
+            let options: Vec<(String, FilterRule)> = build_facet_options(s, facet, &q);
+            if options.is_empty() {
+                list = list.child(
+                    el().px(8.0).py(6.0).child(
+                        text("No matching options.")
+                            .font(ui_style(k, 12.0))
+                            .color(k.c.text_faint),
+                    ),
+                );
+            } else {
+                for (label, rule) in options {
+                    list = list.child(
+                        row()
+                            .h(28.0)
+                            .px(8.0)
+                            .radius(k.radius.sm)
+                            .center_y()
+                            .hover(k.c.hover)
+                            .on_press(move |s: &mut AppState| s.add_history_rule(rule.clone()))
+                            .child(text(label).font(ui_style(k, 12.5)).color(k.c.text_base)),
+                    );
+                }
+            }
+            list
+        }
+    };
+
+    let content = col()
+        .child(
+            el().px(8.0).py(6.0).child(
+                TextInput::new(&s.history_popover_search)
+                    .placeholder("Search…")
+                    .on_edit(|s: &mut AppState| &mut s.history_popover_search)
+                    .build(k),
+            ),
+        )
+        .child(el().h(0.5).fill(k.c.border_muted))
+        .child(col().max_h(280.0).scroll(ScrollSpec::default()).child(body));
+
+    Popover::new("history-add-filter")
+        .anchor_key("add-filter-btn")
+        .boundary("orb-panel")
+        .placement(Placement::BottomStart)
+        .padding(0.0)
+        .width(260.0)
+        .open(true)
+        .on_close(|s: &mut AppState| {
+            s.history_popover = None;
+            s.history_popover_search = TextEdit::default();
+        })
+        .child(content)
+        .build_overlay(k, overlays);
+}
+
+fn build_facet_options(
+    s: &AppState,
+    facet: HistoryFilterFacet,
+    q: &str,
+) -> Vec<(String, FilterRule)> {
+    let matches_q = |label: &str| q.is_empty() || label.to_ascii_lowercase().contains(q);
+    match facet {
+        HistoryFilterFacet::Date => [
+            ("Last 24 hours", DateFilter::LastDays(1)),
+            ("Last 7 days", DateFilter::LastDays(7)),
+            ("Last 30 days", DateFilter::LastDays(30)),
+            ("Last 90 days", DateFilter::LastDays(90)),
+        ]
+        .into_iter()
+        .filter(|(l, _)| matches_q(l))
+        .map(|(l, df)| (l.to_string(), FilterRule::Date(df)))
+        .collect(),
+        HistoryFilterFacet::Queue => [
+            ("Competitive", "competitive"),
+            ("Unrated", "unrated"),
+            ("Swiftplay", "swiftplay"),
+            ("Spike Rush", "spikerush"),
+            ("Deathmatch", "deathmatch"),
+            ("Team Deathmatch", "hurm"),
+            ("Premier", "premier"),
+        ]
+        .into_iter()
+        .filter(|(l, _)| matches_q(l))
+        .map(|(l, id)| {
+            (
+                l.to_string(),
+                FilterRule::Queue {
+                    op: SetOp::IsAnyOf,
+                    queue_ids: vec![id.to_string()],
+                    labels: vec![l.to_string()],
+                },
+            )
+        })
+        .collect(),
+        HistoryFilterFacet::Outcome => [
+            ("Win", MatchOutcome::Win),
+            ("Loss", MatchOutcome::Loss),
+            ("Draw", MatchOutcome::Draw),
+        ]
+        .into_iter()
+        .filter(|(l, _)| matches_q(l))
+        .map(|(l, o)| {
+            (
+                l.to_string(),
+                FilterRule::Outcome {
+                    op: SetOp::IsAnyOf,
+                    outcomes: vec![o],
+                },
+            )
+        })
+        .collect(),
+        HistoryFilterFacet::Map => {
+            let mut maps: Vec<(String, String)> = s
+                .catalog
+                .maps_by_url
+                .iter()
+                .map(|(url, a)| (a.display_name.clone(), url.clone()))
+                .collect();
+            if maps.is_empty() {
+                for rec in &s.recorded_matches {
+                    let name = s.resolve_map_name(&rec.map_id).unwrap_or_else(|| rec.map_id.clone());
+                    if !maps.iter().any(|(n, _)| n == &name) {
+                        maps.push((name, rec.map_id.clone()));
+                    }
+                }
+            }
+            maps.sort_by(|a, b| a.0.cmp(&b.0));
+            maps.into_iter()
+                .filter(|(n, _)| matches_q(n))
+                .map(|(name, id)| {
+                    (
+                        name.clone(),
+                        FilterRule::Map {
+                            op: SetOp::IsAnyOf,
+                            map_ids: vec![id],
+                            labels: vec![name],
+                        },
+                    )
+                })
+                .collect()
+        }
+        HistoryFilterFacet::Account => {
+            let mut accs: Vec<String> = Vec::new();
+            for rec in &s.recorded_matches {
+                if !rec.self_riot_id.is_empty() && !accs.contains(&rec.self_riot_id) {
+                    accs.push(rec.self_riot_id.clone());
+                }
+            }
+            for a in &s.saved_accounts {
+                let id = a.riot_id();
+                if !id.is_empty() && !accs.contains(&id) {
+                    accs.push(id);
+                }
+            }
+            accs.into_iter()
+                .filter(|n| matches_q(n))
+                .map(|acc| {
+                    (
+                        acc.clone(),
+                        FilterRule::Account {
+                            op: SetOp::IsAnyOf,
+                            accounts: vec![acc],
+                        },
+                    )
+                })
+                .collect()
+        }
+        HistoryFilterFacet::MyAgent
+        | HistoryFilterFacet::AllyAgent
+        | HistoryFilterFacet::EnemyAgent => {
+            let rel = match facet {
+                HistoryFilterFacet::MyAgent => AgentRelation::Me,
+                HistoryFilterFacet::AllyAgent => AgentRelation::Ally,
+                _ => AgentRelation::Enemy,
+            };
+            let mut agents: Vec<(String, String)> = s
+                .catalog
+                .agents
+                .iter()
+                .map(|(id, a)| (a.display_name.clone(), id.clone()))
+                .collect();
+            agents.sort_by(|a, b| a.0.cmp(&b.0));
+            agents
+                .into_iter()
+                .filter(|(n, _)| matches_q(n))
+                .map(|(name, id)| {
+                    (
+                        name.clone(),
+                        FilterRule::Agent {
+                            relation: rel,
+                            op: SetOp::IsAnyOf,
+                            agent_ids: vec![id],
+                            labels: vec![name],
+                        },
+                    )
+                })
+                .collect()
+        }
+        HistoryFilterFacet::Dodge => [
+            DodgeFilter::AnyDodged,
+            DodgeFilter::AllyDodged,
+            DodgeFilter::EnemyDodged,
+            DodgeFilter::NoneDodged,
+        ]
+        .into_iter()
+        .filter(|d| matches_q(d.label()))
+        .map(|d| (d.label().to_string(), FilterRule::Dodge(d)))
+        .collect(),
+        HistoryFilterFacet::Party => [
+            PartyBucket::Solo,
+            PartyBucket::Duo,
+            PartyBucket::Trio,
+            PartyBucket::FiveStack,
+            PartyBucket::AnyStack,
+        ]
+        .into_iter()
+        .filter(|b| matches_q(b.label()))
+        .map(|b| {
+            (
+                b.label().to_string(),
+                FilterRule::Party {
+                    op: SetOp::IsAnyOf,
+                    buckets: vec![b],
+                },
+            )
+        })
+        .collect(),
+        HistoryFilterFacet::Kd => [
+            ("K/D >= 1.0", CmpOp::Gte(1.0)),
+            ("K/D >= 1.5", CmpOp::Gte(1.5)),
+            ("K/D >= 2.0", CmpOp::Gte(2.0)),
+            ("K/D <= 0.8", CmpOp::Lte(0.8)),
+        ]
+        .into_iter()
+        .filter(|(l, _)| matches_q(l))
+        .map(|(l, op)| {
+            (
+                l.to_string(),
+                FilterRule::Numeric {
+                    metric: NumericMetric::Kd,
+                    op,
+                },
+            )
+        })
+        .collect(),
+        HistoryFilterFacet::Kills => [
+            ("Kills >= 20", CmpOp::Gte(20.0)),
+            ("Kills >= 25", CmpOp::Gte(25.0)),
+            ("Kills >= 30", CmpOp::Gte(30.0)),
+        ]
+        .into_iter()
+        .filter(|(l, _)| matches_q(l))
+        .map(|(l, op)| {
+            (
+                l.to_string(),
+                FilterRule::Numeric {
+                    metric: NumericMetric::Kills,
+                    op,
+                },
+            )
+        })
+        .collect(),
+        HistoryFilterFacet::ScoreDiff => [
+            ("Stomp (diff >= 5)", CmpOp::Gte(5.0)),
+            ("Close game (diff <= 2)", CmpOp::Lte(2.0)),
+        ]
+        .into_iter()
+        .filter(|(l, _)| matches_q(l))
+        .map(|(l, op)| {
+            (
+                l.to_string(),
+                FilterRule::Numeric {
+                    metric: NumericMetric::ScoreDiff,
+                    op,
+                },
+            )
+        })
+        .collect(),
+        HistoryFilterFacet::Overtime => vec![("Overtime (26+ rounds)".to_string(), FilterRule::Overtime(true))],
+    }
 }
 
 fn recorded_outcome_mark(outcome: MatchOutcome, finalized: bool, k: &Kit) -> Option<El> {
@@ -674,26 +1062,6 @@ pub(super) fn queue_label(s: &AppState, rec: &RecordedMatch) -> String {
         rec.queue_id.clone()
     } else {
         String::new()
-    }
-}
-
-fn cycle_filter(current: Option<&str>, options: &[String]) -> Option<String> {
-    if options.is_empty() {
-        return None;
-    }
-    match current {
-        None => Some(options[0].clone()),
-        Some(cur) => {
-            if let Some(pos) = options.iter().position(|o| o == cur) {
-                if pos + 1 < options.len() {
-                    Some(options[pos + 1].clone())
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        }
     }
 }
 

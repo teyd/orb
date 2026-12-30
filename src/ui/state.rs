@@ -60,6 +60,51 @@ impl SettingsCategory {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryFilterFacet {
+    Date,
+    Map,
+    Queue,
+    Outcome,
+    Account,
+    MyAgent,
+    AllyAgent,
+    EnemyAgent,
+    Dodge,
+    Party,
+    Kd,
+    Kills,
+    ScoreDiff,
+    Overtime,
+}
+
+impl HistoryFilterFacet {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Date => "Date range",
+            Self::Map => "Map",
+            Self::Queue => "Queue",
+            Self::Outcome => "Outcome",
+            Self::Account => "Account",
+            Self::MyAgent => "My Agent",
+            Self::AllyAgent => "Ally Agent",
+            Self::EnemyAgent => "Enemy Agent",
+            Self::Dodge => "Dodge flagged",
+            Self::Party => "Party size",
+            Self::Kd => "K/D ratio",
+            Self::Kills => "Kills",
+            Self::ScoreDiff => "Score difference",
+            Self::Overtime => "Overtime",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryFilterStep {
+    Facets,
+    PickValues(HistoryFilterFacet),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Breakdown {
     #[default]
@@ -171,6 +216,12 @@ pub struct AppState {
     pub dodged_players: Vec<PlayerRecord>,
     pub all_players: Vec<PlayerRecord>,
     pub recorded_matches: Vec<RecordedMatch>,
+    pub history_filtered_matches: Option<Vec<RecordedMatch>>,
+    pub history_stats: Option<crate::filter::HistoryAggregateStats>,
+    pub history_rules: Vec<crate::filter::FilterRule>,
+    pub history_query_gen: u64,
+    pub history_popover: Option<HistoryFilterStep>,
+    pub history_popover_search: TextEdit,
     pub selected_recorded_match: Option<String>,
     pub history_account_filter: Option<String>,
     pub history_queue_filter: Option<String>,
@@ -298,6 +349,12 @@ impl AppState {
             dodged_players: Vec::new(),
             all_players: Vec::new(),
             recorded_matches: Vec::new(),
+            history_filtered_matches: None,
+            history_stats: None,
+            history_rules: Vec::new(),
+            history_query_gen: 0,
+            history_popover: None,
+            history_popover_search: TextEdit::default(),
             selected_recorded_match: None,
             history_account_filter: None,
             history_queue_filter: None,
@@ -399,6 +456,89 @@ impl AppState {
                 mode.label()
             ));
         }
+    }
+
+    pub fn active_history_query(&self) -> crate::filter::MatchFilterQuery {
+        let (inline_rules, quick_text) =
+            crate::filter::parse_query_bar(&self.history_search_edit.text, &self.catalog);
+        let mut rules = self.history_rules.clone();
+        rules.extend(inline_rules);
+        crate::filter::MatchFilterQuery {
+            rules,
+            quick_text,
+            limit: 150,
+            offset: 0,
+        }
+    }
+
+    pub fn trigger_history_query(&mut self) {
+        let query = self.active_history_query();
+        if self.is_fixture_scene {
+            let (stats, matched) = crate::filter::filter_matches_in_memory(
+                &self.recorded_matches,
+                &query,
+                &self.catalog,
+                self.settings.streamer_mode,
+            );
+            self.history_stats = Some(stats);
+            self.history_filtered_matches = Some(matched.into_iter().cloned().collect());
+            return;
+        }
+        if query.rules.is_empty() && query.quick_text.trim().is_empty() {
+            self.history_filtered_matches = None;
+            self.history_stats = None;
+        }
+        self.history_query_gen = self.history_query_gen.wrapping_add(1);
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::QueryMatchHistory {
+                generation: self.history_query_gen,
+                query,
+                streamer_mode: self.settings.streamer_mode,
+            });
+        }
+    }
+
+    pub fn commit_history_search_bar(&mut self) {
+        let (parsed_rules, leftover) =
+            crate::filter::parse_query_bar(&self.history_search_edit.text, &self.catalog);
+        if !parsed_rules.is_empty() {
+            self.history_rules.extend(parsed_rules);
+            self.history_search_edit = TextEdit::new(leftover);
+        }
+        self.trigger_history_query();
+    }
+
+    pub fn add_history_rule(&mut self, rule: crate::filter::FilterRule) {
+        self.history_rules.push(rule);
+        self.history_popover = None;
+        self.history_popover_search = TextEdit::default();
+        self.trigger_history_query();
+    }
+
+    pub fn remove_history_rule(&mut self, idx: usize) {
+        if idx < self.history_rules.len() {
+            self.history_rules.remove(idx);
+            self.trigger_history_query();
+        }
+    }
+
+    pub fn toggle_history_rule_op(&mut self, idx: usize) {
+        if let Some(rule) = self.history_rules.get_mut(idx) {
+            rule.toggle_operator();
+            self.trigger_history_query();
+        }
+    }
+
+    pub fn clear_history_filters(&mut self) {
+        self.history_rules.clear();
+        self.history_search_edit = TextEdit::default();
+        self.history_account_filter = None;
+        self.history_queue_filter = None;
+        self.history_popover = None;
+        self.history_popover_search = TextEdit::default();
+        self.history_filtered_matches = None;
+        self.history_stats = None;
+        self.trigger_history_query();
     }
 
     fn ensure_image_cache(&mut self) -> bool {
@@ -1536,6 +1676,11 @@ impl AppState {
                 RiotEvent::RecordedMatchesUpdated(list) => {
                     if !self.is_fixture_scene {
                         self.recorded_matches = list;
+                        if !self.history_rules.is_empty()
+                            || !self.history_search_edit.text.trim().is_empty()
+                        {
+                            self.trigger_history_query();
+                        }
                     }
                 }
                 RiotEvent::PartiesUpdated { match_id, parties } => {
@@ -1562,6 +1707,16 @@ impl AppState {
                     }
                     if let Some(tray) = &self.tray_handle {
                         tray.set_mode(mode);
+                    }
+                }
+                RiotEvent::MatchHistoryQueried {
+                    generation,
+                    stats,
+                    matches,
+                } => {
+                    if generation == self.history_query_gen {
+                        self.history_stats = Some(stats);
+                        self.history_filtered_matches = Some(matches);
                     }
                 }
                 RiotEvent::ConfigReloaded(new_settings) => {

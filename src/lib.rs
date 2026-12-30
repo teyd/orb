@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod diagnostics;
+pub mod filter;
 pub mod models;
 pub mod platform;
 pub mod riot;

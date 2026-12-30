@@ -531,7 +531,7 @@ fn fresh_install_creates_v2_schema_indexes_and_reopens() {
     drop(db);
 
     let conn = Connection::open(tmp.path()).expect("raw open");
-    assert_eq!(user_version(&conn), 2);
+    assert_eq!(user_version(&conn), 3);
     assert_integrity(&conn);
     for table in [
         "players",
@@ -542,6 +542,7 @@ fn fresh_install_creates_v2_schema_indexes_and_reopens() {
         "settings",
         "accounts",
         "recorded_matches",
+        "recorded_match_players",
     ] {
         assert!(
             object_exists(&conn, "table", table),
@@ -555,6 +556,12 @@ fn fresh_install_creates_v2_schema_indexes_and_reopens() {
             "idx_players_lower_puuid",
             "idx_recorded_matches_started",
             "idx_riot_id_history_puuid",
+            "idx_rm_account_started",
+            "idx_rm_queue_map_started",
+            "idx_rm_started_outcome",
+            "idx_rmp_agent_match",
+            "idx_rmp_match_party",
+            "idx_rmp_player_match",
         ]
     );
     let journal_mode: String = conn
@@ -617,8 +624,8 @@ fn fresh_install_creates_v2_schema_indexes_and_reopens() {
     drop(db);
 
     let conn = Connection::open(tmp.path()).expect("raw reopen");
-    assert_eq!(user_version(&conn), 2);
-    assert_eq!(index_names(&conn).len(), 4);
+    assert_eq!(user_version(&conn), 3);
+    assert_eq!(index_names(&conn).len(), 10);
     assert_integrity(&conn);
 }
 
@@ -664,7 +671,7 @@ fn upgrades_v1_to_v2_preserving_all_data_and_reopens_idempotently() {
     drop(db);
 
     let conn = Connection::open(tmp.path()).expect("inspect upgraded db");
-    assert_eq!(user_version(&conn), 2);
+    assert_eq!(user_version(&conn), 3);
     assert_integrity(&conn);
     assert_v1_seed_intact(&conn);
     assert_eq!(
@@ -674,6 +681,12 @@ fn upgrades_v1_to_v2_preserving_all_data_and_reopens_idempotently() {
             "idx_players_lower_puuid",
             "idx_recorded_matches_started",
             "idx_riot_id_history_puuid",
+            "idx_rm_account_started",
+            "idx_rm_queue_map_started",
+            "idx_rm_started_outcome",
+            "idx_rmp_agent_match",
+            "idx_rmp_match_party",
+            "idx_rmp_player_match",
         ]
     );
     drop(conn);
@@ -687,10 +700,10 @@ fn upgrades_v1_to_v2_preserving_all_data_and_reopens_idempotently() {
     drop(db);
 
     let conn = Connection::open(tmp.path()).expect("inspect reopened db");
-    assert_eq!(user_version(&conn), 2);
+    assert_eq!(user_version(&conn), 3);
     assert_integrity(&conn);
     assert_v1_seed_intact(&conn);
-    assert_eq!(index_names(&conn).len(), 4);
+    assert_eq!(index_names(&conn).len(), 10);
 }
 
 #[test]
@@ -730,7 +743,7 @@ fn upgrades_unversioned_v0_legacy_database_to_v2() {
     drop(db);
 
     let conn = Connection::open(tmp.path()).expect("inspect v0 upgrade");
-    assert_eq!(user_version(&conn), 2);
+    assert_eq!(user_version(&conn), 3);
     assert_integrity(&conn);
     for table in [
         "players",
@@ -741,6 +754,7 @@ fn upgrades_unversioned_v0_legacy_database_to_v2() {
         "settings",
         "accounts",
         "recorded_matches",
+        "recorded_match_players",
     ] {
         assert!(
             object_exists(&conn, "table", table),
@@ -754,6 +768,12 @@ fn upgrades_unversioned_v0_legacy_database_to_v2() {
             "idx_players_lower_puuid",
             "idx_recorded_matches_started",
             "idx_riot_id_history_puuid",
+            "idx_rm_account_started",
+            "idx_rm_queue_map_started",
+            "idx_rm_started_outcome",
+            "idx_rmp_agent_match",
+            "idx_rmp_match_party",
+            "idx_rmp_player_match",
         ]
     );
     let note: String = conn
@@ -771,7 +791,7 @@ fn rejects_newer_schema_version_without_modifying_database() {
             "
             CREATE TABLE future_only (id INTEGER PRIMARY KEY, note TEXT NOT NULL);
             INSERT INTO future_only (id, note) VALUES (1, 'keep me');
-            PRAGMA user_version = 3;
+            PRAGMA user_version = 4;
             ",
         )
         .expect("future schema");
@@ -786,8 +806,8 @@ fn rejects_newer_schema_version_without_modifying_database() {
         matches!(
             err,
             StorageError::UnsupportedSchema {
-                found: 3,
-                supported: 2
+                found: 4,
+                supported: 3
             }
         ),
         "unexpected error: {err:?}"
@@ -798,7 +818,7 @@ fn rejects_newer_schema_version_without_modifying_database() {
     assert!(!PathBuf::from(format!("{}-shm", tmp.path().display())).exists());
 
     let conn = Connection::open(tmp.path()).expect("inspect future db");
-    assert_eq!(user_version(&conn), 3);
+    assert_eq!(user_version(&conn), 4);
     let note: String = conn
         .query_row("SELECT note FROM future_only WHERE id = 1", [], |row| {
             row.get(0)
@@ -937,7 +957,7 @@ fn foreign_keys_are_enforced_and_cascade_after_migration() {
     drop(db);
 
     let conn = Connection::open(tmp.path()).expect("inspect foreign keys");
-    assert_eq!(user_version(&conn), 2);
+    assert_eq!(user_version(&conn), 3);
     assert_integrity(&conn);
 
     let cascade_players: i64 = conn
