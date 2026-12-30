@@ -1,3 +1,15 @@
+## Orb 0.6.2
+
+### new
+
+- Add **Party / Stack Detection**: exact premade party badges (`P1`, `P2`, …) in Match History Detail (from `match-details` `partyId`), exact local party detection in Live Match via `/chat/v4/presences`, and a lightweight paced 1-last-match heuristic for other players in your lobby.
+- Automatically finalize completed matches in SQLite on post-game and on session reconnect (extracting outcome, round score, per-player K/D/A, and party IDs) so finished matches and Deathmatches no longer stay `Pending`.
+
+### fixes & polish
+
+- Fix the Dodge List note `Save` button overflowing off-screen in the right-side Encounter panel, replace `FFA` with `DM`, omit redundant `—` dashes on DM rows, fix singular `"Seen in 1 match"`, and remove the redundant clock icon on `Pending` / `DM` Match History rows.
+- Refresh `README.md` copy and screenshots and add an MIT `LICENSE`.
+
 ## Orb 0.6.1
 
 ### ui & ux
