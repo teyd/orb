@@ -59,6 +59,9 @@ try {
     Test-OrbScene settings_features @('setting-Friends','setting-Blocklist','nav-Players','nav-Shop','nav-Friends','nav-Blocklist') -Without 'Match History Depth'
     Test-OrbScene settings_features @('setting-Friends','setting-Blocklist','nav-Shop','nav-Match History') -Script features -Without '^nav-(Friends|Blocklist|Players)$'
     Test-OrbScene settings_general @('setting-Windows Autostart','toast-bar') -Script autostart
+    Test-OrbScene sync_failure @('whisper-panel') -Without '^Refresh$'
+    Test-OrbScene match_history @('history-value-0','search-history-picker') -Script history-edit
+    Test-OrbScene match_history @('load-view-0','sort-Kd') -Script history-views
     Test-OrbScene match_history_detail @('search-history','filter-chip-0','filter-chip-1') -Script history -Without 'HiddenPro'
     Test-OrbScene ingame @('orb-sidebar','roster-p-2','roster-self-1') -Without 'HiddenPro' -Scale 2
 } finally {

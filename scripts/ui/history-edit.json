@@ -1,0 +1,23 @@
+[
+  {
+    "t": 0.1,
+    "type": "click",
+    "key": "search-history"
+  },
+  {
+    "t": 0.2,
+    "type": "type",
+    "text": "ranked wins best kd",
+    "every": 0.01
+  },
+  {
+    "t": 0.52,
+    "type": "key",
+    "name": "Enter"
+  },
+  {
+    "t": 0.76,
+    "type": "click",
+    "key": "history-value-0"
+  }
+]
