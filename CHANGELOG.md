@@ -1,5 +1,7 @@
 ## Unreleased
 
+## Orb 0.9.3
+
 ### new
 
 - Add **Local Insights** (`Matches | Insights`) inside Match History powered by 100% local SQLite aggregation: Map win-rate bars, Agent performance (Avg K/D/A), and Streamer-Mode-safe Played Together teammate stats, with 1-click drill-in back to filtered matches.
