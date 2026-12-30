@@ -1,9 +1,9 @@
-//! Offline replay of the two Riot Client requests used to block a player.
-use orb::riot::local::{BlockPlayerError, LocalRiotClient, LockfileData};
+//! Offline replay of the Riot Client requests used to block and unblock players.
+use orb::riot::local::{BlockPlayerError, LocalError, LocalRiotClient, LockfileData};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
-async fn respond(listener: &TcpListener, expected: &str, status: &str, response: &str) {
+async fn respond(listener: &TcpListener, expected: &str, status: &str, response: &str) -> Vec<u8> {
     let (stream, _) = listener.accept().await.unwrap();
     let mut stream = BufReader::new(stream);
     let mut line = String::new();
@@ -32,6 +32,7 @@ async fn respond(listener: &TcpListener, expected: &str, status: &str, response:
         response.len()
     );
     stream.write_all(reply.as_bytes()).await.unwrap();
+    body
 }
 
 #[tokio::test]
@@ -67,5 +68,88 @@ async fn block_resolves_the_full_id_before_a_single_puuid_post() {
         assert_eq!(block().await, Err(BlockPlayerError::BlockStatus(400)));
         assert_eq!(block().await, Ok(()));
     };
+    tokio::join!(server, requests);
+}
+
+#[tokio::test]
+async fn direct_puuid_block_and_unblock_use_existing_endpoints() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = LocalRiotClient::new(LockfileData {
+        name: "test".into(),
+        pid: 1,
+        port: listener.local_addr().unwrap().port(),
+        password: "mock".into(),
+        protocol: "http".into(),
+    })
+    .unwrap();
+
+    let server = async {
+        // Direct PUUID block: 400 error then 204 success (no alias lookup).
+        respond(&listener, "POST /chat/v4/blocked", "400 Bad Request", "").await;
+        respond(&listener, "POST /chat/v4/blocked", "204 No Content", "").await;
+
+        // Unblock primary DELETE with {puuid, pid} body -> 204 success.
+        let body = respond(&listener, "DELETE /chat/v4/blocked", "204 No Content", "").await;
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::json!({ "puuid": "target", "pid": "target@eu1.pvp.net" })
+        );
+
+        // Unblock fallback: primary DELETE -> 404, fallback DELETE /chat/v4/blocked/{puuid} -> 204.
+        let body = respond(&listener, "DELETE /chat/v4/blocked", "404 Not Found", "").await;
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::json!({ "puuid": "target", "pid": "target@eu1.pvp.net" })
+        );
+        let fallback_body = respond(
+            &listener,
+            "DELETE /chat/v4/blocked/target",
+            "204 No Content",
+            "",
+        )
+        .await;
+        assert!(fallback_body.is_empty());
+
+        // Unblock error: primary -> 404, fallback -> 500.
+        respond(&listener, "DELETE /chat/v4/blocked", "404 Not Found", "").await;
+        respond(
+            &listener,
+            "DELETE /chat/v4/blocked/target",
+            "500 Internal Server Error",
+            "",
+        )
+        .await;
+    };
+
+    let requests = async {
+        assert_eq!(
+            client.block_player_by_puuid("   ").await,
+            Err(BlockPlayerError::LookupMissingPuuid)
+        );
+        assert_eq!(
+            client.block_player_by_puuid("target").await,
+            Err(BlockPlayerError::BlockStatus(400))
+        );
+        assert_eq!(client.block_player_by_puuid("target").await, Ok(()));
+        assert!(
+            client
+                .unblock_player("target", "target@eu1.pvp.net")
+                .await
+                .is_ok()
+        );
+        assert!(
+            client
+                .unblock_player("target", "target@eu1.pvp.net")
+                .await
+                .is_ok()
+        );
+        assert!(matches!(
+            client.unblock_player("target", "target@eu1.pvp.net").await,
+            Err(LocalError::Status(500))
+        ));
+    };
+
     tokio::join!(server, requests);
 }

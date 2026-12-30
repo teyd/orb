@@ -96,6 +96,11 @@ pub enum RiotCommand {
         puuid: String,
         pid: String,
     },
+    SetRosterBlock {
+        puuid: String,
+        blocked: bool,
+        pid: String,
+    },
     LaunchRiotClient,
     SaveCurrentAccount,
     SwitchAccount {
@@ -190,6 +195,7 @@ impl RiotCommand {
             Self::SendWhisper { .. }
             | Self::BlockPlayer { .. }
             | Self::UnblockPlayer { .. }
+            | Self::SetRosterBlock { .. }
             | Self::SendFriendRequest { .. }
             | Self::AcceptFriendRequest { .. }
             | Self::DeleteFriendRequest { .. }
@@ -228,6 +234,13 @@ fn read_only_rejection_event(cmd: RiotCommand) -> Option<RiotEvent> {
             tag_line,
             result: Err(READ_ONLY_COMMAND_MESSAGE.to_string()),
         }),
+        RiotCommand::SetRosterBlock { puuid, blocked, .. } => {
+            Some(RiotEvent::RosterBlockFinished {
+                puuid,
+                blocked,
+                result: Err(READ_ONLY_COMMAND_MESSAGE.to_string()),
+            })
+        }
         RiotCommand::SendFriendRequest { .. } => Some(RiotEvent::FriendRequestMutationDone {
             pid: None,
             ok: false,
@@ -327,6 +340,11 @@ pub enum RiotEvent {
     BlockPlayerFinished {
         game_name: String,
         tag_line: String,
+        result: Result<(), String>,
+    },
+    RosterBlockFinished {
+        puuid: String,
+        blocked: bool,
         result: Result<(), String>,
     },
     BlocklistFailed,
@@ -742,6 +760,47 @@ fn push_event(queue: &Arc<Mutex<Vec<RiotEvent>>>, waker: &rune::Waker, event: Ri
         guard.push(event);
     }
     waker();
+}
+
+async fn execute_roster_block(
+    client: Result<LocalRiotClient, local::LocalError>,
+    puuid: String,
+    blocked: bool,
+    pid: String,
+) -> RiotEvent {
+    let result = match client {
+        Ok(local) if blocked => local
+            .block_player_by_puuid(&puuid)
+            .await
+            .map_err(|err| err.to_string()),
+        Ok(local) => local
+            .unblock_player(&puuid, &pid)
+            .await
+            .map_err(|err| match err {
+                local::LocalError::Status(status) => {
+                    format!("Couldn’t unblock player (HTTP {status})")
+                }
+                _ => {
+                    "Riot Client didn’t confirm the unblock. Refresh the blocklist to check.".into()
+                }
+            }),
+        Err(_) => {
+            warn!(
+                stage = "client",
+                blocked, "Riot Client unavailable for roster block mutation"
+            );
+            Err(if blocked {
+                "Connect to Riot Client to block a player.".into()
+            } else {
+                "Connect to Riot Client to unblock a player.".into()
+            })
+        }
+    };
+    RiotEvent::RosterBlockFinished {
+        puuid,
+        blocked,
+        result,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1636,6 +1695,19 @@ async fn run_service_loop(
                                     ),
                                 }
                             }
+                        });
+                    }
+                    RiotCommand::SetRosterBlock {
+                        puuid,
+                        blocked,
+                        pid,
+                    } => {
+                        let events = Arc::clone(&events);
+                        let waker = waker.clone();
+                        session_tasks.spawn(async move {
+                            let client = LockfileData::read_default().and_then(LocalRiotClient::new);
+                            let event = execute_roster_block(client, puuid, blocked, pid).await;
+                            push_event(&events, &waker, event);
                         });
                     }
                     RiotCommand::LaunchRiotClient => {
@@ -4933,6 +5005,16 @@ mod tests {
                 puuid: "p".into(),
                 pid: "pid".into(),
             },
+            RiotCommand::SetRosterBlock {
+                puuid: "p".into(),
+                blocked: true,
+                pid: String::new(),
+            },
+            RiotCommand::SetRosterBlock {
+                puuid: "p".into(),
+                blocked: false,
+                pid: "pid".into(),
+            },
             RiotCommand::LaunchRiotClient,
             RiotCommand::RelaunchRiotDirect,
             RiotCommand::SaveCurrentAccount,
@@ -4977,8 +5059,10 @@ mod tests {
         ];
         for cmd in blocked {
             assert!(!cmd.allowed_in_dev(false), "expected blocked: {cmd:?}");
-            match cmd {
+            match &cmd {
                 RiotCommand::BlockPlayer { .. }
+                | RiotCommand::UnblockPlayer { .. }
+                | RiotCommand::SetRosterBlock { .. }
                 | RiotCommand::SendWhisper { .. }
                 | RiotCommand::InviteFriendToParty { .. } => assert!(cmd.allowed_in_dev(true)),
                 RiotCommand::SwitchAccount { .. }
@@ -4988,8 +5072,44 @@ mod tests {
             }
             // Verify rejection events reset UI pending states cleanly.
             let is_auto = matches!(cmd, RiotCommand::SetAutoUpdates(_));
+            let expected_roster = match &cmd {
+                RiotCommand::SetRosterBlock { puuid, blocked, .. } => {
+                    Some((puuid.clone(), *blocked))
+                }
+                _ => None,
+            };
             let ev = read_only_rejection_event(cmd);
             assert_eq!(ev.is_none(), is_auto);
+            if let Some((expected_puuid, expected_blocked)) = expected_roster {
+                match ev {
+                    Some(RiotEvent::RosterBlockFinished {
+                        puuid,
+                        blocked,
+                        result,
+                    }) => {
+                        assert_eq!(puuid, expected_puuid);
+                        assert_eq!(blocked, expected_blocked);
+                        assert_eq!(result, Err(READ_ONLY_COMMAND_MESSAGE.to_string()));
+                    }
+                    other => panic!("expected RosterBlockFinished, got {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_roster_block_always_emits_single_completion_event() {
+        for blocked in [true, false] {
+            let event = execute_roster_block(
+                Err(local::LocalError::LockfileMissing),
+                "target".into(),
+                blocked,
+                String::new(),
+            )
+            .await;
+            assert!(
+                matches!(event, RiotEvent::RosterBlockFinished { puuid, blocked: actual, result: Err(_) } if puuid=="target" && actual==blocked)
+            );
         }
     }
 }

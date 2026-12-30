@@ -657,15 +657,11 @@ impl LocalRiotClient {
         resolve_unique_alias_puuid(&entries, game_name, tag_line)
     }
 
-    pub async fn block_player_by_riot_id(
-        &self,
-        game_name: &str,
-        tag_line: &str,
-    ) -> Result<(), BlockPlayerError> {
-        let puuid = self
-            .lookup_puuid_by_riot_id(game_name, tag_line)
-            .await
-            .inspect_err(|err| warn!(stage = "lookup", error = %err, "Block failed"))?;
+    pub async fn block_player_by_puuid(&self, puuid: &str) -> Result<(), BlockPlayerError> {
+        let puuid = puuid.trim();
+        if puuid.is_empty() {
+            return Err(BlockPlayerError::LookupMissingPuuid);
+        }
         let url = format!("{}/chat/v4/blocked", self.lockfile.http_base_url());
         let resp = self
             .http
@@ -685,6 +681,18 @@ impl LocalRiotClient {
         }
         info!(stage = "block", status, "Riot Client accepted block");
         Ok(())
+    }
+
+    pub async fn block_player_by_riot_id(
+        &self,
+        game_name: &str,
+        tag_line: &str,
+    ) -> Result<(), BlockPlayerError> {
+        let puuid = self
+            .lookup_puuid_by_riot_id(game_name, tag_line)
+            .await
+            .inspect_err(|err| warn!(stage = "lookup", error = %err, "Block failed"))?;
+        self.block_player_by_puuid(&puuid).await
     }
 
     pub async fn unblock_player(&self, puuid: &str, pid: &str) -> Result<(), LocalError> {
