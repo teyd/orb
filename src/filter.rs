@@ -275,6 +275,7 @@ impl FilterRule {
                         MatchOutcome::Win => "Win".to_string(),
                         MatchOutcome::Loss => "Loss".to_string(),
                         MatchOutcome::Draw => "Draw".to_string(),
+                        MatchOutcome::Remake => "Remake".to_string(),
                         MatchOutcome::Unknown => "Other".to_string(),
                     })
                     .collect();
@@ -522,9 +523,10 @@ fn parse_single_token(token: &str, catalog: &StaticCatalog) -> Option<FilterRule
             let mut ids = Vec::new();
             let mut labels = Vec::new();
             for item in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                let (qid, label) = canonical_queue(item);
-                ids.push(qid.to_string());
-                labels.push(label.to_string());
+                if let Some((qid, label)) = canonical_queue(item) {
+                    ids.push(qid.to_string());
+                    labels.push(label.to_string());
+                }
             }
             (!ids.is_empty()).then_some(FilterRule::Queue {
                 op,
@@ -587,6 +589,10 @@ fn parse_single_token(token: &str, catalog: &StaticCatalog) -> Option<FilterRule
                 op,
                 outcomes: vec![MatchOutcome::Draw],
             }),
+            "remake" | "rmk" => Some(FilterRule::Outcome {
+                op,
+                outcomes: vec![MatchOutcome::Remake],
+            }),
             "ot" | "overtime" => Some(FilterRule::Overtime(!negated)),
             _ => None,
         },
@@ -628,16 +634,16 @@ fn parse_single_token(token: &str, catalog: &StaticCatalog) -> Option<FilterRule
     }
 }
 
-pub fn canonical_queue(input: &str) -> (&'static str, &'static str) {
+pub fn canonical_queue(input: &str) -> Option<(&'static str, &'static str)> {
     match input.to_ascii_lowercase().as_str() {
-        "comp" | "competitive" | "ranked" => ("competitive", "Competitive"),
-        "unrated" | "unranked" => ("unrated", "Unrated"),
-        "swift" | "swiftplay" => ("swiftplay", "Swiftplay"),
-        "sr" | "spikerush" | "spike" => ("spikerush", "Spike Rush"),
-        "dm" | "deathmatch" | "ffa" => ("deathmatch", "Deathmatch"),
-        "tdm" | "hurm" | "teamdeathmatch" => ("hurm", "Team Deathmatch"),
-        "premier" => ("premier", "Premier"),
-        _ => ("competitive", "Competitive"),
+        "comp" | "competitive" | "ranked" => Some(("competitive", "Competitive")),
+        "unrated" | "unranked" => Some(("unrated", "Unrated")),
+        "swift" | "swiftplay" => Some(("swiftplay", "Swiftplay")),
+        "sr" | "spikerush" | "spike" => Some(("spikerush", "Spike Rush")),
+        "dm" | "deathmatch" | "ffa" => Some(("deathmatch", "Deathmatch")),
+        "tdm" | "hurm" | "teamdeathmatch" => Some(("hurm", "Team Deathmatch")),
+        "premier" => Some(("premier", "Premier")),
+        _ => None,
     }
 }
 
@@ -736,6 +742,7 @@ pub fn compile_match_filter(
                         MatchOutcome::Win => "Win".to_string(),
                         MatchOutcome::Loss => "Loss".to_string(),
                         MatchOutcome::Draw => "Draw".to_string(),
+                        MatchOutcome::Remake => "Remake".to_string(),
                         MatchOutcome::Unknown => "Unknown".to_string(),
                     })
                     .collect();
@@ -781,7 +788,7 @@ pub fn compile_match_filter(
                         "EXISTS (SELECT 1 FROM recorded_match_players rmp \
                          WHERE rmp.match_id = m.match_id AND rmp.self_puuid = m.self_puuid \
                            AND rmp.role = 'Player' {rel_cond} \
-                           AND lower(rmp.character_id) IN {list})"
+                           AND rmp.character_id IN {list})"
                     );
                     match op {
                         SetOp::IsAnyOf => b.push(exists),
@@ -797,14 +804,14 @@ pub fn compile_match_filter(
                     PlayerRelation::Any => "AND rmp.is_self = 0",
                 };
                 let privacy_cond = if streamer_mode {
-                    "AND COALESCE(rmp.incognito, 0) = 0"
+                    "AND rmp.incognito = 0"
                 } else {
                     ""
                 };
                 b.push(format!(
                     "EXISTS (SELECT 1 FROM recorded_match_players rmp \
                      WHERE rmp.match_id = m.match_id AND rmp.self_puuid = m.self_puuid \
-                       {rel_cond} {privacy_cond} \
+                       AND rmp.role = 'Player' {rel_cond} {privacy_cond} \
                        AND (lower(rmp.riot_id) LIKE {pat} ESCAPE '\\' \
                             OR EXISTS (SELECT 1 FROM riot_id_history h \
                                        WHERE lower(h.puuid) = rmp.player_puuid \
@@ -814,15 +821,15 @@ pub fn compile_match_filter(
             FilterRule::Dodge(df) => {
                 let (neg, rel) = match df {
                     DodgeFilter::AnyDodged => (false, ""),
-                    DodgeFilter::AllyDodged => (false, "AND rmp.is_ally = 1"),
-                    DodgeFilter::EnemyDodged => (false, "AND rmp.is_ally = 0"),
+                    DodgeFilter::AllyDodged => (false, "AND rmp.is_ally = 1 AND m.is_ffa = 0"),
+                    DodgeFilter::EnemyDodged => (false, "AND rmp.is_ally = 0 AND m.is_ffa = 0"),
                     DodgeFilter::NoneDodged => (true, ""),
                 };
                 let exists = format!(
                     "EXISTS (SELECT 1 FROM recorded_match_players rmp \
                      INNER JOIN dodge_list dl ON lower(dl.puuid) = rmp.player_puuid \
                      WHERE rmp.match_id = m.match_id AND rmp.self_puuid = m.self_puuid \
-                       AND rmp.is_self = 0 {rel})"
+                       AND rmp.role = 'Player' AND rmp.is_self = 0 {rel})"
                 );
                 if neg {
                     b.push(format!("NOT {exists}"));
@@ -881,7 +888,7 @@ pub fn compile_match_filter(
     if !query.quick_text.trim().is_empty() {
         let pat = b.bind(escape_like(query.quick_text.trim()));
         let privacy_cond = if streamer_mode {
-            "AND COALESCE(rmp.incognito, 0) = 0"
+            "AND rmp.incognito = 0"
         } else {
             ""
         };
@@ -890,7 +897,7 @@ pub fn compile_match_filter(
               OR lower(m.self_riot_id) LIKE {pat} ESCAPE '\\' \
               OR EXISTS (SELECT 1 FROM recorded_match_players rmp \
                          WHERE rmp.match_id = m.match_id AND rmp.self_puuid = m.self_puuid \
-                           {privacy_cond} AND lower(rmp.riot_id) LIKE {pat} ESCAPE '\\'))"
+                           AND rmp.role = 'Player' {privacy_cond} AND lower(rmp.riot_id) LIKE {pat} ESCAPE '\\'))"
         ));
     }
 
@@ -922,7 +929,7 @@ pub fn filter_matches_in_memory<'a>(
                 MatchOutcome::Win => stats.wins += 1,
                 MatchOutcome::Loss => stats.losses += 1,
                 MatchOutcome::Draw => stats.draws += 1,
-                MatchOutcome::Unknown => {}
+                MatchOutcome::Remake | MatchOutcome::Unknown => {}
             }
         }
         stats.total_kills += u64::from(rec.self_kills.unwrap_or(0));
@@ -979,7 +986,7 @@ fn matches_in_memory(
                 let q = query.trim().to_ascii_lowercase();
                 rec.players.iter().any(|p| {
                     if p.is_self { return false; }
-                    if streamer_mode && p.incognito == Some(true) { return false; }
+                    if streamer_mode && p.incognito != Some(false) { return false; }
                     let rel_ok = match relation {
                         PlayerRelation::WithAlly => !rec.is_ffa && p.team == rec.self_team,
                         PlayerRelation::AgainstEnemy => rec.is_ffa || p.team != rec.self_team,
@@ -1041,7 +1048,7 @@ fn matches_in_memory(
         let hit = map_name.contains(&q)
             || rec.self_riot_id.to_ascii_lowercase().contains(&q)
             || rec.players.iter().any(|p| {
-                !(streamer_mode && p.incognito == Some(true))
+                !(streamer_mode && p.incognito != Some(false))
                     && p.riot_id.as_deref().unwrap_or("").to_ascii_lowercase().contains(&q)
             });
         if !hit {
@@ -1120,7 +1127,7 @@ mod tests {
         };
         let compiled = compile_match_filter(&query, true, 1_700_000_000);
         assert!(!compiled.where_sql.contains("DROP TABLE"));
-        assert!(compiled.where_sql.contains("COALESCE(rmp.incognito, 0) = 0"));
+        assert!(compiled.where_sql.contains("AND rmp.incognito = 0"));
         assert_eq!(compiled.params.len(), 2);
     }
 }

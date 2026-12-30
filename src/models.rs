@@ -232,6 +232,7 @@ pub enum MatchOutcome {
     Win,
     Loss,
     Draw,
+    Remake,
     Unknown,
 }
 
@@ -317,7 +318,7 @@ impl AggregateStats {
         let mut total_headshots: u64 = 0;
         let mut total_shots: u64 = 0;
 
-        for m in matches {
+        for m in matches.into_iter().filter(|m| m.outcome != MatchOutcome::Remake) {
             agg.sample_count += 1;
             agg.combat.rounds += m.combat.rounds;
             agg.combat.kast += m.combat.kast;
@@ -329,7 +330,7 @@ impl AggregateStats {
                 MatchOutcome::Win => agg.wins += 1,
                 MatchOutcome::Loss => agg.losses += 1,
                 MatchOutcome::Draw => agg.draws += 1,
-                MatchOutcome::Unknown => {}
+                MatchOutcome::Unknown | MatchOutcome::Remake => {}
             }
             total_kills += u64::from(m.kills);
             total_deaths += u64::from(m.deaths);

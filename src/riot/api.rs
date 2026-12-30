@@ -1027,7 +1027,14 @@ pub fn parse_match_summary(raw_json: &[u8], target_puuid: &str) -> Option<MatchS
                 enemy_rounds = t.rounds_won;
             }
         }
-        if parsed.match_info.completion_state == "VoteDraw"
+        let total_rounds = ally_rounds.unwrap_or(0) + enemy_rounds.unwrap_or(0);
+        if parsed.match_info.completion_state.eq_ignore_ascii_case("Remake")
+            || (parsed.match_info.completion_state.eq_ignore_ascii_case("Surrendered")
+                && total_rounds <= 2)
+            || (ally_won == Some(false) && enemy_won == Some(false) && total_rounds <= 2)
+        {
+            outcome = MatchOutcome::Remake;
+        } else if parsed.match_info.completion_state == "VoteDraw"
             || (ally_won == Some(false) && enemy_won == Some(false))
         {
             outcome = MatchOutcome::Draw;
@@ -1167,7 +1174,14 @@ pub fn parse_recorded_match_details(
                 enemy_rounds = t.rounds_won;
             }
         }
-        if parsed.match_info.completion_state == "VoteDraw"
+        let total_rounds = ally_rounds.unwrap_or(0) + enemy_rounds.unwrap_or(0);
+        if parsed.match_info.completion_state.eq_ignore_ascii_case("Remake")
+            || (parsed.match_info.completion_state.eq_ignore_ascii_case("Surrendered")
+                && total_rounds <= 2)
+            || (ally_won == Some(false) && enemy_won == Some(false) && total_rounds <= 2)
+        {
+            outcome = MatchOutcome::Remake;
+        } else if parsed.match_info.completion_state == "VoteDraw"
             || (ally_won == Some(false) && enemy_won == Some(false))
         {
             outcome = MatchOutcome::Draw;

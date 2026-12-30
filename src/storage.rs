@@ -1034,11 +1034,13 @@ impl Storage {
             MatchOutcome::Win => "Win",
             MatchOutcome::Loss => "Loss",
             MatchOutcome::Draw => "Draw",
+            MatchOutcome::Remake => "Remake",
             MatchOutcome::Unknown => "Unknown",
         };
         let self_party_size = crate::filter::compute_self_party_size(rec).map(|v| v as i64);
+        let tx = self.conn.transaction()?;
         let changed = {
-            let mut stmt = self.conn.prepare_cached(
+            let mut stmt = tx.prepare_cached(
                 "
                 INSERT INTO recorded_matches (
                     match_id, self_puuid, self_riot_id, map_id, queue_id, server_label,
@@ -1106,7 +1108,7 @@ impl Storage {
             ])?
         };
         if changed > 0 && !rec.players.is_empty() {
-            let mut ins = self.conn.prepare_cached(
+            let mut ins = tx.prepare_cached(
                 "INSERT INTO recorded_match_players (
                     match_id, self_puuid, player_puuid, riot_id, incognito, hide_account_level,
                     account_level, team, is_ally, role, is_self, character_id, party_id,
@@ -1130,11 +1132,16 @@ impl Storage {
                     assists            = excluded.assists
                  WHERE recorded_match_players.riot_id != excluded.riot_id
                     OR recorded_match_players.incognito IS NOT excluded.incognito
+                    OR recorded_match_players.hide_account_level IS NOT excluded.hide_account_level
+                    OR recorded_match_players.account_level IS NOT excluded.account_level
                     OR recorded_match_players.team != excluded.team
                     OR recorded_match_players.is_ally != excluded.is_ally
+                    OR recorded_match_players.role != excluded.role
+                    OR recorded_match_players.is_self != excluded.is_self
                     OR recorded_match_players.character_id != excluded.character_id
                     OR recorded_match_players.party_id != excluded.party_id
                     OR recorded_match_players.recorded_tier IS NOT excluded.recorded_tier
+                    OR recorded_match_players.recorded_rr IS NOT excluded.recorded_rr
                     OR recorded_match_players.kills IS NOT excluded.kills
                     OR recorded_match_players.deaths IS NOT excluded.deaths
                     OR recorded_match_players.assists IS NOT excluded.assists",
@@ -1173,6 +1180,7 @@ impl Storage {
                 ])?;
             }
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1254,6 +1262,7 @@ impl Storage {
                     "Win" => MatchOutcome::Win,
                     "Loss" => MatchOutcome::Loss,
                     "Draw" => MatchOutcome::Draw,
+                    "Remake" => MatchOutcome::Remake,
                     _ => MatchOutcome::Unknown,
                 },
                 ally_rounds: r.get::<_, Option<i64>>(10)?.map(|v| v as u32),
@@ -1309,6 +1318,7 @@ impl Storage {
                     "Win" => MatchOutcome::Win,
                     "Loss" => MatchOutcome::Loss,
                     "Draw" => MatchOutcome::Draw,
+                    "Remake" => MatchOutcome::Remake,
                     _ => MatchOutcome::Unknown,
                 },
                 ally_rounds: r.get::<_, Option<i64>>(10)?.map(|v| v as u32),
