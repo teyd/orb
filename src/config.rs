@@ -99,7 +99,7 @@ pub fn build_ai_agent_prompt(config_path: &str) -> String {
          - `start_minimized`: bool (start minimized to system tray)\n\
          - `diagnostic_logging`: optional bool (defaults on in debug builds only)\n\
          - `dev_capture_enabled`: bool (default false; opt-in sanitized local recorder into dev_capture.db, never uploads)\n\
-         - `auto_updates`: bool (Velopack automatic updates)\n\
+         - `auto_updates`: bool (automatic updates via rune-update)\n\
          - `twitch_live_enabled`: bool (default false, opt in to Twitch live detection)\n\
          - `streamer_mode`: bool (default true; masks Incognito players across UI, search, copy, and external links)\n\
          - `window_material`: \"SolidDark\" | \"Mica\" (Windows 11 Mica shell backdrop)\n\

@@ -1,4 +1,4 @@
-name: Release Windows Installer (Velopack)
+name: Release Windows (rune-update)
 
 on:
   push:
@@ -15,7 +15,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  VPK_VERSION: "1.2.161"
 
 jobs:
   test:
@@ -91,28 +90,33 @@ jobs:
       - name: Build optimized Windows release binary
         run: cargo build --release --locked --bin orb --timings
 
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "10.0.x"
-
-      - name: Install pinned Velopack CLI
-        run: dotnet tool install --tool-path .tools vpk --version $env:VPK_VERSION
-
-      - name: Stage release payload & pack Velopack installer
+      - name: Pack rune-update .tar.zst bundle, portable zip, and latest.json
         run: |
+          $ver = "${{ steps.meta.outputs.version }}"
           New-Item -ItemType Directory -Force -Path staging, dist | Out-Null
           Copy-Item "target\release\orb.exe" "staging\orb.exe"
-          & ".\.tools\vpk.exe" pack `
-            --packId Orb.Desktop `
-            --icon assets/windows/orb.ico `
-            --packTitle "Orb" `
-            --packVersion "${{ steps.meta.outputs.version }}" `
-            --packDir staging `
-            --mainExe orb.exe `
-            --outputDir dist `
-            --channel win-x64
+          $tarZst = "dist\orb-$ver-windows-x64.tar.zst"
+          $zipPath = "dist\Orb-$ver-win-x64.zip"
+          tar -C staging --zstd -cf $tarZst orb.exe
+          Compress-Archive -Path "staging\orb.exe" -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash -Path $tarZst -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item $tarZst).Length
+          $repo = "${{ github.repository }}"
+          $url = "https://github.com/$repo/releases/download/v$ver/orb-$ver-windows-x64.tar.zst"
+          $manifest = [ordered]@{
+            schema = 1
+            version = $ver
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                url = $url
+                sha256 = $hash
+                size = $size
+              }
+            }
+          } | ConvertTo-Json -Depth 5
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path dist) "latest.json"), $manifest, (New-Object System.Text.UTF8Encoding($false)))
 
-      - name: Upload installer artifacts
+      - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-release
@@ -133,11 +137,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: windows-release
-      - name: Publish tested installer
+      - name: Publish tested release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          compgen -G 'dist/*Setup.exe' >/dev/null
+          test -f dist/latest.json
+          compgen -G 'dist/*.tar.zst' >/dev/null
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Orb ${GITHUB_REF_NAME#v}" --notes-file release-notes.md

@@ -8,8 +8,14 @@ use orb::ui::state::{SCENES, AppState};
 use orb::ui::{on_key, poll, setup, view};
 
 fn main() {
-    // Velopack hook must run first on Windows packaged builds.
-    velopack::VelopackApp::build().run();
+    // Fast-path `--version` used by `rune-update` to verify replacement binaries on Windows.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("{} {}", orb::APP_NAME, env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
+    // Handle out-of-process `rune-update --apply-update` handoff before GUI startup.
+    rune_update::apply::run_if_asked(|| Some(orb::updater::updater_data_dir()));
 
     // A Rune scene can open a native window, so always register the embedded icon.
     rune::set_app_icon_resource(1);

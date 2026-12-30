@@ -668,7 +668,7 @@ async fn run_service_loop(
     // Silent background update check 8s after boot, then every 6 hours while auto_updates is enabled.
     let update_check_timer = tokio::time::sleep(Duration::from_secs(8));
     tokio::pin!(update_check_timer);
-    let pending_update_info: Arc<Mutex<Option<velopack::UpdateInfo>>> =
+    let pending_update_info: Arc<Mutex<Option<crate::updater::PendingUpdate>>> =
         Arc::new(Mutex::new(None));
     let mut last_active_puuid: Option<String> = None;
     let mut pending_switch: Option<(String, Instant)> = None;
@@ -2080,7 +2080,7 @@ async fn run_service_loop(
                             );
                             continue;
                         };
-                        let version = info.TargetFullRelease.Version.clone();
+                        let version = info.version.clone();
                         push_event(
                             &events,
                             &waker,

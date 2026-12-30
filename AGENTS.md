@@ -23,7 +23,7 @@ Keep commits small and bundle related fixes and improvements into fewer, more su
 - **UI Stack:** `anomalyco/rune` (native D3D12 + Win32 + `CpuFirst::Auto`) + `rune-kit` + `rune-notify`.
 - **Windows Optimizations:** `rust-lld`, Hybrid MSVC CRT (`+crt-static` + dynamic `ucrt.lib`), `/SUBSYSTEM:WINDOWS`, `/STACK:8388608` (8 MiB stack), `/DELAYLOAD` for non-frame-1 DLLs, `SegmentHeap` + `PerMonitorV2` manifest, `std::alloc::System`.
 - **Data & Persistence:** Shared cross-account SQLite (`rusqlite` bundled, WAL mode) keyed by immutable Riot `puuid`, storing Riot ID rename history, Dodge List entries/notes, immutable match detail cache, `valorant-api.com` static cache (keyed by `manifestId`), and user settings.
-- **Auto-Updates:** Velopack (`velopack` crate + `vpk` packaging).
+- **Auto-Updates:** Official Rune updater (`rune-update` with `.tar.zst` + `latest.json` GitHub Releases feed).
 
 ## Documentation
 See [`docs/`](docs/) for verified API specifications, UI/UX architecture, and benchmarks. Keep `docs/` clean and factual: only keep lasting technical reference docs — do not leave ephemeral per-release plans or temporary specs in `docs/`.

@@ -25,6 +25,7 @@ rune-notify = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b
 rune-zstd = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab" }
 rune-fs-watch = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab" }
 rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab", optional = true }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab", default-features = false, features = ["runtime", "in-app", "net", "tar-zst", "delta", "sha", "ed25519", "win-install"] }
 
 # Async runtime & networking
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net", "fs"] }
@@ -48,8 +49,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 chrono = { version = "0.4", features = ["serde"] }
 url = "2"
 
-# Windows-native auto-updates & OS bindings
-velopack = "1.2"
+# Windows OS bindings
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security",

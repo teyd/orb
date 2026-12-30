@@ -1,3 +1,10 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use rune_update::config::UpdaterConfig;
+use rune_update::feed::GitHubReleasesFeed;
+use rune_update::platform::{Platform, PlatformBuilder};
+use rune_update::trust::{SignatureMode, TrustPolicy};
 use serde::Deserialize;
 
 pub const UPDATE_FEED_URL: &str = "https://github.com/teyd/orb/releases/latest/download";
@@ -27,9 +34,7 @@ impl UpdateState {
     pub fn summary_text(&self) -> String {
         match self {
             Self::Idle => format!("Version {} · click Check for Updates", env!("CARGO_PKG_VERSION")),
-            Self::UpToDate => {
-                format!("Up to date ({})", env!("CARGO_PKG_VERSION"))
-            }
+            Self::UpToDate => format!("Up to date ({})", env!("CARGO_PKG_VERSION")),
             Self::Checking => "Checking for updates…".to_string(),
             Self::Available {
                 version,
@@ -50,17 +55,36 @@ impl UpdateState {
     }
 }
 
-#[derive(Deserialize)]
-struct ReleaseFeed {
-    #[serde(rename = "Assets", default)]
-    assets: Vec<ReleaseAsset>,
+/// Handle to a checked `rune-update` candidate ready to stage and install.
+#[derive(Clone)]
+pub struct PendingUpdate {
+    pub version: String,
+    platform: Arc<dyn Platform>,
+}
+
+/// Local data directory for `rune-update` state, staging, and apply handoff.
+pub fn updater_data_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("Orb").join("updates")
+}
+
+fn build_platform() -> Option<Arc<dyn Platform>> {
+    let exe = std::env::current_exe().ok()?;
+    let mut trust = TrustPolicy::default();
+    trust.signature_mode = SignatureMode::WhenPresent;
+    let config = UpdaterConfig::new("Orb", env!("CARGO_PKG_VERSION"))
+        .with_updates_dir(updater_data_dir())
+        .with_user_agent(format!("Orb/{}", env!("CARGO_PKG_VERSION")))
+        .with_trust(trust);
+    let feed = Arc::new(GitHubReleasesFeed::latest_download("teyd", "orb"));
+    PlatformBuilder::new(exe, config).feed(feed).build()
 }
 
 #[derive(Deserialize)]
-struct ReleaseAsset {
-    #[serde(rename = "Type", default)]
-    kind: String,
-    #[serde(rename = "Version", default)]
+struct LatestManifest {
+    #[serde(default)]
     version: String,
 }
 
@@ -82,7 +106,7 @@ pub fn is_newer_version(remote: &str, local: &str) -> bool {
 }
 
 async fn check_portable_feed(http: &reqwest::Client) -> UpdateState {
-    let url = format!("{UPDATE_FEED_URL}/releases.win-x64.json");
+    let url = format!("{UPDATE_FEED_URL}/latest.json");
     let resp = match http
         .get(&url)
         .header(
@@ -102,22 +126,14 @@ async fn check_portable_feed(http: &reqwest::Client) -> UpdateState {
             resp.status().as_u16()
         ));
     }
-    let feed: ReleaseFeed = match resp.json().await {
+    let manifest: LatestManifest = match resp.json().await {
         Ok(f) => f,
-        Err(e) => return UpdateState::Error(format!("Invalid release feed: {e}")),
+        Err(e) => return UpdateState::Error(format!("Invalid release manifest: {e}")),
     };
-    let best = feed
-        .assets
-        .iter()
-        .filter(|a| a.kind.eq_ignore_ascii_case("Full") || a.kind.is_empty())
-        .filter_map(|a| parse_semver_tuple(&a.version).map(|t| (t, a.version.as_str())))
-        .max_by_key(|(t, _)| *t);
 
-    if let Some((_, version)) = best
-        && is_newer_version(version, env!("CARGO_PKG_VERSION"))
-    {
+    if is_newer_version(&manifest.version, env!("CARGO_PKG_VERSION")) {
         UpdateState::Available {
-            version: version.to_string(),
+            version: manifest.version,
             installed: false,
         }
     } else {
@@ -125,34 +141,44 @@ async fn check_portable_feed(http: &reqwest::Client) -> UpdateState {
     }
 }
 
-/// Check for updates using Velopack when installed, or fall back to checking the GitHub
-/// `releases.win-x64.json` feed for portable / dev builds.
-pub async fn check_for_updates(http: &reqwest::Client) -> (UpdateState, Option<velopack::UpdateInfo>) {
-    let velopack_res = tokio::task::spawn_blocking(|| {
-        let source = velopack::sources::HttpSource::new(UPDATE_FEED_URL);
-        let um = velopack::UpdateManager::new(source, None, None).ok()?;
-        if let Some(pending) = um.get_update_pending_restart() {
-            return Some((
+/// Check for updates using `rune-update` (`GitHubReleasesFeed`), falling back to a read-only
+/// `latest.json` check on portable / dev builds.
+pub async fn check_for_updates(http: &reqwest::Client) -> (UpdateState, Option<PendingUpdate>) {
+    let native_res = tokio::task::spawn_blocking(|| {
+        let platform = build_platform()?;
+        match platform.check() {
+            Ok(Some(rune_update::machine::Target::Installed(version))) => Some((
                 UpdateState::ReadyToRestart {
-                    version: pending.Version,
+                    version: version.clone(),
+                },
+                Some(PendingUpdate { version, platform }),
+            )),
+            Ok(Some(rune_update::machine::Target::Restart(version))) => {
+                if platform.has_staged() {
+                    Some((
+                        UpdateState::ReadyToRestart {
+                            version: version.clone(),
+                        },
+                        Some(PendingUpdate { version, platform }),
+                    ))
+                } else {
+                    Some((
+                        UpdateState::Available {
+                            version: version.clone(),
+                            installed: true,
+                        },
+                        Some(PendingUpdate { version, platform }),
+                    ))
+                }
+            }
+            Ok(Some(rune_update::machine::Target::External { version, .. })) => Some((
+                UpdateState::Available {
+                    version,
+                    installed: false,
                 },
                 None,
-            ));
-        }
-        match um.check_for_updates() {
-            Ok(velopack::UpdateCheck::UpdateAvailable(info)) => {
-                let version = info.TargetFullRelease.Version.clone();
-                Some((
-                    UpdateState::Available {
-                        version,
-                        installed: true,
-                    },
-                    Some(*info),
-                ))
-            }
-            Ok(velopack::UpdateCheck::NoUpdateAvailable | velopack::UpdateCheck::RemoteIsEmpty) => {
-                Some((UpdateState::UpToDate, None))
-            }
+            )),
+            Ok(None) => Some((UpdateState::UpToDate, None)),
             Err(e) => Some((UpdateState::Error(format!("Update check failed: {e}")), None)),
         }
     })
@@ -160,59 +186,42 @@ pub async fn check_for_updates(http: &reqwest::Client) -> (UpdateState, Option<v
     .ok()
     .flatten();
 
-    if let Some(res) = velopack_res {
+    if let Some(res) = native_res {
         res
     } else {
         (check_portable_feed(http).await, None)
     }
 }
 
-/// Download a Velopack update in the background and report percentage progress.
+/// Download and stage a `rune-update` payload in the background, reporting percentage progress.
 pub fn download_update_blocking(
-    info: &velopack::UpdateInfo,
-    on_progress: impl Fn(u8) + Send + 'static,
+    info: &PendingUpdate,
+    on_progress: impl Fn(u8) + Send + Sync + 'static,
 ) -> Result<String, String> {
-    let source = velopack::sources::HttpSource::new(UPDATE_FEED_URL);
-    let um = velopack::UpdateManager::new(source, None, None)
-        .map_err(|e| format!("Updater unavailable: {e}"))?;
-
-    let (tx, rx) = std::sync::mpsc::channel::<i16>();
-    let progress_thread = std::thread::spawn(move || {
-        let mut last = u8::MAX;
-        while let Ok(p) = rx.recv() {
-            let clamped = p.clamp(0, 100) as u8;
-            if clamped != last {
-                last = clamped;
-                on_progress(clamped);
+    let last = std::sync::atomic::AtomicU8::new(u8::MAX);
+    let report = move |_step: rune_update::platform::StageStep, done: u64, total: u64| {
+        if total > 0 {
+            let pct = ((done.saturating_mul(100)) / total).min(100) as u8;
+            if last.swap(pct, std::sync::atomic::Ordering::Relaxed) != pct {
+                on_progress(pct);
             }
         }
-    });
-
-    let res = um
-        .download_updates(info, Some(tx))
-        .map_err(|e| format!("Update download failed: {e}"));
-    let _ = progress_thread.join();
-    res?;
-    Ok(info.TargetFullRelease.Version.clone())
+    };
+    info.platform
+        .stage(&report)
+        .map_err(|e| format!("Update download failed: {e}"))?;
+    Ok(info.version.clone())
 }
 
-/// Apply a downloaded Velopack update and restart Orb.
-pub fn apply_update_and_restart_blocking(info: Option<&velopack::UpdateInfo>) -> Result<(), String> {
-    let source = velopack::sources::HttpSource::new(UPDATE_FEED_URL);
-    let um = velopack::UpdateManager::new(source, None, None)
-        .map_err(|e| format!("Updater unavailable: {e}"))?;
-
-    if let Some(info) = info {
-        um.apply_updates_and_restart(&info.TargetFullRelease)
-            .map_err(|e| format!("Failed to apply update: {e}"))?;
-        Ok(())
-    } else if let Some(pending) = um.get_update_pending_restart() {
-        um.apply_updates_and_restart(&pending)
-            .map_err(|e| format!("Failed to apply update: {e}"))?;
-        Ok(())
-    } else {
-        Err("No downloaded update is ready to install.".to_string())
-    }
+/// Apply a staged `rune-update` bundle and restart Orb.
+pub fn apply_update_and_restart_blocking(info: Option<&PendingUpdate>) -> Result<(), String> {
+    let Some(info) = info else {
+        return Err("No downloaded update is ready to install.".to_string());
+    };
+    info.platform
+        .install()
+        .map_err(|e| format!("Failed to apply update: {e}"))?;
+    std::process::exit(0);
 }
 
 #[cfg(test)]

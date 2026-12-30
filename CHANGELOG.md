@@ -1,5 +1,10 @@
 ## Unreleased
 
+### improvements
+
+- Migrate auto-updates and Windows release packaging from Velopack + `.NET 10` to official pure-Rust **`rune-update`** (`.tar.zst` bundles + `latest.json` GitHub Releases feed).
+- Replace C `zstd` (`zstd-sys`) and the custom Win32 directory watcher with official **`rune-zstd`** and **`rune-fs-watch`**, and add an opt-in **`perf-monitor`** feature (`rune-perf-monitor`).
+
 ## Orb 0.9.3
 
 ### new
