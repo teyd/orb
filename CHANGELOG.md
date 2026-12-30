@@ -1,10 +1,22 @@
 ## Unreleased
 
-- Use the same website picker for matches and profiles, with a shortcut to manage external links.
+## Orb 0.9.2
 
-- Show “Copied” on prompt buttons and a green check on icon buttons for two seconds. Report clipboard failures instead of silently ignoring them.
+### new
 
-- Configure profile and match links per website. Use Tracker.gg, vtl.lol or your own HTTPS templates, and drag sites to choose the default for each action.
+- Replace the legacy Match History query syntax with an offline **English-only natural-language search** (e.g. `ranked wins on Haven`, `Jett games with 20+ kills`), complete with removable filter chips, history-driven suggestions, typo tolerance, and dynamic catalog maps and agents.
+- Configure **profile and match links per website** in Settings › External Links (Tracker.gg, vtl.lol, or custom HTTPS templates), drag to reorder defaults, and use the same website picker across match details and player profiles.
+- Add an opt-in, sanitized **local session recorder** (`dev_capture.db`, disabled by default) and deterministic offline mock replay test suite.
+
+### improvements & performance
+
+- Show **“Copied”** on prompt buttons and a green check on icon buttons for two seconds, and surface clipboard errors instead of ignoring them silently.
+- Speed up the Match History **Dodge List filter by ~90x** (from ~671 ms to ~7.4 ms on 5,000 matches / 50,000 player rows) via indexed SQLite joins, and add a repeatable SQLite scale benchmark.
+
+### fixes
+
+- Harden the local presence proxy against split UTF-8 and XML chunks, launch Riot Client directly without the proxy in Online mode, and show clearer recovery states when Riot's local chat endpoints return HTTP 404 or 503.
+- Register the Orbit window icon across native Windows scenes and add the missing scrollbar to Settings.
 
 ## Orb 0.9.1
 
