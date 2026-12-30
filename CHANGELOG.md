@@ -1,9 +1,11 @@
-## Unreleased
+## Orb 0.9.4
 
 ### improvements
 
 - Migrate auto-updates and Windows release packaging from Velopack + `.NET 10` to official pure-Rust **`rune-update`** (`.tar.zst` bundles + `latest.json` GitHub Releases feed).
-- Replace C `zstd` (`zstd-sys`) and the custom Win32 directory watcher with official **`rune-zstd`** and **`rune-fs-watch`**, and add an opt-in **`perf-monitor`** feature (`rune-perf-monitor`).
+- Replace C `zstd` (`zstd-sys`) and the custom Win32 directory watcher with official **`rune-zstd`** and **`rune-fs-watch`**, remove the unused `reqwest` `zstd` feature to eliminate C `zstd-sys` from builds, and add an opt-in **`perf-monitor`** feature (`rune-perf-monitor`).
+- Optimize SQLite WAL PRAGMAs (`mmap_size = 0`, `journal_size_limit = 8 MiB`, `wal_autocheckpoint = 1000`), enable indexed `queue_id` and `players` / `riot_id_history` lookups in Match History filters (~3x faster ranked map queries), and collapse `query_history_insights` into a single `recorded_matches` pass with a `LEFT JOIN` for teammates.
+- Eliminate per-frame `RecordedMatch` / `HistoryInsights` / `Kit` clones and eager AI prompt formatting in UI views, expand CI test coverage to all integration test suites with shared rust-cache keys, resolve all `clippy --all-targets` warnings, and unify offline empty states and Settings copy across views.
 
 ### fixes
 
