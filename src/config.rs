@@ -98,6 +98,7 @@ pub fn build_ai_agent_prompt(config_path: &str) -> String {
          - `autostart`: bool (launch Orb on Windows sign-in)\n\
          - `start_minimized`: bool (start minimized to system tray)\n\
          - `diagnostic_logging`: optional bool (defaults on in debug builds only)\n\
+         - `dev_capture_enabled`: bool (default false; opt-in sanitized local recorder into dev_capture.db, never uploads)\n\
          - `auto_updates`: bool (Velopack automatic updates)\n\
          - `twitch_live_enabled`: bool (default false, opt in to Twitch live detection)\n\
          - `streamer_mode`: bool (default true; masks Incognito players across UI, search, copy, and external links)\n\
@@ -110,10 +111,11 @@ pub fn build_ai_agent_prompt(config_path: &str) -> String {
          - `dodge_toast_enabled`: bool (count-only Windows toast when a flagged player is in your match)\n\
          - `match_history_depth`: 5 | 10 | 20 (recent competitive games loaded on player click)\n\
          \n\
-         External profile links (`[[external_tools]]` array of tables):\n\
-         - Each entry has: `id`, `name`, `url_template`, `enabled`, `is_builtin`.\n\
+         External profile and match links (`[[external_tools]]` array of tables):\n\
+         - Each entry has: `id`, `name`, `url_template`, `match_url_template`, `enabled`, `is_builtin`.\n\
          - Only absolute `https://` URLs with a fixed host are allowed.\n\
-         - Supported variables: `{{puuid}}`, `{{name}}`, `{{tag}}`, `{{name_url}}`, `{{tag_url}}`, `{{name_plus}}`.\n\
+         - Match URLs require `{{match_id}}` and optionally support `{{puuid}}` for your own player. Leave either template empty to disable that link type.\n\
+         - Profile variables: `{{puuid}}`, `{{name}}`, `{{tag}}`, `{{name_url}}`, `{{tag_url}}`, `{{name_plus}}`.\n\
          - Example: `url_template = \"https://tracker.gg/valorant/profile/riot/{{name_url}}%23{{tag_url}}/overview\"` or `\"https://vtl.lol/id/{{puuid}}\"`.\n\
          \n\
          Read `{config_path}` first, make only the requested edits while keeping valid TOML, and summarize what you changed.\n\

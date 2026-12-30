@@ -1,6 +1,7 @@
 //! Orb — Native Windows Valorant companion application.
 
 pub mod config;
+pub mod dev_capture;
 pub mod diagnostics;
 pub mod filter;
 pub mod models;

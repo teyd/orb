@@ -256,6 +256,30 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     let mut overlays = Vec::new();
     match_history::build_history_filter_overlay(s, &k, &mut overlays);
+    if s.route == Route::MatchHistory
+        && let Some(rec) = selected_recorded_match(s)
+        && s.batch_open_menu.as_deref() == Some(rec.match_id.as_str())
+    {
+        let mut menu = col().gap(2.0);
+        for (name, url) in match_links(s, rec).skip(1) {
+            menu = menu.child(
+                Button::new(name)
+                    .variant(ButtonVariant::Ghost)
+                    .help(&url)
+                    .on_press(move |s: &mut AppState| open_match_link(s, &url))
+                    .build(&k),
+            );
+        }
+        rune_kit::Popover::new("match-links")
+            .anchor_key("match-link-trigger")
+            .boundary("orb-panel")
+            .placement(rune_kit::Placement::BottomEnd)
+            .width(210.0)
+            .open(true)
+            .on_close(|s: &mut AppState| s.batch_open_menu = None)
+            .child(menu)
+            .build_overlay(&k, &mut overlays);
+    }
     if let Some(msg) = &s.toast_message {
         let mut actions = row().gap(6.0).center_y();
         if s.undo_dodge.is_some() {
@@ -311,6 +335,42 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(panel);
 
     rune_kit::root(window, overlays)
+}
+
+fn match_links<'a>(
+    s: &'a AppState,
+    rec: &'a crate::models::RecordedMatch,
+) -> impl Iterator<Item = (&'a str, String)> {
+    s.settings.external_tools.iter().filter_map(move |tool| {
+        let url = tool.match_url(&rec.match_id, &rec.self_puuid)?;
+        Some((tool.name.as_str(), url))
+    })
+}
+
+fn open_match_link(s: &mut AppState, url: &str) {
+    s.batch_open_menu = None;
+    if let Err(error) = crate::platform::open_external_url(url) {
+        s.toast_message = Some(error);
+    }
+}
+
+fn external_match_button(s: &AppState, k: &Kit, rec: &crate::models::RecordedMatch) -> El {
+    let mut links = match_links(s, rec);
+    let Some((name, url)) = links.next() else { return el() };
+    let id = rec.match_id.clone();
+    let open = s.batch_open_menu.as_deref() == Some(id.as_str());
+    let button = theme::split_action_pill(
+        k,
+        format!("Match on {name}"),
+        format!("Open match in {name}. External sites may show player names."),
+        links.next().is_some(),
+        move |s: &mut AppState| open_match_link(s, &url),
+        move |s: &mut AppState| s.batch_open_menu = (!open).then(|| id.clone()),
+    );
+    rune_kit::Popover::new("match-links")
+        .trigger(button.key("match-link-trigger"))
+        .open(open)
+        .build_trigger(k)
 }
 
 /// Minimal, calm Hex-style panel header — supports native icon-only chevron drill-in on Match History.
@@ -386,23 +446,8 @@ fn view_panel_header(s: &AppState, k: &Kit) -> El {
             );
         }
 
-        if rec.finalized
-            && s.settings.external_tools.iter().any(|t| t.enabled && t.id == "tracker_gg")
-            && let Some(url) = match_history::tracker_match_url(&rec.match_id)
-        {
-            right = right.child(
-                Button::new("Match on Tracker.gg")
-                    .icon(&oc_icons::OPEN_FILE)
-                    .variant(ButtonVariant::Ghost)
-                    .help("Open this match in your browser. External sites may show player names.")
-                    .on_press(move |s: &mut AppState| {
-                        if let Err(error) = crate::platform::open_external_url(&url) {
-                            s.toast_message = Some(error);
-                        }
-                    })
-                    .build(k)
-                    .key("open-tracker-match"),
-            );
+        if rec.finalized {
+            right = right.child(external_match_button(s, k, rec));
         }
 
         return row()

@@ -177,6 +177,7 @@ pub struct ToolEditorState {
     pub editing_id: Option<String>,
     pub name_edit: TextEdit,
     pub url_edit: TextEdit,
+    pub match_edit: TextEdit,
     pub enabled: bool,
 }
 
@@ -422,6 +423,7 @@ impl AppState {
                 self.settings.rename_history_enabled,
                 self.settings.account_manager_enabled,
                 self.settings.auto_updates,
+                self.settings.dev_capture_enabled,
                 self.settings.presence_mode,
             );
             let cmd_tx_tray = tx.clone();
@@ -1124,7 +1126,7 @@ impl AppState {
             .settings
             .external_tools
             .iter()
-            .filter(|t| t.enabled)
+            .filter(|t| t.profile_enabled())
             .collect();
         let Some(tool) = enabled.get(tool_idx).or_else(|| enabled.first()) else {
             self.route = Route::Settings;
@@ -1155,7 +1157,7 @@ impl AppState {
             .settings
             .external_tools
             .iter()
-            .filter(|t| t.enabled)
+            .filter(|t| t.profile_enabled())
             .cloned()
             .collect();
         let Some(tool) = enabled.get(tool_idx).or_else(|| enabled.first()) else {
@@ -2039,6 +2041,25 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
     ("accounts_logout", scene_accounts_logout),
     ("dodge_list", scene_dodge_list),
     ("settings", scene_settings_links),
+    ("settings_link_edit", |s| {
+        scene_settings_links(s);
+        let t = &s.settings.external_tools[1];
+        s.tool_editor = Some(ToolEditorState {
+            editing_id: Some(t.id.clone()),
+            name_edit: TextEdit::new(t.name.clone()),
+            url_edit: TextEdit::new(t.url_template.clone()),
+            match_edit: TextEdit::new(t.match_template()),
+            enabled: t.enabled,
+        });
+    }),
+    ("history_vtl", |s| {
+        scene_match_history_detail(s);
+        s.settings.external_tools[0].enabled = false;
+    }),
+    ("history_links", |s| {
+        scene_match_history_detail(s);
+        s.batch_open_menu = Some(s.recorded_matches[0].match_id.clone());
+    }),
     ("settings_general", scene_settings_general),
     ("font_segoe", |s| {
         scene_settings_general(s);

@@ -92,6 +92,7 @@ pub enum RiotCommand {
     SetTrackRenames(bool),
     SetAccountManager(bool),
     SetAutoUpdates(bool),
+    SetDevCapture(bool),
     SetPresenceMode(PresenceMode),
     RelaunchRiotDirect,
     RelaunchRiotProxied,
@@ -197,6 +198,7 @@ pub fn spawn_riot_service(
     track_renames_initial: bool,
     account_manager_enabled: bool,
     auto_updates_enabled: bool,
+    dev_capture_enabled: bool,
     initial_presence_mode: PresenceMode,
 ) -> (
     mpsc::UnboundedSender<RiotCommand>,
@@ -286,6 +288,7 @@ pub fn spawn_riot_service(
                 track_renames_initial,
                 account_manager_enabled,
                 auto_updates_enabled,
+                dev_capture_enabled,
                 initial_presence_mode,
             ));
         })
@@ -529,8 +532,14 @@ async fn run_service_loop(
     mut track_renames: bool,
     mut account_manager_enabled: bool,
     mut auto_updates_enabled: bool,
+    dev_capture_initial: bool,
     initial_presence_mode: PresenceMode,
 ) {
+    let mut dev_capture: Option<crate::dev_capture::DevCaptureRecorder> = if dev_capture_initial {
+        crate::dev_capture::DevCaptureRecorder::open_default().ok()
+    } else {
+        None
+    };
     // Start local Deceive-style Config + XMPP Presence Proxy on loopback so every Riot Client
     // launch or account switch routes chat cleanly without memory injection.
     let presence_proxy = {
@@ -730,6 +739,14 @@ async fn run_service_loop(
                     auth_wait_logged = false;
                     info!("connected to local Riot Client & VALORANT session");
                     seasons = season_meta;
+                    if let Some(rec) = &mut dev_capture {
+                        let _ = rec.record_phase_transition(
+                            Utc::now().timestamp_millis(),
+                            current_phase.label(),
+                            initial_phase.label(),
+                            Some(&auth.self_puuid),
+                        );
+                    }
                     current_phase = initial_phase.clone();
                     if account_manager_enabled
                         && let Ok(raw) =
@@ -1003,6 +1020,15 @@ async fn run_service_loop(
                             update_check_timer
                                 .as_mut()
                                 .reset(tokio::time::Instant::now() + Duration::from_secs(6 * 3600));
+                        }
+                    }
+                    RiotCommand::SetDevCapture(enabled) => {
+                        if enabled {
+                            if dev_capture.is_none() {
+                                dev_capture = crate::dev_capture::DevCaptureRecorder::open_default().ok();
+                            }
+                        } else {
+                            dev_capture = None;
                         }
                     }
                     RiotCommand::SaveCurrentAccount | RiotCommand::SwitchAccount { .. }
@@ -1583,6 +1609,13 @@ async fn run_service_loop(
                         }
                     }
                     RiotCommand::SwitchAccount { target_puuid } => {
+                        if let Some(rec) = &mut dev_capture {
+                            let _ = rec.record_account_switch(
+                                Utc::now().timestamp_millis(),
+                                last_active_puuid.as_deref(),
+                                &target_puuid,
+                            );
+                        }
                         // Refresh the outgoing account's rotating refresh_token before overwriting YAML.
                         if let Some(outgoing) = last_active_puuid.as_deref()
                             && !outgoing.eq_ignore_ascii_case(&target_puuid)
@@ -2129,6 +2162,7 @@ async fn bootstrap_session(
         region,
         shard,
         self_puuid: ent.subject,
+        base_url_override: None,
     };
 
     let season_meta = remote.get_seasons(&auth).await.unwrap_or_default();

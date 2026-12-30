@@ -376,7 +376,7 @@ fn batch_open_control(
         .settings
         .external_tools
         .iter()
-        .filter(|t| t.enabled)
+        .filter(|t| t.profile_enabled())
         .cloned()
         .collect();
     let Some(primary) = enabled_tools.first() else {

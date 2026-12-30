@@ -44,6 +44,8 @@ pub struct RiotSessionAuth {
     pub region: String,
     pub shard: String,
     pub self_puuid: String,
+    /// Optional loopback base URL override used exclusively by offline mock replay tests.
+    pub base_url_override: Option<String>,
 }
 
 impl RiotSessionAuth {
@@ -53,14 +55,23 @@ impl RiotSessionAuth {
     }
 
     pub fn glz_base(&self) -> String {
+        if let Some(ov) = &self.base_url_override {
+            return ov.trim_end_matches('/').to_string();
+        }
         format!("https://glz-{}-1.{}.a.pvp.net", self.region, self.shard)
     }
 
     pub fn pd_base(&self) -> String {
+        if let Some(ov) = &self.base_url_override {
+            return ov.trim_end_matches('/').to_string();
+        }
         format!("https://pd.{}.a.pvp.net", self.shard)
     }
 
     pub fn shared_base(&self) -> String {
+        if let Some(ov) = &self.base_url_override {
+            return ov.trim_end_matches('/').to_string();
+        }
         format!("https://shared.{}.a.pvp.net", self.shard)
     }
 }

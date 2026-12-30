@@ -425,30 +425,64 @@ impl UiDensity {
 pub struct ExternalTool {
     pub id: String,
     pub name: String,
+    #[serde(default)]
     pub url_template: String,
+    // None marks pre-match-link configurations. An explicit empty string disables matches.
+    #[serde(default)]
+    pub match_url_template: Option<String>,
     pub enabled: bool,
     pub is_builtin: bool,
 }
 
 impl ExternalTool {
+    const TRACKER_PROFILE: &'static str =
+        "https://tracker.gg/valorant/profile/riot/{name_url}%23{tag_url}/overview";
+    const TRACKER_MATCH: &'static str = "https://tracker.gg/valorant/match/{match_id}";
+    const VTL_PROFILE: &'static str = "https://vtl.lol/id/{puuid}";
+    const VTL_MATCH: &'static str = "https://vtl.lol/match/{match_id}";
+
     pub fn defaults() -> Vec<Self> {
         vec![
             Self {
                 id: "tracker_gg".to_string(),
                 name: "Tracker.gg".to_string(),
-                url_template: "https://tracker.gg/valorant/profile/riot/{name_url}%23{tag_url}/overview"
-                    .to_string(),
+                url_template: Self::TRACKER_PROFILE.into(),
+                match_url_template: Some(Self::TRACKER_MATCH.into()),
                 enabled: true,
                 is_builtin: true,
             },
             Self {
                 id: "vtl_lol".to_string(),
                 name: "vtl.lol".to_string(),
-                url_template: "https://vtl.lol/id/{puuid}".to_string(),
+                url_template: Self::VTL_PROFILE.into(),
+                match_url_template: Some(Self::VTL_MATCH.into()),
                 enabled: true,
                 is_builtin: true,
             },
         ]
+    }
+
+    pub fn profile_enabled(&self) -> bool {
+        self.enabled && !self.url_template.trim().is_empty()
+    }
+
+    pub fn match_template(&self) -> &str {
+        if let Some(template) = self.match_url_template.as_deref() {
+            return template;
+        }
+        // Never attach a built-in destination to a user-repurposed preset.
+        match (self.is_builtin, self.id.as_str(), self.url_template.as_str()) {
+            (true, "tracker_gg", Self::TRACKER_PROFILE) => Self::TRACKER_MATCH,
+            (true, "vtl_lol", Self::VTL_PROFILE) => Self::VTL_MATCH,
+            _ => "",
+        }
+    }
+
+    pub fn match_url(&self, id: &str, puuid: &str) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        expand_match_template(self.match_template(), id, puuid).ok()
     }
 
     pub fn host_label(&self) -> Option<String> {
@@ -462,6 +496,30 @@ impl ExternalTool {
         let parsed = Url::parse(&preview).ok()?;
         parsed.host_str().map(str::to_owned)
     }
+}
+
+pub fn expand_match_template(template: &str, id: &str, puuid: &str) -> Result<String, String> {
+    let template = template.trim();
+    let valid_id = id.len() == 36 && id.bytes().enumerate().all(|(i, b)| match i {
+        8 | 13 | 18 | 23 => b == b'-',
+        _ => b.is_ascii_hexdigit(),
+    });
+    if !valid_id {
+        return Err("Invalid match ID".into());
+    }
+    let authority = template.strip_prefix("https://").unwrap_or_default()
+        .split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains(['{', '}', '@', '\\']) {
+        return Err("Use a fixed HTTPS host without credentials.".into());
+    }
+    if !template.contains("{match_id}") {
+        return Err("Include {match_id} in the match URL.".into());
+    }
+    let expanded = template.replace("{match_id}", id);
+    if expanded.replace("{puuid}", "").contains(['{', '}']) {
+        return Err("Match URLs support only {match_id} and {puuid}.".into());
+    }
+    expand_template(&expanded, puuid, "", "")
 }
 
 const ALLOWED_TEMPLATE_VARS: &[&str] = &[
@@ -691,6 +749,7 @@ pub struct AppSettings {
     pub start_minimized: bool,
     pub auto_updates: bool,
     pub diagnostic_logging: Option<bool>,
+    pub dev_capture_enabled: bool,
     pub streamer_mode: bool,
     pub presence_mode: PresenceMode,
     pub window_material: WindowMaterial,
@@ -718,6 +777,7 @@ impl Default for AppSettings {
             start_minimized: false,
             auto_updates: true,
             diagnostic_logging: None,
+            dev_capture_enabled: false,
             streamer_mode: true, // Default ON per user requirement
             presence_mode: PresenceMode::Online,
             window_material: WindowMaterial::SolidDark,

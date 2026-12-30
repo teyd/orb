@@ -128,6 +128,20 @@ fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 k,
             ),
             setting_toggle_row(
+                "Local Dev Capture Recorder",
+                "Opt-in sanitized lifecycle recorder into separate dev_capture.db (pseudonymized fields only; never stores tokens, IDs, names, or chat; never uploads).",
+                s.settings.dev_capture_enabled,
+                |s: &mut AppState| {
+                    let enabled = !s.settings.dev_capture_enabled;
+                    s.settings.dev_capture_enabled = enabled;
+                    if let Some(tx) = &s.cmd_tx {
+                        let _ = tx.send(RiotCommand::SetDevCapture(enabled));
+                    }
+                    s.persist_settings();
+                },
+                k,
+            ),
+            setting_toggle_row(
                 "Windows Autostart",
                 "Launch Orb automatically when signing into Windows.",
                 s.settings.autostart,
@@ -451,7 +465,7 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             .justify_between()
             .center_y()
             .child(
-                text("Websites for opening player profiles. The first enabled link is your 1-click default.")
+                text("Drag to reorder. First enabled site per link type wins.")
                     .font(ui_style(k, 13.0))
                     .color(k.c.text_muted),
             )
@@ -459,7 +473,7 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 row()
                     .gap(8.0)
                     .child(
-                        Button::new("Restore defaults")
+                        Button::new("Restore missing sites")
                             .variant(ButtonVariant::Ghost)
                             .on_press(|s: &mut AppState| {
                                 for def in ExternalTool::defaults() {
@@ -473,13 +487,14 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                             .build(k),
                     )
                     .child(
-                        Button::new("Add link")
+                        Button::new("Add site")
                             .variant(ButtonVariant::Contrast)
                             .on_press(|s: &mut AppState| {
                                 s.tool_editor = Some(ToolEditorState {
                                     editing_id: None,
                                     name_edit: TextEdit::default(),
-                                    url_edit: TextEdit::new("https://"),
+                                    url_edit: TextEdit::default(),
+                                    match_edit: TextEdit::default(),
                                     enabled: true,
                                 });
                             })
@@ -491,7 +506,13 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     const LIST_KEY: &str = "external-tools-sort";
     let mut items = Vec::new();
     for tool in &s.settings.external_tools {
-        let host = tool.host_label().unwrap_or_else(|| "invalid".to_string());
+        let match_template = tool.match_template();
+        let kind = match (tool.url_template.is_empty(), match_template.is_empty()) {
+            (false, false) => "Profile + Match",
+            (false, true) => "Profile",
+            (true, false) => "Match",
+            _ => "No links",
+        };
         let tool_id_toggle = tool.id.clone();
         let tool_id_delete = tool.id.clone();
         let tool_clone = tool.clone();
@@ -509,10 +530,10 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                             .font(ui_medium_style(k, 13.0))
                             .color(k.c.text_base),
                     )
-                    .child(Badge::new(host).variant(BadgeVariant::Subtle).build(k)),
+                    .child(Badge::new(kind).variant(BadgeVariant::Subtle).build(k)),
             )
             .child(
-                text(&tool.url_template)
+                text(if tool.url_template.is_empty() { match_template } else { &tool.url_template })
                     .min_w(0.0)
                     .shrink()
                     .truncate()
@@ -549,6 +570,7 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                             editing_id: Some(tool_clone.id.clone()),
                             name_edit: TextEdit::new(tool_clone.name.clone()),
                             url_edit: TextEdit::new(tool_clone.url_template.clone()),
+                            match_edit: TextEdit::new(tool_clone.match_template()),
                             enabled: tool_clone.enabled,
                         });
                     })
@@ -629,36 +651,51 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .items(items)
         .build(k);
 
-    rows.push(list);
+    if s.tool_editor.is_none() {
+        rows.push(list);
+    }
 
     rows.push(
         col()
             .pt(4.0)
             .gap(4.0)
             .child(
-                text("Variables: {puuid}  {name}  {tag}  {name_url}  {tag_url}  {name_plus}")
+                text("Profile   {puuid}  {name}  {tag}  {name_url}  {tag_url}  {name_plus}")
                     .font(mono_style(k, 11.5))
                     .color(k.c.text_faint),
             )
             .child(
-                text("Only absolute https:// URLs with a fixed host are permitted.")
+                text("Match URLs require {match_id}. Optional {puuid} shares your player ID with the site.")
                     .font(ui_style(k, 12.0))
                     .color(k.c.text_faint),
             ),
     );
 
     if let Some(editor) = &s.tool_editor {
-        let validation = validate_url_template(&editor.url_edit.text);
-        let name_valid = !editor.name_edit.text.trim().is_empty();
-        let can_save = name_valid && validation.is_ok();
-
-        let preview_el = match &validation {
-            Ok(url) => text(format!("Preview: {url}"))
-                .font(mono_style(k, 11.5))
-                .color(k.c.success.fg),
-            Err(err) => text(format!("Validation: {err}"))
+        let profile = editor.url_edit.text.trim();
+        let report = editor.match_edit.text.trim();
+        let validation = (|| {
+            if profile.is_empty() && report.is_empty() {
+                return Err("Enter a profile URL, a match URL, or both.".to_owned());
+            }
+            if !profile.is_empty() {
+                validate_url_template(profile).map_err(|e| format!("Profile: {e}"))?;
+            }
+            if !report.is_empty() {
+                crate::models::expand_match_template(
+                    report,
+                    "00000000-0000-4000-8000-000000000001",
+                    "00000000-0000-4000-8000-000000000002",
+                ).map_err(|e| format!("Match: {e}"))?;
+            }
+            Ok(())
+        })();
+        let can_save = !editor.name_edit.text.trim().is_empty() && validation.is_ok();
+        let preview_el = match validation {
+            Ok(()) => text("Use HTTPS. Leave a URL blank to disable that link type.")
                 .font(ui_style(k, 12.0))
-                .color(k.c.danger.fg),
+                .color(k.c.text_muted),
+            Err(err) => text(err).font(ui_style(k, 12.0)).color(k.c.danger.fg),
         };
 
         rows.push(
@@ -671,15 +708,16 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .gap(10.0)
                 .child(
                     text(if editor.editing_id.is_some() {
-                        "Edit External Tool"
+                        "Edit website"
                     } else {
-                        "Add External Tool"
+                        "Add website"
                     })
                     .font(ui_medium_style(k, 14.0))
                     .color(k.c.text_base),
                 )
                 .child(
                     TextInput::new(&editor.name_edit)
+                        .width(None)
                         .placeholder("Display name (e.g., Tracker.gg)")
                         .on_edit(|s: &mut AppState| {
                             &mut s.tool_editor.as_mut().expect("editor active").name_edit
@@ -687,10 +725,24 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         .build(k),
                 )
                 .child(
+                    text("Profile URL").font(ui_medium_style(k, 12.0)).color(k.c.text_base),
+                )
+                .child(
                     TextInput::new(&editor.url_edit)
+                        .width(None)
                         .placeholder("https://example.com/player/{puuid}")
                         .on_edit(|s: &mut AppState| {
                             &mut s.tool_editor.as_mut().expect("editor active").url_edit
+                        })
+                        .build(k),
+                )
+                .child(text("Match URL").font(ui_medium_style(k, 12.0)).color(k.c.text_base))
+                .child(
+                    TextInput::new(&editor.match_edit)
+                        .width(None)
+                        .placeholder("https://example.com/match/{match_id}")
+                        .on_edit(|s: &mut AppState| {
+                            &mut s.tool_editor.as_mut().expect("editor active").match_edit
                         })
                         .build(k),
                 )
@@ -699,7 +751,8 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     row()
                         .gap(8.0)
                         .child(
-                            Button::new("Save Tool")
+                            Button::new("Save")
+                                .disabled(!can_save)
                                 .variant(ButtonVariant::Contrast)
                                 .on_press(move |s: &mut AppState| {
                                     if !can_save {
@@ -710,12 +763,14 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                                     };
                                     let name = ed.name_edit.text.trim().to_string();
                                     let tmpl = ed.url_edit.text.trim().to_string();
+                                    let report = Some(ed.match_edit.text.trim().to_owned());
                                     if let Some(id) = ed.editing_id {
                                         if let Some(t) =
                                             s.settings.external_tools.iter_mut().find(|t| t.id == id)
                                         {
                                             t.name = name;
                                             t.url_template = tmpl;
+                                            t.match_url_template = report;
                                             t.enabled = ed.enabled;
                                         }
                                     } else {
@@ -727,6 +782,7 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                                             id,
                                             name,
                                             url_template: tmpl,
+                                            match_url_template: report,
                                             enabled: ed.enabled,
                                             is_builtin: false,
                                         });

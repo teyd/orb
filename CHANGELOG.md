@@ -1,3 +1,7 @@
+## Unreleased
+
+- Configure profile and match links per website. Use Tracker.gg, vtl.lol or your own HTTPS templates, and drag sites to choose the default for each action.
+
 ## Orb 0.9.1
 
 ### fixes

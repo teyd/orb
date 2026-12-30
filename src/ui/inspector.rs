@@ -79,7 +79,7 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: DensityMe
         .settings
         .external_tools
         .iter()
-        .filter(|t| t.enabled)
+        .filter(|t| t.profile_enabled())
         .cloned()
         .collect();
 
