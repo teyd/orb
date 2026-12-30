@@ -140,7 +140,6 @@ pub struct InspectorState {
     pub rate_limited_secs: Option<u64>,
     pub note_draft: TextEdit,
     pub open_in_open: bool,
-    pub copy_id: crate::ui::theme::CopyFeedback,
 }
 
 impl InspectorState {
@@ -167,7 +166,6 @@ impl InspectorState {
             rate_limited_secs: None,
             note_draft: TextEdit::new(note_text),
             open_in_open: false,
-            copy_id: crate::ui::theme::CopyFeedback::new(),
         }
     }
 }
@@ -254,9 +252,7 @@ pub struct AppState {
     pub undo_dodge: Option<DodgeEntry>,
     pub rate_limit_banner: Option<u64>,
     pub update_state: crate::updater::UpdateState,
-    pub copy_config: crate::ui::theme::CopyFeedback,
-    pub copy_db: crate::ui::theme::CopyFeedback,
-    pub copy_manifest: crate::ui::theme::CopyFeedback,
+    pub copy_feedback: crate::ui::theme::CopyFeedback,
     pub config_path_display: String,
     pub db_path_display: String,
     pub presence_proxy_sessions: usize,
@@ -394,9 +390,7 @@ impl AppState {
             undo_dodge: None,
             rate_limit_banner: None,
             update_state: crate::updater::UpdateState::Idle,
-            copy_config: crate::ui::theme::CopyFeedback::new(),
-            copy_db: crate::ui::theme::CopyFeedback::new(),
-            copy_manifest: crate::ui::theme::CopyFeedback::new(),
+            copy_feedback: Default::default(),
             config_path_display,
             db_path_display,
             presence_proxy_sessions: 0,
@@ -2086,6 +2080,18 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
         s.apply_account_manager();
     }),
     ("settings_about", scene_settings_about),
+    ("player_copied", |s| {
+        scene_ingame(s);
+        s.copy_feedback.show(super::theme::CopyTarget::Roster("p-3".into()), 0.0);
+    }),
+    ("prompt_copied", |s| {
+        scene_settings_about(s);
+        s.copy_feedback.show(super::theme::CopyTarget::DiagnosticsPrompt, 0.0);
+    }),
+    ("path_copied", |s| {
+        scene_settings_about(s);
+        s.copy_feedback.show(super::theme::CopyTarget::Config, 0.0);
+    }),
 ];
 
 #[test]

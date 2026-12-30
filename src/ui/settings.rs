@@ -13,7 +13,7 @@ use crate::models::{ExternalTool, UiDensity, UiFont, WindowMaterial, validate_ur
 use crate::platform;
 use crate::riot::RiotCommand;
 use crate::ui::state::{Route, SettingsCategory, AppState, ToolEditorState};
-use crate::ui::theme::{DensityMetrics, mono_style, ui_medium_style, ui_style};
+use crate::ui::theme::{CopyTarget, DensityMetrics, copy_button, mono_style, ui_medium_style, ui_style};
 
 pub fn view_settings(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let mut cat_list = col().w(172.0).gap(2.0);
@@ -924,7 +924,7 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                                 .color(k.c.text_base),
                         )
                         .child({
-                            let manifest_copy = manifest.to_string();
+                            let manifest_copy = s.catalog.manifest_id.clone();
                             row()
                                 .gap(2.0)
                                 .center_y()
@@ -933,15 +933,9 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                                         .font(mono_style(k, 11.5))
                                         .color(k.c.text_faint),
                                 )
-                                .child(crate::ui::theme::inline_copy_button(
-                                    k,
-                                    s.copy_manifest.is_copied(),
-                                    "Copy manifest ID",
-                                    move |s: &mut AppState| {
-                                        if let Ok(()) = platform::copy_to_clipboard(&manifest_copy) {
-                                            s.copy_manifest.trigger();
-                                        }
-                                    },
+                                .child(copy_button(
+                                    k, s, CopyTarget::Manifest, "Copy manifest ID",
+                                    move || manifest_copy.clone(),
                                 ))
                         }),
                 )
@@ -983,15 +977,9 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                                         .font(mono_style(k, 11.5))
                                         .color(k.c.text_faint),
                                 )
-                                .child(crate::ui::theme::inline_copy_button(
-                                    k,
-                                    s.copy_db.is_copied(),
-                                    "Copy database path",
-                                    move |s: &mut AppState| {
-                                        if let Ok(()) = platform::copy_to_clipboard(&db_copy) {
-                                            s.copy_db.trigger();
-                                        }
-                                    },
+                                .child(copy_button(
+                                    k, s, CopyTarget::Database, "Copy database path",
+                                    move || db_copy.clone(),
                                 ))
                         }),
                 )
@@ -1038,15 +1026,9 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                                         .font(mono_style(k, 11.5))
                                         .color(k.c.text_faint),
                                 )
-                                .child(crate::ui::theme::inline_copy_button(
-                                    k,
-                                    s.copy_config.is_copied(),
-                                    "Copy config path",
-                                    move |s: &mut AppState| {
-                                        if let Ok(()) = platform::copy_to_clipboard(&cfg_path_copy) {
-                                            s.copy_config.trigger();
-                                        }
-                                    },
+                                .child(copy_button(
+                                    k, s, CopyTarget::Config, "Copy config path",
+                                    move || cfg_path_copy.clone(),
                                 )),
                         ),
                 )
@@ -1063,14 +1045,14 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             prompt_row(
                 "Diagnose a problem",
                 "Ask a local AI agent to review Orb logs and draft a GitHub issue. Only instructions are copied. Publishing requires your approval.",
-                "Copy diagnostics prompt",
+                s, CopyTarget::DiagnosticsPrompt, "Copy diagnostics prompt",
                 crate::config::log_triage_prompt,
                 k,
             ),
             prompt_row(
                 "Edit configuration",
                 "Ask an AI agent to update your config.toml. The prompt includes the file path and available settings.",
-                "Copy config prompt",
+                s, CopyTarget::ConfigPrompt, "Copy config prompt",
                 move || ai_prompt_copy.clone(),
                 k,
             ),
@@ -1080,18 +1062,12 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     col().gap(16.0).child(about_card).child(config_card)
 }
 
-fn prompt_row(title: &str, description: &str, label: &'static str, prompt: impl Fn() -> String + 'static, k: &Kit) -> El {
+fn prompt_row(title: &str, description: &str, s: &AppState, target: CopyTarget, label: &'static str, prompt: impl Fn() -> String + 'static, k: &Kit) -> El {
     row().center_y().gap(16.0)
         .child(col().grow(1.0).min_w(0.0).gap(3.0)
             .child(text(title).font(ui_medium_style(k, 13.0)).color(k.c.text_base))
             .child(text(description).wrap().font(ui_style(k, 12.0)).color(k.c.text_muted)))
-        .child(Button::new(label).variant(ButtonVariant::Neutral)
-            .on_press(move |s: &mut AppState| {
-                s.toast_message = Some(match platform::copy_to_clipboard(&prompt()) {
-                    Ok(()) => "Prompt copied to clipboard".to_string(),
-                    Err(e) => e,
-                });
-            }).build(k))
+        .child(copy_button(k, s, target, label, prompt))
 }
 
 fn depth_btn(depth: usize, active: bool, k: &Kit) -> El {

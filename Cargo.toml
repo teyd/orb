@@ -17,7 +17,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09e
     "tt-hinting", "autohint", "png", "icons",
     "partial-damage", "retained-paint",
 ] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab", default-features = false, features = ["sortable"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab", default-features = false, features = ["sortable", "extra-widgets"] }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab", features = ["slim-web-icons"] }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab" }
 
@@ -61,6 +61,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

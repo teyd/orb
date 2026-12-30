@@ -1,5 +1,5 @@
 use rune::{Color, El, Family, Icon, Image, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
-use rune_kit::{IconButton, IconButtonVariant, Kit};
+use rune_kit::{ButtonVariant, CopyButton, CopyButtonState, IconButtonVariant, Kit};
 use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{UiDensity, UiFont};
@@ -304,59 +304,99 @@ pub static BRAND_MARK: Icon = Icon {
     body: include_str!("../../assets/mark.svg"),
 };
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CopyTarget {
+    Manifest,
+    Database,
+    Config,
+    DiagnosticsPrompt,
+    ConfigPrompt,
+    Inspector(String),
+    Roster(String),
+}
+
+#[derive(Default, Debug, Clone)]
 pub struct CopyFeedback {
-    pending: bool,
-    expires_at: Option<f64>,
+    target: Option<CopyTarget>,
+    timer: CopyButtonState,
 }
 
 impl CopyFeedback {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn is_copied(&self) -> bool {
-        self.pending || self.expires_at.is_some()
-    }
-
-    pub fn trigger(&mut self) {
-        self.pending = true;
-        self.expires_at = None;
-    }
-
-    pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
-        if self.pending {
-            self.pending = false;
-            let deadline = now + 2.0;
-            self.expires_at = Some(deadline);
-            tx.wake_at(deadline);
-            return false;
-        }
-        if let Some(deadline) = self.expires_at {
-            if now >= deadline {
-                self.expires_at = None;
-                return true;
-            }
-            tx.wake_at(deadline);
+    pub fn poll(&mut self, now: f64) -> bool {
+        if self.timer.poll(now) {
+            self.target = None;
+            return true;
         }
         false
     }
+
+    pub fn show(&mut self, target: CopyTarget, now: f64) {
+        let _ = self.timer.trigger(now, 2.0);
+        self.target = self.timer.is_copied().then_some(target);
+    }
 }
 
-pub fn inline_copy_button<S: 'static>(
+#[test]
+fn copy_confirmation_tracks_only_the_last_action_and_restarts_on_repeat() {
+    let mut feedback = CopyFeedback::default();
+    feedback.show(CopyTarget::ConfigPrompt, 0.0);
+    feedback.show(CopyTarget::ConfigPrompt, 1.0);
+    assert!(!feedback.poll(2.0));
+    assert_eq!(feedback.target, Some(CopyTarget::ConfigPrompt));
+    feedback.show(CopyTarget::Roster("a".into()), 2.25);
+    assert!(!feedback.poll(3.0));
+    assert_eq!(feedback.target, Some(CopyTarget::Roster("a".into())));
+    assert!(feedback.poll(4.25));
+    assert_eq!(feedback.target, None);
+    assert!(!feedback.poll(5.0));
+}
+
+pub fn copy_button(
     k: &Kit,
-    copied: bool,
-    label: &str,
-    on_press: impl Fn(&mut S) + 'static,
+    s: &super::state::AppState,
+    target: CopyTarget,
+    label: &'static str,
+    payload: impl Fn() -> String + 'static,
 ) -> El {
-    let glyph = if copied { &oc_icons::CHECK } else { &oc_icons::COPY };
-    let tip = if copied { "Copied" } else { label };
-    IconButton::new(glyph)
-        .variant(IconButtonVariant::GhostMuted)
-        .label(label)
-        .help(tip)
-        .on_press(on_press)
-        .build(k)
+    if matches!(target, CopyTarget::Manifest) && s.catalog.manifest_id.is_empty() {
+        return el();
+    }
+    let labeled = matches!(target, CopyTarget::DiagnosticsPrompt | CopyTarget::ConfigPrompt);
+    let copied = s.copy_feedback.target.as_ref() == Some(&target);
+    let button = CopyButton::on_press_tx(move |s: &mut super::state::AppState, tx: &mut Tx| {
+        let value = payload();
+        let result = if value.is_empty() {
+            Err("Nothing to copy yet.".to_owned())
+        } else {
+            crate::platform::copy_to_clipboard(&value)
+        };
+        match result {
+            Ok(()) => {
+                s.copy_feedback.show(target.clone(), tx.clock());
+                if let Some((_, due)) = s.copy_feedback.timer.due() {
+                    tx.wake_at(due);
+                }
+                tx.announce("Copied to clipboard", rune::LiveRegion::Polite);
+            }
+            Err(error) => {
+                s.copy_feedback = CopyFeedback::default();
+                s.toast_shown_at = None;
+                s.toast_message = Some(error);
+            }
+        }
+    })
+    .icon(&oc_icons::COPY)
+    .copied_icon(&oc_icons::CHECK)
+    .icon_variant(IconButtonVariant::GhostMuted)
+    .variant(ButtonVariant::Neutral)
+    .label(label)
+    .show_label(labeled)
+    .help(label)
+    .copied(copied)
+    .copied_label("Copied")
+    .copied_help("Copied to clipboard")
+    .build(k);
+    if labeled { button.w(196.0) } else { button }
 }
 
 /// Calm, centered empty/disconnected state block shared across Live Match, Friends, and Shop.

@@ -1066,17 +1066,13 @@ fn roster_player_row(
     let mut actions = row().w(84.0).justify_end().gap(2.0).center_y();
     if proj.can_copy_id {
         let id_copy = riot_id.clone().unwrap_or_default();
-        actions = actions.child(
-            IconButton::new(&oc_icons::COPY)
-                .label("Copy Riot ID")
-                .help("Copy Riot ID")
-                .variant(IconButtonVariant::GhostMuted)
-                .on_press(move |s: &mut AppState| match crate::platform::copy_to_clipboard(&id_copy) {
-                    Ok(()) => s.toast_message = Some(format!("Copied {id_copy}")),
-                    Err(e) => s.toast_message = Some(e),
-                })
-                .build(k),
-        );
+        actions = actions.child(super::theme::copy_button(
+            k,
+            s,
+            super::theme::CopyTarget::Roster(p.puuid.clone()),
+            "Copy Riot ID",
+            move || id_copy.clone(),
+        ));
     }
     if s.settings.dodge_list_enabled && !p.is_self {
         let puuid_flag = p.puuid.clone();

@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Show a green check for two seconds after copying a prompt, path, manifest ID or Riot ID. Report clipboard failures instead of silently ignoring them.
+
 - Configure profile and match links per website. Use Tracker.gg, vtl.lol or your own HTTPS templates, and drag sites to choose the default for each action.
 
 ## Orb 0.9.1

@@ -12,7 +12,7 @@ use crate::ui::live_match::outcome_mark;
 use crate::ui::match_history::match_key as recorded_match_key;
 use crate::ui::state::{AppState, InspectorState, Route, SettingsCategory};
 use crate::ui::theme::{
-    DensityMetrics, agent_portrait, inline_copy_button, split_action_pill, tabular_style,
+    DensityMetrics, agent_portrait, copy_button, CopyTarget, split_action_pill, tabular_style,
     ui_medium_style, ui_style,
 };
 
@@ -60,18 +60,12 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: DensityMe
         title_row = title_row.child(icon(&oc_icons::OUTLINE_EYE_SLASH, 14.0).color(k.c.text_faint));
     } else if proj.can_copy_id {
         let id_to_copy = riot_id.clone().unwrap_or_default();
-        title_row = title_row.child(inline_copy_button(
+        title_row = title_row.child(copy_button(
             k,
-            ins.copy_id.is_copied(),
+            s,
+            CopyTarget::Inspector(ins.puuid.clone()),
             "Copy Riot ID",
-            move |s: &mut AppState| match platform::copy_to_clipboard(&id_to_copy) {
-                Ok(()) => {
-                    if let Some(ins) = &mut s.inspector {
-                        ins.copy_id.trigger();
-                    }
-                }
-                Err(e) => s.toast_message = Some(e),
-            },
+            move || id_to_copy.clone(),
         ));
     }
 

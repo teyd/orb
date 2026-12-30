@@ -66,20 +66,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if s.drain_riot_events() {
         changed = true;
     }
-    if s.copy_config.poll(now, tx) {
-        changed = true;
-    }
-    if s.copy_db.poll(now, tx) {
-        changed = true;
-    }
-    if s.copy_manifest.poll(now, tx) {
-        changed = true;
-    }
-    if let Some(ins) = &mut s.inspector
-        && ins.copy_id.poll(now, tx)
-    {
-        changed = true;
-    }
+    changed |= s.copy_feedback.poll(now);
     // Auto-dismiss transient non-undo toasts after 4 seconds without polling continuously.
     if s.toast_message.is_some() && s.undo_dodge.is_none() {
         match s.toast_shown_at {

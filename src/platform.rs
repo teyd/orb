@@ -115,24 +115,24 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
 
         // SAFETY: Standard Win32 clipboard sequence with null-terminated UTF-16 buffer in GMEM_MOVEABLE memory.
         unsafe {
-            if OpenClipboard(std::ptr::null_mut()) == 0 {
-                return Err("Failed to open Windows clipboard".to_string());
-            }
-            EmptyClipboard();
             let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes_len);
             if hmem.is_null() {
-                CloseClipboard();
                 return Err("Failed to allocate clipboard memory".to_string());
             }
             let ptr = GlobalLock(hmem) as *mut u16;
             if ptr.is_null() {
                 GlobalFree(hmem);
-                CloseClipboard();
                 return Err("Failed to lock clipboard memory".to_string());
             }
             std::ptr::copy_nonoverlapping(utf16.as_ptr(), ptr, utf16.len());
             GlobalUnlock(hmem);
-            if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
+            // The UI thread owns the active window. Prepare data before clearing the clipboard.
+            let owner = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow();
+            if owner.is_null() || OpenClipboard(owner) == 0 {
+                GlobalFree(hmem);
+                return Err("Couldn't open the clipboard. Try again.".to_string());
+            }
+            if EmptyClipboard() == 0 || SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
                 GlobalFree(hmem);
                 CloseClipboard();
                 return Err("Failed to set clipboard data".to_string());
