@@ -12,12 +12,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
+use chrono::Utc;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::models::MatchOutcome;
+use crate::models::{MatchOutcome, RecordedMatch};
 
 #[derive(Debug, Error)]
 pub enum CaptureError {
@@ -366,6 +368,243 @@ impl DevCaptureRecorder {
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     }
+}
+
+/// Thread-safe opt-in capture sink shared across the background Riot service and its spawned tasks.
+/// When disabled (`None`), every `record_*` call is an instant no-op and `dev_capture.db` is never opened.
+#[derive(Clone, Default)]
+pub struct DevCaptureSink {
+    inner: Arc<Mutex<Option<DevCaptureRecorder>>>,
+}
+
+impl DevCaptureSink {
+    pub fn disabled() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        let rec = DevCaptureRecorder::open(path)?;
+        Ok(Self {
+            inner: Arc::new(Mutex::new(Some(rec))),
+        })
+    }
+
+    pub fn open_default() -> Result<Self> {
+        Self::open(&DevCaptureRecorder::default_db_path())
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false)
+    }
+
+    pub fn set_enabled(&self, enabled: bool, path: &Path) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if enabled {
+                if guard.is_none() {
+                    *guard = DevCaptureRecorder::open(path).ok();
+                }
+            } else {
+                if let Some(rec) = guard.as_ref() {
+                    let _ = rec.checkpoint();
+                }
+                *guard = None;
+            }
+        }
+    }
+
+    pub fn checkpoint(&self) {
+        if let Ok(guard) = self.inner.lock()
+            && let Some(rec) = guard.as_ref()
+        {
+            let _ = rec.checkpoint();
+        }
+    }
+
+    pub fn record_phase_transition(
+        &self,
+        from_phase: &str,
+        to_phase: &str,
+        raw_self_puuid: Option<&str>,
+    ) {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(rec) = guard.as_mut()
+        {
+            let _ = rec.record_phase_transition(
+                Utc::now().timestamp_millis(),
+                from_phase,
+                to_phase,
+                raw_self_puuid,
+            );
+        }
+    }
+
+    pub fn record_finalized_match(&self, match_rec: &RecordedMatch, surrendered: bool) {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(rec) = guard.as_mut()
+        {
+            let _ = rec.record_match_lifecycle(
+                Utc::now().timestamp_millis(),
+                &match_rec.match_id,
+                &match_rec.queue_id,
+                &match_rec.map_id,
+                match_rec.is_ffa,
+                match_rec.players.len() as u32,
+                match_rec.ally_rounds,
+                match_rec.enemy_rounds,
+                match_rec.outcome,
+                surrendered,
+                match_rec.finalized,
+            );
+        }
+    }
+
+    pub fn record_http_outcome(
+        &self,
+        endpoint: CaptureEndpoint,
+        status_code: u16,
+        retry_after_secs: Option<u64>,
+    ) {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(rec) = guard.as_mut()
+        {
+            let _ = rec.record_http_outcome(
+                Utc::now().timestamp_millis(),
+                endpoint,
+                status_code,
+                retry_after_secs,
+            );
+        }
+    }
+
+    pub fn record_account_switch(&self, raw_from_puuid: Option<&str>, raw_to_puuid: &str) {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(rec) = guard.as_mut()
+        {
+            let _ = rec.record_account_switch(
+                Utc::now().timestamp_millis(),
+                raw_from_puuid,
+                raw_to_puuid,
+            );
+        }
+    }
+
+    pub fn record_disconnect(&self, reason: CaptureDisconnectReason) {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(rec) = guard.as_mut()
+        {
+            let _ = rec.record_disconnect(Utc::now().timestamp_millis(), reason);
+        }
+    }
+}
+
+/// Summary produced by deterministically replaying captured events from `dev_capture.db`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CaptureReplaySummary {
+    pub total_events: usize,
+    pub phase_transitions: Vec<(String, String)>,
+    pub finalized_matches: usize,
+    pub remakes: usize,
+    pub surrenders: usize,
+    pub overtimes: usize,
+    pub rate_limits_429: usize,
+    pub max_retry_after_secs: u64,
+    pub chat_404_count: usize,
+    pub chat_503_count: usize,
+    pub disconnects: Vec<CaptureDisconnectReason>,
+    pub account_switches: Vec<(Option<String>, String)>,
+}
+
+/// Read back structured `CaptureEvent` entries from a `dev_capture.db` file.
+pub fn read_capture_events(path: &Path) -> Result<Vec<(i64, CaptureEvent)>> {
+    let conn = Connection::open(path)?;
+    let mut stmt = conn.prepare(
+        "SELECT ts_ms, payload_json FROM capture_events ORDER BY id ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (ts, json) = row?;
+        if let Ok(ev) = serde_json::from_str::<CaptureEvent>(&json) {
+            out.push((ts, ev));
+        }
+    }
+    Ok(out)
+}
+
+/// Deterministically replay a sequence of captured `CaptureEvent`s into a verifiable summary.
+pub fn replay_captured_events(events: &[(i64, CaptureEvent)]) -> CaptureReplaySummary {
+    let mut summary = CaptureReplaySummary {
+        total_events: events.len(),
+        ..Default::default()
+    };
+    for (_, ev) in events {
+        match ev {
+            CaptureEvent::PhaseTransition {
+                from_phase,
+                to_phase,
+                ..
+            } => {
+                summary
+                    .phase_transitions
+                    .push((from_phase.clone(), to_phase.clone()));
+            }
+            CaptureEvent::MatchLifecycle {
+                outcome,
+                surrendered,
+                overtime,
+                finalized,
+                ..
+            } => {
+                if *finalized {
+                    summary.finalized_matches += 1;
+                }
+                if outcome == "remake" {
+                    summary.remakes += 1;
+                }
+                if *surrendered {
+                    summary.surrenders += 1;
+                }
+                if *overtime {
+                    summary.overtimes += 1;
+                }
+            }
+            CaptureEvent::HttpOutcome {
+                status_code,
+                retry_after_secs,
+                ..
+            } => {
+                if *status_code == 429 {
+                    summary.rate_limits_429 += 1;
+                    if let Some(secs) = retry_after_secs {
+                        summary.max_retry_after_secs = summary.max_retry_after_secs.max(*secs);
+                    }
+                } else if *status_code == 404 {
+                    summary.chat_404_count += 1;
+                } else if *status_code == 503 {
+                    summary.chat_503_count += 1;
+                }
+            }
+            CaptureEvent::Disconnect { reason } => {
+                summary.disconnects.push(*reason);
+            }
+            CaptureEvent::AccountSwitch {
+                from_account_alias,
+                to_account_alias,
+            } => {
+                summary
+                    .account_switches
+                    .push((from_account_alias.clone(), to_account_alias.clone()));
+            }
+        }
+    }
+    summary
 }
 
 #[cfg(test)]

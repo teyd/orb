@@ -16,6 +16,9 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
 use crate::config::ConfigFile;
+use crate::dev_capture::{
+    CaptureDisconnectReason, CaptureEndpoint, DevCaptureRecorder, DevCaptureSink,
+};
 use crate::models::{
     AppSettings, BlockedPlayer, FriendEntry, FriendStatus, GamePhase, MatchSummary,
     ParticipantRole, PlayerRecord, PresenceMode, RankInfo, RecordedMatch, SavedAccount,
@@ -304,15 +307,21 @@ const PD_MIN_REQUEST_GAP_MS: u64 = 160;
 /// Shared monotonic cooldown & pacing gate so outgoing Riot PD requests stay under rate limits
 /// and any `429 Retry-After` pauses all concurrent HTTP/2 tasks cleanly.
 #[derive(Clone)]
-struct SharedRateLimiter {
+pub struct SharedRateLimiter {
     epoch: tokio::time::Instant,
     changed: Arc<tokio::sync::Notify>,
     until_ms: Arc<AtomicU64>,
     next_slot_ms: Arc<AtomicU64>,
 }
 
+impl Default for SharedRateLimiter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SharedRateLimiter {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             epoch: tokio::time::Instant::now(),
             changed: Arc::new(tokio::sync::Notify::new()),
@@ -326,7 +335,7 @@ impl SharedRateLimiter {
     }
 
     /// Recheck both gates after every wake so a shared cooldown never ends in a burst.
-    async fn pace_request(&self, min_gap_ms: u64) {
+    pub async fn pace_request(&self, min_gap_ms: u64) {
         loop {
             self.wait_until_clear().await;
             let now = self.now_ms();
@@ -344,7 +353,7 @@ impl SharedRateLimiter {
     }
 
     /// Record a `429 Retry-After` cooldown (at least two seconds) and return the clamped wait.
-    fn record_429(&self, retry_after_secs: u64) -> u64 {
+    pub fn record_429(&self, retry_after_secs: u64) -> u64 {
         let wait_secs = retry_after_secs.max(2);
         let target_ms = self.now_ms().saturating_add(wait_secs.saturating_mul(1000));
         if self.until_ms.fetch_max(target_ms, Ordering::AcqRel) < target_ms {
@@ -361,7 +370,7 @@ impl SharedRateLimiter {
         (rem_ms > 0).then(|| Duration::from_millis(rem_ms))
     }
 
-    fn remaining_secs(&self) -> Option<u64> {
+    pub fn remaining_secs(&self) -> Option<u64> {
         self.remaining_duration()
             .map(|d| (d.as_millis() as u64).div_ceil(1000))
     }
@@ -380,7 +389,7 @@ impl SharedRateLimiter {
         }
     }
 
-    async fn wait_until_clear(&self) {
+    pub async fn wait_until_clear(&self) {
         while let Some(rem) = self.remaining_duration() {
             tokio::time::sleep(rem).await;
         }
@@ -535,16 +544,17 @@ async fn run_service_loop(
     dev_capture_initial: bool,
     initial_presence_mode: PresenceMode,
 ) {
-    let mut dev_capture: Option<crate::dev_capture::DevCaptureRecorder> = if dev_capture_initial {
-        crate::dev_capture::DevCaptureRecorder::open_default().ok()
+    let dev_capture = if dev_capture_initial {
+        DevCaptureSink::open_default().unwrap_or_else(|_| DevCaptureSink::disabled())
     } else {
-        None
+        DevCaptureSink::disabled()
     };
     // Start local Deceive-style Config + XMPP Presence Proxy on loopback so every Riot Client
     // launch or account switch routes chat cleanly without memory injection.
     let presence_proxy = {
         let ev = Arc::clone(&events);
         let wk = waker.clone();
+        let cap_cb = dev_capture.clone();
         let mode_shared = Arc::new(std::sync::atomic::AtomicU8::new(match initial_presence_mode {
             PresenceMode::Online => 0,
             PresenceMode::Offline => 1,
@@ -560,6 +570,9 @@ async fn run_service_loop(
                 2 => PresenceMode::Mobile,
                 _ => PresenceMode::Online,
             };
+            if health.local_tls_rejected {
+                cap_cb.record_disconnect(CaptureDisconnectReason::ProxyTlsRejected);
+            }
             push_event(
                 &ev,
                 &wk,
@@ -680,15 +693,21 @@ async fn run_service_loop(
             active_pregame_id = None;
             last_core_match_id = None;
             last_queue_id.clear();
-            current_phase = GamePhase::WaitingForRiot;
             disconnected_polls = 0;
             reset_session = false;
             info!("local session cleared");
-            push_event(&events, &waker, RiotEvent::PhaseChanged {
-                phase: GamePhase::WaitingForRiot,
-                self_puuid: None,
-                self_riot_id: None,
-            });
+            let reason = if LockfileData::read_default().is_err() {
+                CaptureDisconnectReason::LockfileRemoved
+            } else {
+                CaptureDisconnectReason::AuthExpired
+            };
+            record_session_disconnect(
+                &mut current_phase,
+                reason,
+                &dev_capture,
+                &events,
+                &waker,
+            );
         }
         // Attempt auto-auth whenever disconnected.
         if active_auth.is_none()
@@ -714,9 +733,15 @@ async fn run_service_loop(
                         }
                     }
                     if !matches!(&current_phase, GamePhase::WaitingForValorant { local_alias } if *local_alias == alias) {
-                        current_phase = GamePhase::WaitingForValorant {
+                        let next_phase = GamePhase::WaitingForValorant {
                             local_alias: alias.clone(),
                         };
+                        dev_capture.record_phase_transition(
+                            current_phase.label(),
+                            next_phase.label(),
+                            Some(&puuid),
+                        );
+                        current_phase = next_phase;
                         push_event(
                             &events,
                             &waker,
@@ -739,14 +764,11 @@ async fn run_service_loop(
                     auth_wait_logged = false;
                     info!("connected to local Riot Client & VALORANT session");
                     seasons = season_meta;
-                    if let Some(rec) = &mut dev_capture {
-                        let _ = rec.record_phase_transition(
-                            Utc::now().timestamp_millis(),
-                            current_phase.label(),
-                            initial_phase.label(),
-                            Some(&auth.self_puuid),
-                        );
-                    }
+                    dev_capture.record_phase_transition(
+                        current_phase.label(),
+                        initial_phase.label(),
+                        Some(&auth.self_puuid),
+                    );
                     current_phase = initial_phase.clone();
                     if account_manager_enabled
                         && let Ok(raw) =
@@ -918,6 +940,7 @@ async fn run_service_loop(
                         Arc::clone(&storage),
                         active_auth.clone().unwrap(),
                         rate_limiter.clone(),
+                        dev_capture.clone(),
                         Arc::clone(&events),
                         waker.clone(),
                     );
@@ -929,6 +952,7 @@ async fn run_service_loop(
                     let ws_auth = active_auth.clone().unwrap();
                     let ws_seasons = seasons.clone();
                     let ws_storage = Arc::clone(&storage);
+                    let ws_cap = dev_capture.clone();
                     session_tasks.spawn(async move {
                         run_local_ws_listener(
                             ws_lf,
@@ -936,6 +960,7 @@ async fn run_service_loop(
                             ws_remote,
                             ws_seasons,
                             ws_storage,
+                            ws_cap,
                             ws_events,
                             ws_waker,
                             track_renames,
@@ -1023,13 +1048,7 @@ async fn run_service_loop(
                         }
                     }
                     RiotCommand::SetDevCapture(enabled) => {
-                        if enabled {
-                            if dev_capture.is_none() {
-                                dev_capture = crate::dev_capture::DevCaptureRecorder::open_default().ok();
-                            }
-                        } else {
-                            dev_capture = None;
-                        }
+                        dev_capture.set_enabled(enabled, &DevCaptureRecorder::default_db_path());
                     }
                     RiotCommand::SaveCurrentAccount | RiotCommand::SwitchAccount { .. }
                         | RiotCommand::DeleteSavedAccount(_) if !account_manager_enabled => continue,
@@ -1059,6 +1078,7 @@ async fn run_service_loop(
                         let Some(remote_c) = get_remote(&mut remote_slot) else { continue };
                         let storage_c = Arc::clone(&storage);
                         let rate_c = rate_limiter.clone();
+                        let cap_c = dev_capture.clone();
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
                         let tr = track_renames;
@@ -1067,6 +1087,11 @@ async fn run_service_loop(
                             let result = remote_c.batch_name_service(&auth, &puuids).await;
                             if let Err(RiotApiError::RateLimited(secs)) = &result {
                                 rate_c.record_429(*secs);
+                                cap_c.record_http_outcome(
+                                    CaptureEndpoint::PdNameService,
+                                    429,
+                                    Some(*secs),
+                                );
                             }
                             if let Ok(entries) = result {
                                 let resolved = storage_c.lock().map(|mut db| {
@@ -1157,9 +1182,11 @@ async fn run_service_loop(
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
                         let limiter = rate_limiter.clone();
+                        let cap_c = dev_capture.clone();
                         session_tasks.spawn(async move {
                             match remote_c.post_storefront(&auth, &cat_c, &limiter).await {
                                 Ok(shop) => {
+                                    cap_c.record_http_outcome(CaptureEndpoint::PdStorefront, 200, None);
                                     let mut icon_jobs = Vec::new();
                                     for o in &shop.daily_offers {
                                         if let Some(u) = &o.icon_url {
@@ -1184,6 +1211,11 @@ async fn run_service_loop(
                                 }
                                 Err(RiotApiError::RateLimited(secs)) => {
                                     limiter.record_429(secs);
+                                    cap_c.record_http_outcome(
+                                        CaptureEndpoint::PdStorefront,
+                                        429,
+                                        Some(secs),
+                                    );
                                     warn!("daily shop rate limited");
                                     push_event(&events_c, &waker_c, RiotEvent::ShopLimited);
                                     limiter.wait_until_clear().await;
@@ -1198,18 +1230,14 @@ async fn run_service_loop(
                     }
                     RiotCommand::LoadFriends => {
                         let cat_c = catalog.clone();
+                        let cap_c = dev_capture.clone();
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
                         session_tasks.spawn(async move {
                             if let Ok(lf) = LockfileData::read_default()
                                 && let Ok(local) = LocalRiotClient::new(lf)
                             {
-                                let event = match load_friends_with_presences(&local, &cat_c).await {
-                                    Ok(friends) => RiotEvent::FriendsLoaded(friends),
-                                    Err(local::LocalError::Status(404)) => RiotEvent::FriendsStopped,
-                                    Err(local::LocalError::Status(503)) => RiotEvent::FriendsUnavailable,
-                                    Err(_) => RiotEvent::FriendsFailed,
-                                };
+                                let event = load_friends_event(&local, &cat_c, &cap_c).await;
                                 push_event(&events_c, &waker_c, event);
                             } else {
                                 push_event(&events_c, &waker_c, RiotEvent::FriendsFailed);
@@ -1286,28 +1314,15 @@ async fn run_service_loop(
                         });
                     }
                     RiotCommand::LoadBlocklist => {
+                        let cap_c = dev_capture.clone();
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
                         session_tasks.spawn(async move {
-                            let result = async {
-                                let local = LocalRiotClient::new(LockfileData::read_default()?)?;
-                                local.fetch_blocked_players().await
-                            }.await;
-                            if let Ok(list) = result {
-                                let mapped = list
-                                    .into_iter()
-                                    .map(|b| BlockedPlayer {
-                                        puuid: b.puuid,
-                                        pid: b.pid,
-                                        game_name: b.game_name,
-                                        tag_line: b.game_tag,
-                                    })
-                                    .collect();
-                                push_event(&events_c, &waker_c, RiotEvent::BlocklistLoaded(mapped));
-                            } else if matches!(result, Err(local::LocalError::Status(404))) {
-                                push_event(&events_c, &waker_c, RiotEvent::BlocklistStopped);
-                            } else if matches!(result, Err(local::LocalError::Status(503))) {
-                                push_event(&events_c, &waker_c, RiotEvent::BlocklistUnavailable);
+                            if let Ok(lf) = LockfileData::read_default()
+                                && let Ok(local) = LocalRiotClient::new(lf)
+                            {
+                                let event = load_blocklist_event(&local, &cap_c).await;
+                                push_event(&events_c, &waker_c, event);
                             } else {
                                 push_event(&events_c, &waker_c, RiotEvent::BlocklistFailed);
                             }
@@ -1609,13 +1624,11 @@ async fn run_service_loop(
                         }
                     }
                     RiotCommand::SwitchAccount { target_puuid } => {
-                        if let Some(rec) = &mut dev_capture {
-                            let _ = rec.record_account_switch(
-                                Utc::now().timestamp_millis(),
-                                last_active_puuid.as_deref(),
-                                &target_puuid,
-                            );
-                        }
+                        record_account_switch_transition(
+                            last_active_puuid.as_deref(),
+                            &target_puuid,
+                            &dev_capture,
+                        );
                         // Refresh the outgoing account's rotating refresh_token before overwriting YAML.
                         if let Some(outgoing) = last_active_puuid.as_deref()
                             && !outgoing.eq_ignore_ascii_case(&target_puuid)
@@ -1872,6 +1885,10 @@ async fn run_service_loop(
                 if let Ok(new_settings) = cfg.load() {
                     track_renames = new_settings.rename_history_enabled;
                     account_manager_enabled = new_settings.account_manager_enabled;
+                    dev_capture.set_enabled(
+                        new_settings.dev_capture_enabled,
+                        &DevCaptureRecorder::default_db_path(),
+                    );
                     push_event(&events, &waker, RiotEvent::ConfigReloaded(new_settings));
                 }
             }
@@ -1934,6 +1951,13 @@ async fn run_service_loop(
                         match sess.loop_state.as_str() {
                             "PREGAME" => {
                                 if current_phase != GamePhase::PreGame || active_pregame_id.is_none() {
+                                    if current_phase != GamePhase::PreGame {
+                                        dev_capture.record_phase_transition(
+                                            current_phase.label(),
+                                            GamePhase::PreGame.label(),
+                                            Some(&auth.self_puuid),
+                                        );
+                                    }
                                     current_phase = GamePhase::PreGame;
                                     push_event(&events, &waker, RiotEvent::PhaseChanged {
                                         phase: GamePhase::PreGame,
@@ -1977,6 +2001,13 @@ async fn run_service_loop(
                             "INGAME" => {
                                 active_pregame_id = None;
                                 if current_phase != GamePhase::InGame || last_core_match_id.is_none() {
+                                    if current_phase != GamePhase::InGame {
+                                        dev_capture.record_phase_transition(
+                                            current_phase.label(),
+                                            GamePhase::InGame.label(),
+                                            Some(&auth.self_puuid),
+                                        );
+                                    }
                                     current_phase = GamePhase::InGame;
                                     push_event(&events, &waker, RiotEvent::PhaseChanged {
                                         phase: GamePhase::InGame,
@@ -2017,6 +2048,11 @@ async fn run_service_loop(
                             _ => {
                                 active_pregame_id = None;
                                 if current_phase == GamePhase::InGame {
+                                    dev_capture.record_phase_transition(
+                                        current_phase.label(),
+                                        GamePhase::PostGame.label(),
+                                        Some(&auth.self_puuid),
+                                    );
                                     current_phase = GamePhase::PostGame;
                                     push_event(&events, &waker, RiotEvent::PhaseChanged {
                                         phase: GamePhase::PostGame,
@@ -2031,26 +2067,20 @@ async fn run_service_loop(
                                         let wk = waker.clone();
                                         let seas = seasons.clone();
                                         let cache_c = mmr_cache.clone();
+                                        let rl_c = rate_limiter.clone();
+                                        let cap_c = dev_capture.clone();
                                         session_tasks.spawn(async move {
                                             tokio::time::sleep(Duration::from_secs(3)).await;
-                                            let raw_opt = match r.get_match_details_raw(&a, &last_mid).await {
-                                                Ok(raw) => Some(raw),
-                                                Err(RiotApiError::NotFound) => {
-                                                    tokio::time::sleep(Duration::from_secs(10)).await;
-                                                    r.get_match_details_raw(&a, &last_mid).await.ok()
-                                                }
-                                                Err(_) => None,
-                                            };
-                                            if let Some(raw) = raw_opt
-                                                && let Ok(mut db) = s.lock()
-                                            {
-                                                let now = Utc::now().timestamp();
-                                                let _ = db.put_match_payload(&last_mid, "", now, &raw, now);
-                                                if finalize_recorded_match_in_db(&mut db, &last_mid, &a.self_puuid, &raw) {
-                                                    if let Ok(list) = db.list_recorded_matches(200) {
-                                                        push_event(&ev, &wk, RiotEvent::RecordedMatchesUpdated(list));
-                                                    }
-                                                }
+                                            let finalized = finalize_match_with_retry(
+                                                &r, &s, &a, &last_mid, &rl_c, &cap_c, &ev, &wk,
+                                            )
+                                            .await;
+                                            if !finalized {
+                                                tokio::time::sleep(Duration::from_secs(10)).await;
+                                                let _ = finalize_match_with_retry(
+                                                    &r, &s, &a, &last_mid, &rl_c, &cap_c, &ev, &wk,
+                                                )
+                                                .await;
                                             }
                                             if let Ok(ranks) = r.get_player_ranks(&a, &a.self_puuid, &seas).await {
                                                 cache_c.insert(
@@ -2072,6 +2102,11 @@ async fn run_service_loop(
                                     // In MENUS: inspect local presence to distinguish Menu vs InQueue (MATCHMAKING).
                                     let detected = detect_menu_or_queue_phase(&auth.self_puuid).await;
                                     if current_phase != detected {
+                                        dev_capture.record_phase_transition(
+                                            current_phase.label(),
+                                            detected.label(),
+                                            Some(&auth.self_puuid),
+                                        );
                                         current_phase = detected.clone();
                                         push_event(&events, &waker, RiotEvent::PhaseChanged {
                                             phase: detected,
@@ -2196,6 +2231,7 @@ async fn run_local_ws_listener(
     remote: Arc<RemoteRiotClient>,
     seasons: SeasonMetadata,
     storage: Arc<Mutex<Storage>>,
+    dev_capture: DevCaptureSink,
     events: Arc<Mutex<Vec<RiotEvent>>>,
     waker: rune::Waker,
     track_renames: bool,
@@ -2211,6 +2247,7 @@ async fn run_local_ws_listener(
     ] {
         let frame = format!("[5, \"{topic}\"]");
         if ws.send(Message::Text(frame.into())).await.is_err() {
+            dev_capture.record_disconnect(CaptureDisconnectReason::WebsocketClosed);
             return;
         }
     }
@@ -2240,6 +2277,13 @@ async fn run_local_ws_listener(
                 {
                     let phase = phase_from_parsed_presence(&parsed);
                     if last_phase.as_ref() != Some(&phase) {
+                        if let Some(prev) = &last_phase {
+                            dev_capture.record_phase_transition(
+                                prev.label(),
+                                phase.label(),
+                                Some(&auth.self_puuid),
+                            );
+                        }
                         last_phase = Some(phase.clone());
                         push_event(
                             &events,
@@ -2256,6 +2300,7 @@ async fn run_local_ws_listener(
         }
         let _ = (&remote, &seasons, &storage, track_renames);
     }
+    dev_capture.record_disconnect(CaptureDisconnectReason::WebsocketClosed);
 }
 
 fn phase_from_parsed_presence(parsed: &local::ParsedPresence) -> GamePhase {
@@ -2932,28 +2977,261 @@ fn finalize_recorded_match_in_db(
     match_id: &str,
     self_puuid: &str,
     raw_json: &[u8],
-) -> bool {
+) -> Option<RecordedMatch> {
     let Ok(mut matches) = db.list_recorded_matches(200) else {
-        return false;
+        return None;
     };
-    let Some(rec) = matches
+    let rec = matches
         .iter_mut()
-        .find(|m| m.match_id == match_id && m.self_puuid.eq_ignore_ascii_case(self_puuid))
-    else {
-        return false;
-    };
+        .find(|m| m.match_id == match_id && m.self_puuid.eq_ignore_ascii_case(self_puuid))?;
     if !apply_finalized_details(rec, raw_json) {
-        return false;
+        return None;
     }
-    db.upsert_recorded_match(rec).is_ok()
+    db.upsert_recorded_match(rec).ok()?;
+    Some(rec.clone())
 }
 
+/// Shared production Friends loader with structured opt-in dev capture (200/404/503).
+pub async fn load_friends_event(
+    local: &LocalRiotClient,
+    catalog: &StaticCatalog,
+    dev_capture: &DevCaptureSink,
+) -> RiotEvent {
+    match load_friends_with_presences(local, catalog).await {
+        Ok(friends) => {
+            dev_capture.record_http_outcome(CaptureEndpoint::LocalFriends, 200, None);
+            RiotEvent::FriendsLoaded(friends)
+        }
+        Err(local::LocalError::Status(404)) => {
+            dev_capture.record_http_outcome(CaptureEndpoint::LocalFriends, 404, None);
+            dev_capture.record_disconnect(CaptureDisconnectReason::ChatStopped404);
+            RiotEvent::FriendsStopped
+        }
+        Err(local::LocalError::Status(503)) => {
+            dev_capture.record_http_outcome(CaptureEndpoint::LocalFriends, 503, None);
+            dev_capture.record_disconnect(CaptureDisconnectReason::ChatUnavailable503);
+            RiotEvent::FriendsUnavailable
+        }
+        Err(local::LocalError::Status(code)) => {
+            dev_capture.record_http_outcome(CaptureEndpoint::LocalFriends, code, None);
+            RiotEvent::FriendsFailed
+        }
+        Err(_) => RiotEvent::FriendsFailed,
+    }
+}
+
+/// Shared production Blocklist loader with structured opt-in dev capture (200/404/503).
+pub async fn load_blocklist_event(
+    local: &LocalRiotClient,
+    dev_capture: &DevCaptureSink,
+) -> RiotEvent {
+    match local.fetch_blocked_players().await {
+        Ok(list) => {
+            dev_capture.record_http_outcome(CaptureEndpoint::LocalBlocklist, 200, None);
+            let mapped = list
+                .into_iter()
+                .map(|b| BlockedPlayer {
+                    puuid: b.puuid,
+                    pid: b.pid,
+                    game_name: b.game_name,
+                    tag_line: b.game_tag,
+                })
+                .collect();
+            RiotEvent::BlocklistLoaded(mapped)
+        }
+        Err(local::LocalError::Status(404)) => {
+            dev_capture.record_http_outcome(CaptureEndpoint::LocalBlocklist, 404, None);
+            dev_capture.record_disconnect(CaptureDisconnectReason::ChatStopped404);
+            RiotEvent::BlocklistStopped
+        }
+        Err(local::LocalError::Status(503)) => {
+            dev_capture.record_http_outcome(CaptureEndpoint::LocalBlocklist, 503, None);
+            dev_capture.record_disconnect(CaptureDisconnectReason::ChatUnavailable503);
+            RiotEvent::BlocklistUnavailable
+        }
+        Err(local::LocalError::Status(code)) => {
+            dev_capture.record_http_outcome(CaptureEndpoint::LocalBlocklist, code, None);
+            RiotEvent::BlocklistFailed
+        }
+        Err(_) => RiotEvent::BlocklistFailed,
+    }
+}
+
+/// Shared production session-phase poll step driving `PhaseChanged` and opt-in `PhaseTransition` capture.
+pub async fn poll_session_phase_step(
+    remote: &RemoteRiotClient,
+    auth: &RiotSessionAuth,
+    current_phase: &mut GamePhase,
+    dev_capture: &DevCaptureSink,
+    events: &Arc<Mutex<Vec<RiotEvent>>>,
+    waker: &rune::Waker,
+) -> Result<GamePhase, RiotApiError> {
+    let sess = match remote.get_session(auth).await {
+        Ok(s) => {
+            dev_capture.record_http_outcome(CaptureEndpoint::GlzSession, 200, None);
+            s
+        }
+        Err(RiotApiError::RateLimited(secs)) => {
+            dev_capture.record_http_outcome(CaptureEndpoint::GlzSession, 429, Some(secs));
+            return Err(RiotApiError::RateLimited(secs));
+        }
+        Err(RiotApiError::Unauthorized) => {
+            dev_capture.record_http_outcome(CaptureEndpoint::GlzSession, 401, None);
+            return Err(RiotApiError::Unauthorized);
+        }
+        Err(e) => return Err(e),
+    };
+    let next_phase = match sess.loop_state.as_str() {
+        "PREGAME" => GamePhase::PreGame,
+        "INGAME" => GamePhase::InGame,
+        _ => {
+            if *current_phase == GamePhase::InGame {
+                GamePhase::PostGame
+            } else {
+                GamePhase::Menu
+            }
+        }
+    };
+    if *current_phase != next_phase {
+        dev_capture.record_phase_transition(
+            current_phase.label(),
+            next_phase.label(),
+            Some(&auth.self_puuid),
+        );
+        *current_phase = next_phase.clone();
+        push_event(
+            events,
+            waker,
+            RiotEvent::PhaseChanged {
+                phase: next_phase.clone(),
+                self_puuid: Some(auth.self_puuid.clone()),
+                self_riot_id: None,
+            },
+        );
+    }
+    Ok(next_phase)
+}
+
+/// Shared production session disconnect handler.
+pub fn record_session_disconnect(
+    current_phase: &mut GamePhase,
+    reason: CaptureDisconnectReason,
+    dev_capture: &DevCaptureSink,
+    events: &Arc<Mutex<Vec<RiotEvent>>>,
+    waker: &rune::Waker,
+) {
+    dev_capture.record_disconnect(reason);
+    if *current_phase != GamePhase::WaitingForRiot {
+        dev_capture.record_phase_transition(
+            current_phase.label(),
+            GamePhase::WaitingForRiot.label(),
+            None,
+        );
+    }
+    *current_phase = GamePhase::WaitingForRiot;
+    push_event(
+        events,
+        waker,
+        RiotEvent::PhaseChanged {
+            phase: GamePhase::WaitingForRiot,
+            self_puuid: None,
+            self_riot_id: None,
+        },
+    );
+}
+
+/// Shared production account-switch capture helper.
+pub fn record_account_switch_transition(
+    from_puuid: Option<&str>,
+    to_puuid: &str,
+    dev_capture: &DevCaptureSink,
+) {
+    dev_capture.record_account_switch(from_puuid, to_puuid);
+}
+
+/// Shared production match finalization with real `SharedRateLimiter` 429/Retry-After backoff,
+/// SQLite persistence, `RecordedMatchesUpdated` emission, and sanitized `MatchLifecycle` capture.
+#[allow(clippy::too_many_arguments)]
+pub async fn finalize_match_with_retry(
+    remote: &RemoteRiotClient,
+    storage: &Arc<Mutex<Storage>>,
+    auth: &RiotSessionAuth,
+    match_id: &str,
+    rate_limiter: &SharedRateLimiter,
+    dev_capture: &DevCaptureSink,
+    events: &Arc<Mutex<Vec<RiotEvent>>>,
+    waker: &rune::Waker,
+) -> bool {
+    let mut raw_opt: Option<Vec<u8>> = None;
+    for attempt in 0..2 {
+        rate_limiter.pace_request(PD_MIN_REQUEST_GAP_MS).await;
+        match remote.get_match_details_raw(auth, match_id).await {
+            Ok(bytes) => {
+                dev_capture.record_http_outcome(CaptureEndpoint::PdMatchDetails, 200, None);
+                raw_opt = Some(bytes);
+                break;
+            }
+            Err(RiotApiError::RateLimited(secs)) => {
+                let wait = rate_limiter.record_429(secs);
+                dev_capture.record_http_outcome(
+                    CaptureEndpoint::PdMatchDetails,
+                    429,
+                    Some(secs),
+                );
+                push_event(events, waker, RiotEvent::RateLimitNotice(Some(wait)));
+                if attempt == 0 {
+                    rate_limiter.wait_until_clear().await;
+                    push_event(events, waker, RiotEvent::RateLimitNotice(None));
+                } else {
+                    break;
+                }
+            }
+            Err(RiotApiError::NotFound) => {
+                dev_capture.record_http_outcome(CaptureEndpoint::PdMatchDetails, 404, None);
+                break;
+            }
+            Err(RiotApiError::Status(code)) => {
+                dev_capture.record_http_outcome(CaptureEndpoint::PdMatchDetails, code, None);
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    let Some(raw) = raw_opt else {
+        return false;
+    };
+    let surrendered = parse_match_summary(&raw, &auth.self_puuid)
+        .map(|s| s.surrendered)
+        .unwrap_or(false);
+    let mut finalized_rec: Option<RecordedMatch> = None;
+    let mut updated_list: Option<Vec<RecordedMatch>> = None;
+    if let Ok(mut db) = storage.lock() {
+        let now = Utc::now().timestamp();
+        let _ = db.put_match_payload(match_id, "", now, &raw, now);
+        if let Some(rec) = finalize_recorded_match_in_db(&mut db, match_id, &auth.self_puuid, &raw) {
+            finalized_rec = Some(rec);
+            updated_list = db.list_recorded_matches(200).ok();
+        }
+    }
+    if let Some(rec) = finalized_rec {
+        dev_capture.record_finalized_match(&rec, surrendered);
+        if let Some(list) = updated_list {
+            push_event(events, waker, RiotEvent::RecordedMatchesUpdated(list));
+        }
+        true
+    } else {
+        false
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_finalize_pending_matches(
     session_tasks: &mut tokio::task::JoinSet<()>,
     remote: Arc<RemoteRiotClient>,
     storage: Arc<Mutex<Storage>>,
     auth: RiotSessionAuth,
     rate_limiter: SharedRateLimiter,
+    dev_capture: DevCaptureSink,
     events: Arc<Mutex<Vec<RiotEvent>>>,
     waker: rune::Waker,
 ) {
@@ -2988,6 +3266,7 @@ fn spawn_finalize_pending_matches(
                 rate_limiter.pace_request(PD_MIN_REQUEST_GAP_MS).await;
                 match remote.get_match_details_raw(&auth, &rec.match_id).await {
                     Ok(bytes) => {
+                        dev_capture.record_http_outcome(CaptureEndpoint::PdMatchDetails, 200, None);
                         if let Ok(db) = storage.lock() {
                             let ts = Utc::now().timestamp();
                             let _ = db.put_match_payload(&rec.match_id, &rec.queue_id, rec.started_at, &bytes, ts);
@@ -2996,17 +3275,27 @@ fn spawn_finalize_pending_matches(
                     }
                     Err(RiotApiError::RateLimited(secs)) => {
                         rate_limiter.record_429(secs);
+                        dev_capture.record_http_outcome(
+                            CaptureEndpoint::PdMatchDetails,
+                            429,
+                            Some(secs),
+                        );
                         break;
                     }
                     Err(_) => None,
                 }
             };
-            if let Some(bytes) = raw
-                && apply_finalized_details(&mut rec, &bytes)
-                && let Ok(mut db) = storage.lock()
-                && db.upsert_recorded_match(&rec).is_ok()
-            {
-                updated_any = true;
+            if let Some(bytes) = raw {
+                let surrendered = parse_match_summary(&bytes, &auth.self_puuid)
+                    .map(|s| s.surrendered)
+                    .unwrap_or(false);
+                if apply_finalized_details(&mut rec, &bytes)
+                    && let Ok(mut db) = storage.lock()
+                    && db.upsert_recorded_match(&rec).is_ok()
+                {
+                    dev_capture.record_finalized_match(&rec, surrendered);
+                    updated_any = true;
+                }
             }
         }
         if updated_any
