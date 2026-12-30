@@ -2708,6 +2708,15 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
         s.shop_status = ShopStatus::Failed;
     }),
     ("friends", scene_friends),
+    ("whisper_long_name", |s| {
+        scene_friends(s);
+        s.friends_offline_open = true;
+        let friend = &mut s.friends[0];
+        friend.game_name = "WMWMWMWMWMWMWMWM".into();
+        friend.tag_line = "WWW99".into();
+        let selected = friend.clone();
+        s.open_whisper(&selected);
+    }),
     ("blocklist_unavailable", |s| {
         init_fixture_base(s);
         s.route = Route::Blocklist;

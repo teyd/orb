@@ -695,25 +695,28 @@ fn view_friend_requests(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 /// Right-side Whisper chat drawer shown when a friend is selected on the Friends page.
 pub fn view_whisper_panel(w: &ActiveWhisperState, k: &Kit, _m: DensityMetrics) -> El {
     let cid_refresh = w.cid.clone();
+    let (name, tag) = w.riot_id.split_at(w.riot_id.rfind('#').unwrap_or(w.riot_id.len()));
     let header = row()
         .h(46.0)
         .px(16.0)
+        .gap(8.0)
         .justify_between()
         .center_y()
         .child(
             row()
-                .gap(8.0)
+                .min_w(0.0)
+                .shrink()
+                .help(&w.riot_id)
                 .center_y()
                 .child(
-                    text(&w.riot_id)
+                    text(name)
+                        .min_w(0.0)
+                        .shrink()
+                        .truncate()
                         .font(ui_medium_style(k, 14.0))
                         .color(k.c.text_base),
                 )
-                .child(
-                    Badge::new("Whisper")
-                        .variant(BadgeVariant::Subtle)
-                        .build(k),
-                ),
+                .child(text(tag).font(ui_style(k, 13.0)).color(k.c.text_muted)),
         )
         .child(
             row()
@@ -828,7 +831,7 @@ pub fn view_whisper_panel(w: &ActiveWhisperState, k: &Kit, _m: DensityMetrics) -
                 el().grow(1.0).min_w(0.0).child(
                     TextInput::new(&w.draft)
                         .width(None)
-                        .placeholder(format!("Whisper {}…", w.riot_id))
+                        .placeholder("Write a message…")
                         .on_edit(|s: &mut AppState| &mut s.active_whisper.as_mut().unwrap().draft)
                         .on_submit(|s: &mut AppState, _| s.send_active_whisper())
                         .build(k),
