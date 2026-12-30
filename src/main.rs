@@ -11,23 +11,28 @@ fn main() {
     // Velopack hook must run first on Windows packaged builds.
     velopack::VelopackApp::build().run();
 
-    // Allow headless --snap / --scene runs alongside a running instance.
-    let is_headless = std::env::args().any(|a| a == "--snap" || a == "--scene" || a == "--tree");
-    if !is_headless && !acquire_single_instance_guard() {
+    // A Rune scene can open a native window, so always register the embedded icon.
+    rune::set_app_icon_resource(1);
+
+    let tooling_run = std::env::args()
+        .skip(1)
+        .take_while(|arg| arg != "--")
+        .any(|arg| matches!(arg.as_str(), "--snap" | "--scene" | "--tree"));
+    if tooling_run && !cfg!(feature = "tooling") {
+        eprintln!("Orb scene and screenshot commands require --features tooling.");
+        std::process::exit(2);
+    }
+    if !tooling_run && !acquire_single_instance_guard() {
         return;
     }
 
-    if !is_headless {
-        rune::set_app_icon_resource(1);
-    }
-
-    let _logs = (!is_headless).then(orb::diagnostics::install);
+    let _logs = (!tooling_run).then(orb::diagnostics::install);
 
     // Load only the lightweight TOML settings before Frame 1 so typography, density, and
     // window material land on Frame 1 while SQLite/migration/Riot services start in `on_ready`.
     let cfg_file = ConfigFile::default_file();
     let config_path_display = cfg_file.path().display().to_string();
-    let settings = if is_headless {
+    let settings = if tooling_run {
         orb::models::AppSettings::default()
     } else {
         cfg_file.load_or_create().unwrap_or_default()
