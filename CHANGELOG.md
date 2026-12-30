@@ -1,5 +1,7 @@
 ## Unreleased
 
+## Orb 0.9.5
+
 - Replace the dual-mode Windows installer stub with a dedicated 0.64 MB native Windows 11 dark-mode setup stub (`crates/orb-setup`), cutting `Orb-Setup.exe` from ~41 MB to ~15 MB and suppressing window flicker on fast installs.
 - Fix `latest.json` update manifest generation to emit valid `rune-update` `schema: 1` manifests and verify them with `rune-update`'s real parser during packaging and unit tests.
 - Populate the Menu recent games and last-match summary from local recorded matches in live sessions, support in-place Saved View updates/renaming, preserve multi-value filter chip editing, search PUUIDs and rename history in bare quick search, and compute Encounter Inspector counts across the full SQLite database.
