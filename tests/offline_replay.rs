@@ -32,6 +32,8 @@ use orb::riot::{
     record_session_disconnect,
 };
 use orb::storage::Storage;
+use orb::ui::state::{AppState, FriendsStatus, SCENES};
+use orb::riot::RiotCommand;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -299,6 +301,78 @@ fn build_match_details_json(
 
 fn noop_waker() -> rune::Waker {
     Arc::new(|| {})
+}
+
+#[tokio::test]
+async fn client_only_recovery() {
+    let (port, server) = spawn_mock_http(Arc::new(|path, hit| match (path, hit) {
+        ("/chat/v4/friends", 1) => MockRouteResponse::status(503, "Service Unavailable", "{}"),
+        ("/chat/v4/friends", _) => MockRouteResponse::ok_json(json!({"friends": []})),
+        ("/chat/v4/presences", _) => MockRouteResponse::ok_json(json!({"presences": []})),
+        _ => panic!("unexpected local route: {path}"),
+    })).await;
+    let client = LocalRiotClient::new(LockfileData {
+        name: "test".into(), pid: 1, port, password: "mock".into(), protocol: "http".into(),
+    }).unwrap();
+    let mut state = AppState::from_settings(AppSettings::default(), String::new());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    state.cmd_tx = Some(tx);
+    let events = Arc::new(Mutex::new(vec![
+        RiotEvent::ValorantSessionChanged { active: false },
+        RiotEvent::PhaseChanged {
+            phase: GamePhase::Menu, self_puuid: Some("self".into()), self_riot_id: None,
+        },
+    ]));
+    state.events = Some(events.clone());
+    state.drain_riot_events();
+    while let Ok(cmd) = rx.try_recv() {
+        assert!(!matches!(cmd, RiotCommand::LoadParty));
+    }
+    for expected in [FriendsStatus::ChatUnavailable, FriendsStatus::Loaded] {
+        state.request_friends();
+        assert!(matches!(rx.try_recv(), Ok(RiotCommand::LoadFriends)));
+        let response = load_friends_event(&client, &StaticCatalog::default(), &DevCaptureSink::disabled()).await;
+        events.lock().unwrap().push(response);
+        state.drain_riot_events();
+        assert_eq!(state.friends_status, expected);
+        assert!(!state.party_available());
+        assert!(state.party_error.is_none());
+    }
+    server.abort();
+}
+
+#[test]
+fn history_query_replay() {
+    // Seed from the screenshot scene, then exercise the asynchronous SQL path.
+    let mut state = AppState::from_settings(AppSettings::default(), String::new());
+    let (_, setup) = SCENES.iter().find(|(name, _)| *name == "match_history").unwrap();
+    setup(&mut state);
+    let mut db = Storage::open_in_memory().unwrap();
+    for record in &state.recorded_matches {
+        db.upsert_recorded_match(record).unwrap();
+    }
+    state.is_fixture_scene = false;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    state.cmd_tx = Some(tx);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    state.events = Some(events.clone());
+    state.trigger_history_query();
+    state.history_search_edit = rune::TextEdit::new("ranked wins");
+    state.commit_history_search_bar();
+    let mut responses = Vec::new();
+    for _ in 0..2 {
+        let RiotCommand::QueryMatchHistory { generation, query, streamer_mode } = rx.try_recv().unwrap()
+        else { panic!("expected a history query") };
+        assert!(streamer_mode);
+        let (stats, matches) = db.query_match_history(&query, streamer_mode, 1_735_500_000).unwrap();
+        responses.push(RiotEvent::MatchHistoryQueried { generation, stats, matches });
+    }
+    // Simulate the unfiltered query finishing last.
+    events.lock().unwrap().extend(responses.into_iter().rev());
+    state.drain_riot_events();
+    let rows = state.history_filtered_matches.unwrap();
+    assert!(!rows.is_empty() && rows.len() < state.recorded_matches.len());
+    assert!(rows.iter().all(|m| m.outcome == MatchOutcome::Win && m.queue_id == "competitive"));
 }
 
 #[tokio::test]
