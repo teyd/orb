@@ -224,11 +224,57 @@ pub struct LocalFriend {
     #[serde(default)]
     pub puuid: String,
     #[serde(default)]
+    pub pid: String,
+    #[serde(default)]
     pub game_name: String,
     #[serde(default)]
     pub game_tag: String,
     #[serde(default)]
     pub note: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MessagesResponse {
+    #[serde(default)]
+    pub messages: Vec<LocalChatMessage>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LocalChatMessage {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub cid: String,
+    #[serde(default)]
+    pub puuid: String,
+    #[serde(default)]
+    pub game_name: String,
+    #[serde(default)]
+    pub game_tag: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub time: String,
+    #[serde(rename = "type", default)]
+    pub msg_type: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BlockedResponse {
+    #[serde(default, alias = "blocked_players", alias = "players")]
+    pub blocked: Vec<LocalBlockedPlayer>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LocalBlockedPlayer {
+    #[serde(default)]
+    pub puuid: String,
+    #[serde(default)]
+    pub pid: String,
+    #[serde(default, alias = "name")]
+    pub game_name: String,
+    #[serde(default)]
+    pub game_tag: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -423,6 +469,110 @@ impl LocalRiotClient {
             return Err(LocalError::Status(resp.status().as_u16()));
         }
         Ok(resp.json().await?)
+    }
+
+    pub async fn fetch_whisper_messages(&self, cid: &str) -> Result<Vec<LocalChatMessage>, LocalError> {
+        let url = format!("{}/chat/v6/messages", self.lockfile.http_base_url());
+        let resp = self
+            .http
+            .get(url)
+            .query(&[("cid", cid)])
+            .header("Authorization", self.lockfile.basic_auth_header())
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(LocalError::Status(resp.status().as_u16()));
+        }
+        let parsed: MessagesResponse = resp.json().await?;
+        Ok(parsed.messages)
+    }
+
+    pub async fn send_whisper_message(&self, cid: &str, body: &str) -> Result<(), LocalError> {
+        let url = format!("{}/chat/v6/messages", self.lockfile.http_base_url());
+        let payload = serde_json::json!({
+            "cid": cid,
+            "message": body,
+            "type": "chat",
+        });
+        let resp = self
+            .http
+            .post(url)
+            .header("Authorization", self.lockfile.basic_auth_header())
+            .json(&payload)
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(LocalError::Status(resp.status().as_u16()));
+        }
+        Ok(())
+    }
+
+    pub async fn fetch_blocked_players(&self) -> Result<Vec<LocalBlockedPlayer>, LocalError> {
+        let url = format!("{}/chat/v4/blocked", self.lockfile.http_base_url());
+        let resp = self
+            .http
+            .get(url)
+            .header("Authorization", self.lockfile.basic_auth_header())
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(LocalError::Status(resp.status().as_u16()));
+        }
+        let parsed: BlockedResponse = resp.json().await?;
+        Ok(parsed.blocked)
+    }
+
+    pub async fn block_player_by_riot_id(
+        &self,
+        game_name: &str,
+        tag_line: &str,
+    ) -> Result<(), LocalError> {
+        let url = format!("{}/chat/v4/blocked", self.lockfile.http_base_url());
+        let payload = serde_json::json!({
+            "game_name": game_name,
+            "game_tag": tag_line,
+        });
+        let resp = self
+            .http
+            .post(url)
+            .header("Authorization", self.lockfile.basic_auth_header())
+            .json(&payload)
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(LocalError::Status(resp.status().as_u16()));
+        }
+        Ok(())
+    }
+
+    pub async fn unblock_player(&self, puuid: &str, pid: &str) -> Result<(), LocalError> {
+        let url = format!("{}/chat/v4/blocked", self.lockfile.http_base_url());
+        let payload = serde_json::json!({
+            "puuid": puuid,
+            "pid": pid,
+        });
+        let resp = self
+            .http
+            .delete(&url)
+            .header("Authorization", self.lockfile.basic_auth_header())
+            .json(&payload)
+            .send()
+            .await?;
+        if resp.status().is_success() {
+            return Ok(());
+        }
+        // Fallback path variant used on some Riot Client builds.
+        let fallback_url = format!("{}/chat/v4/blocked/{}", self.lockfile.http_base_url(), puuid);
+        let resp2 = self
+            .http
+            .delete(fallback_url)
+            .header("Authorization", self.lockfile.basic_auth_header())
+            .send()
+            .await?;
+        if !resp2.status().is_success() {
+            return Err(LocalError::Status(resp2.status().as_u16()));
+        }
+        Ok(())
     }
 }
 

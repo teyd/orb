@@ -17,9 +17,9 @@ use tracing::{debug, info, warn};
 
 use crate::config::ConfigFile;
 use crate::models::{
-    AppSettings, FriendEntry, FriendStatus, GamePhase, MatchSummary, ParticipantRole, PlayerRecord,
-    PresenceMode, RankInfo, RecordedMatch, SavedAccount, SelectionState, ShopSnapshot, TeamSide,
-    TwitchStreamInfo,
+    AppSettings, BlockedPlayer, FriendEntry, FriendStatus, GamePhase, MatchSummary,
+    ParticipantRole, PlayerRecord, PresenceMode, RankInfo, RecordedMatch, SavedAccount,
+    SelectionState, ShopSnapshot, TeamSide, TwitchStreamInfo, WhisperMessage,
 };
 use crate::platform;
 use crate::riot::api::{RemoteRiotClient, RiotApiError, RiotSessionAuth, SeasonMetadata, parse_match_summary};
@@ -75,6 +75,11 @@ pub enum RiotCommand {
     CloseInspector,
     LoadShop(String),
     LoadFriends,
+    LoadWhisper { cid: String },
+    SendWhisper { cid: String, body: String },
+    LoadBlocklist,
+    BlockPlayer { game_name: String, tag_line: String },
+    UnblockPlayer { puuid: String, pid: String },
     LaunchRiotClient,
     SaveCurrentAccount,
     SwitchAccount { target_puuid: String },
@@ -144,6 +149,12 @@ pub enum RiotEvent {
     ShopRefreshReady,
     FriendsLoaded(Vec<FriendEntry>),
     FriendsFailed,
+    WhisperLoaded {
+        cid: String,
+        messages: Vec<WhisperMessage>,
+    },
+    BlocklistLoaded(Vec<BlockedPlayer>),
+    BlocklistFailed,
     AccountsUpdated(Vec<SavedAccount>),
     TwitchStreamsLoaded(HashMap<String, TwitchStreamInfo>),
     StaticCatalogUpdated {
@@ -1162,6 +1173,161 @@ async fn run_service_loop(
                                 push_event(&events_c, &waker_c, RiotEvent::FriendsLoaded(friends));
                             } else {
                                 push_event(&events_c, &waker_c, RiotEvent::FriendsFailed);
+                            }
+                        });
+                    }
+                    RiotCommand::LoadWhisper { cid } => {
+                        let events_c = Arc::clone(&events);
+                        let waker_c = waker.clone();
+                        let self_puuid = active_auth
+                            .as_ref()
+                            .map(|a| a.self_puuid.clone())
+                            .or_else(|| last_active_puuid.clone())
+                            .unwrap_or_default();
+                        session_tasks.spawn(async move {
+                            if let Ok(lf) = LockfileData::read_default()
+                                && let Ok(local) = LocalRiotClient::new(lf)
+                                && let Ok(msgs) = local.fetch_whisper_messages(&cid).await
+                            {
+                                let mapped = map_whisper_messages(msgs, &self_puuid);
+                                push_event(
+                                    &events_c,
+                                    &waker_c,
+                                    RiotEvent::WhisperLoaded {
+                                        cid,
+                                        messages: mapped,
+                                    },
+                                );
+                            }
+                        });
+                    }
+                    RiotCommand::SendWhisper { cid, body } => {
+                        let events_c = Arc::clone(&events);
+                        let waker_c = waker.clone();
+                        let self_puuid = active_auth
+                            .as_ref()
+                            .map(|a| a.self_puuid.clone())
+                            .or_else(|| last_active_puuid.clone())
+                            .unwrap_or_default();
+                        session_tasks.spawn(async move {
+                            if let Ok(lf) = LockfileData::read_default()
+                                && let Ok(local) = LocalRiotClient::new(lf)
+                            {
+                                match local.send_whisper_message(&cid, &body).await {
+                                    Ok(()) => {
+                                        if let Ok(msgs) = local.fetch_whisper_messages(&cid).await {
+                                            let mapped = map_whisper_messages(msgs, &self_puuid);
+                                            push_event(
+                                                &events_c,
+                                                &waker_c,
+                                                RiotEvent::WhisperLoaded {
+                                                    cid,
+                                                    messages: mapped,
+                                                },
+                                            );
+                                        }
+                                    }
+                                    Err(_) => push_event(
+                                        &events_c,
+                                        &waker_c,
+                                        RiotEvent::StatusMessage("Failed to send whisper message".into()),
+                                    ),
+                                }
+                            }
+                        });
+                    }
+                    RiotCommand::LoadBlocklist => {
+                        let events_c = Arc::clone(&events);
+                        let waker_c = waker.clone();
+                        session_tasks.spawn(async move {
+                            if let Ok(lf) = LockfileData::read_default()
+                                && let Ok(local) = LocalRiotClient::new(lf)
+                                && let Ok(list) = local.fetch_blocked_players().await
+                            {
+                                let mapped = list
+                                    .into_iter()
+                                    .map(|b| BlockedPlayer {
+                                        puuid: b.puuid,
+                                        pid: b.pid,
+                                        game_name: b.game_name,
+                                        tag_line: b.game_tag,
+                                    })
+                                    .collect();
+                                push_event(&events_c, &waker_c, RiotEvent::BlocklistLoaded(mapped));
+                            } else {
+                                push_event(&events_c, &waker_c, RiotEvent::BlocklistFailed);
+                            }
+                        });
+                    }
+                    RiotCommand::BlockPlayer { game_name, tag_line } => {
+                        let events_c = Arc::clone(&events);
+                        let waker_c = waker.clone();
+                        session_tasks.spawn(async move {
+                            if let Ok(lf) = LockfileData::read_default()
+                                && let Ok(local) = LocalRiotClient::new(lf)
+                            {
+                                match local.block_player_by_riot_id(&game_name, &tag_line).await {
+                                    Ok(()) => {
+                                        push_event(
+                                            &events_c,
+                                            &waker_c,
+                                            RiotEvent::StatusMessage(format!("Blocked {game_name}#{tag_line}")),
+                                        );
+                                        if let Ok(list) = local.fetch_blocked_players().await {
+                                            let mapped = list
+                                                .into_iter()
+                                                .map(|b| BlockedPlayer {
+                                                    puuid: b.puuid,
+                                                    pid: b.pid,
+                                                    game_name: b.game_name,
+                                                    tag_line: b.game_tag,
+                                                })
+                                                .collect();
+                                            push_event(&events_c, &waker_c, RiotEvent::BlocklistLoaded(mapped));
+                                        }
+                                    }
+                                    Err(_) => push_event(
+                                        &events_c,
+                                        &waker_c,
+                                        RiotEvent::StatusMessage("Could not block player — check Riot ID".into()),
+                                    ),
+                                }
+                            }
+                        });
+                    }
+                    RiotCommand::UnblockPlayer { puuid, pid } => {
+                        let events_c = Arc::clone(&events);
+                        let waker_c = waker.clone();
+                        session_tasks.spawn(async move {
+                            if let Ok(lf) = LockfileData::read_default()
+                                && let Ok(local) = LocalRiotClient::new(lf)
+                            {
+                                match local.unblock_player(&puuid, &pid).await {
+                                    Ok(()) => {
+                                        push_event(
+                                            &events_c,
+                                            &waker_c,
+                                            RiotEvent::StatusMessage("Player unblocked".into()),
+                                        );
+                                        if let Ok(list) = local.fetch_blocked_players().await {
+                                            let mapped = list
+                                                .into_iter()
+                                                .map(|b| BlockedPlayer {
+                                                    puuid: b.puuid,
+                                                    pid: b.pid,
+                                                    game_name: b.game_name,
+                                                    tag_line: b.game_tag,
+                                                })
+                                                .collect();
+                                            push_event(&events_c, &waker_c, RiotEvent::BlocklistLoaded(mapped));
+                                        }
+                                    }
+                                    Err(_) => push_event(
+                                        &events_c,
+                                        &waker_c,
+                                        RiotEvent::StatusMessage("Failed to unblock player".into()),
+                                    ),
+                                }
                             }
                         });
                     }
@@ -2252,6 +2418,7 @@ async fn load_friends_with_presences(
 
             FriendEntry {
                 puuid: f.puuid,
+                pid: f.pid,
                 game_name: f.game_name,
                 tag_line: f.game_tag,
                 status,
@@ -2267,6 +2434,36 @@ async fn load_friends_with_presences(
             .then_with(|| a.game_name.to_ascii_lowercase().cmp(&b.game_name.to_ascii_lowercase()))
     });
     list
+}
+
+fn map_whisper_messages(
+    msgs: Vec<local::LocalChatMessage>,
+    self_puuid: &str,
+) -> Vec<WhisperMessage> {
+    let mut out: Vec<WhisperMessage> = msgs
+        .into_iter()
+        .filter(|m| !m.body.is_empty())
+        .map(|m| {
+            let sender_name = if m.game_tag.is_empty() {
+                m.game_name.clone()
+            } else {
+                format!("{}#{}", m.game_name, m.game_tag)
+            };
+            let is_self = !self_puuid.is_empty() && m.puuid.eq_ignore_ascii_case(self_puuid);
+            let time_ms = m.time.parse::<i64>().unwrap_or(0);
+            WhisperMessage {
+                id: m.id,
+                cid: m.cid,
+                sender_puuid: m.puuid,
+                sender_name,
+                body: m.body,
+                time_ms,
+                is_self,
+            }
+        })
+        .collect();
+    out.sort_by_key(|m| m.time_ms);
+    out
 }
 
 fn save_names(

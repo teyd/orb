@@ -1,4 +1,5 @@
 pub mod accounts;
+pub mod blocklist;
 pub mod directories;
 pub mod friends;
 pub mod inspector;
@@ -18,8 +19,9 @@ use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{GamePhase, MatchOutcome, WindowMaterial};
 use crate::ui::accounts::view_accounts;
+use crate::ui::blocklist::view_blocklist;
 use crate::ui::directories::{view_dodge_list, view_players_history};
-use crate::ui::friends::view_friends;
+use crate::ui::friends::{view_friends, view_whisper_panel};
 use crate::ui::inspector::view_inspector;
 use crate::ui::live_match::view_live_match;
 use crate::ui::match_history::{
@@ -29,8 +31,8 @@ use crate::ui::settings::view_settings;
 use crate::ui::shop::view_shop;
 use crate::ui::state::{AppState, Route, SettingsCategory};
 use crate::ui::theme::{
-    DensityMetrics, ICON_ACCOUNTS, ICON_FLAG, ICON_FRIENDS, ICON_HISTORY, ICON_LIVE, ICON_SHOP,
-    ICON_USERS, app_kit, tabular_style, ui_medium_style, ui_style,
+    DensityMetrics, ICON_ACCOUNTS, ICON_BLOCK, ICON_FLAG, ICON_FRIENDS, ICON_HISTORY, ICON_LIVE,
+    ICON_SHOP, ICON_USERS, app_kit, tabular_style, ui_medium_style, ui_style,
 };
 
 pub fn setup(s: &mut AppState, waker: Waker) {
@@ -182,13 +184,21 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         Route::PlayersHistory => view_players_history(s, &k, m),
         Route::Shop => view_shop(s, &k, m),
         Route::Friends => view_friends(s, &k, m),
+        Route::Blocklist => view_blocklist(s, &k, m),
         Route::Accounts if s.settings.account_manager_enabled => view_accounts(s, &k, m),
         Route::Accounts => view_live_match(s, &k, m),
         Route::Settings => view_settings(s, &k, m),
     };
 
     let mut panel_body = row().grow(1.0).min_h(0.0).child(main_route);
-    if s.route != Route::LiveMatch
+    if s.route == Route::Friends
+        && let Some(w) = &s.active_whisper
+    {
+        panel_body = panel_body
+            .child(el().w(0.5).fill(k.c.border_muted))
+            .child(view_whisper_panel(w, &k, m));
+    } else if s.route != Route::LiveMatch
+        && s.route != Route::Friends
         && let Some(ins) = &s.inspector
     {
         panel_body = panel_body
@@ -376,6 +386,7 @@ fn view_panel_header(s: &AppState, k: &Kit) -> El {
         Route::PlayersHistory => "Players",
         Route::Shop => "Shop",
         Route::Friends => "Friends",
+        Route::Blocklist => "Blocklist",
         Route::Accounts => "Accounts",
         Route::Settings => "Settings",
     };
@@ -527,6 +538,15 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             riot_offline.then_some("Requires Riot Client"),
             k,
             m,
+        ))
+        .child(nav_item(
+            "Blocklist",
+            &ICON_BLOCK,
+            s.route == Route::Blocklist,
+            Route::Blocklist,
+            riot_offline.then_some("Requires Riot Client"),
+            k,
+            m,
         ));
     if s.settings.account_manager_enabled {
         top = top.child(nav_item(
@@ -574,6 +594,9 @@ fn navigate_to(s: &mut AppState, target: Route) {
         }
         Route::Friends => {
             s.request_friends();
+        }
+        Route::Blocklist => {
+            s.request_blocklist();
         }
         Route::Accounts => {
             s.valorant_running = crate::platform::is_valorant_running();

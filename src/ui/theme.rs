@@ -155,6 +155,12 @@ pub static ICON_FRIENDS: Icon = Icon {
     body: r#"<circle cx="8" cy="5.25" r="2.35" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M3.25 13.25c.55-2.35 2.35-3.6 4.75-3.6s4.2 1.25 4.75 3.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>"#,
 };
 
+pub static ICON_BLOCK: Icon = Icon {
+    name: "orb-block",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M4.2 4.2L11.8 11.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
+};
+
 pub static ICON_ACCOUNTS: Icon = Icon {
     name: "orb-accounts",
     view: 16.0,

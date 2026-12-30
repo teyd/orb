@@ -26,8 +26,19 @@ pub enum Route {
     PlayersHistory,
     Shop,
     Friends,
+    Blocklist,
     Accounts,
     Settings,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveWhisperState {
+    pub puuid: String,
+    pub cid: String,
+    pub riot_id: String,
+    pub messages: Vec<crate::models::WhisperMessage>,
+    pub draft: TextEdit,
+    pub loading: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -189,6 +200,11 @@ pub struct AppState {
     pub friends_status: FriendsStatus,
     pub friends_search_edit: TextEdit,
     pub friends_offline_open: bool,
+    pub active_whisper: Option<ActiveWhisperState>,
+    pub blocked_players: Vec<crate::models::BlockedPlayer>,
+    pub blocklist_status: FriendsStatus,
+    pub block_input: TextEdit,
+    pub block_search: TextEdit,
     pub saved_accounts: Vec<SavedAccount>,
     pub valorant_running: bool,
 
@@ -326,6 +342,11 @@ impl AppState {
             friends_status: FriendsStatus::Idle,
             friends_search_edit: TextEdit::default(),
             friends_offline_open: false,
+            active_whisper: None,
+            blocked_players: Vec::new(),
+            blocklist_status: FriendsStatus::Idle,
+            block_input: TextEdit::default(),
+            block_search: TextEdit::default(),
             saved_accounts: Vec::new(),
             valorant_running: false,
             settings,
@@ -539,6 +560,91 @@ impl AppState {
         self.history_filtered_matches = None;
         self.history_stats = None;
         self.trigger_history_query();
+    }
+
+    pub fn open_whisper(&mut self, friend: &FriendEntry) {
+        let cid = if friend.pid.is_empty() {
+            friend.puuid.clone()
+        } else {
+            friend.pid.clone()
+        };
+        self.inspector = None;
+        self.active_whisper = Some(ActiveWhisperState {
+            puuid: friend.puuid.clone(),
+            cid: cid.clone(),
+            riot_id: friend.riot_id(),
+            messages: Vec::new(),
+            draft: TextEdit::default(),
+            loading: !self.is_fixture_scene,
+        });
+        if !self.is_fixture_scene
+            && let Some(tx) = &self.cmd_tx
+        {
+            let _ = tx.send(RiotCommand::LoadWhisper { cid });
+        }
+    }
+
+    pub fn send_active_whisper(&mut self) {
+        let Some(w) = &mut self.active_whisper else {
+            return;
+        };
+        let body = w.draft.text.trim().to_string();
+        if body.is_empty() {
+            return;
+        }
+        let cid = w.cid.clone();
+        w.draft = TextEdit::default();
+        if self.is_fixture_scene {
+            w.messages.push(crate::models::WhisperMessage {
+                id: format!("local-{}", w.messages.len()),
+                cid,
+                sender_puuid: "self-1".into(),
+                sender_name: "Nova#EUW".into(),
+                body,
+                time_ms: Utc::now().timestamp_millis(),
+                is_self: true,
+            });
+            return;
+        }
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::SendWhisper { cid, body });
+        }
+    }
+
+    pub fn request_blocklist(&mut self) {
+        if self.is_fixture_scene {
+            return;
+        }
+        self.blocklist_status = FriendsStatus::Loading;
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::LoadBlocklist);
+        }
+    }
+
+    pub fn submit_block_player(&mut self) {
+        let raw = self.block_input.text.trim().to_string();
+        let Some((name, tag)) = raw.split_once('#') else {
+            self.toast_message = Some("Enter a full Riot ID (Name#TAG)".to_string());
+            return;
+        };
+        let (name, tag) = (name.trim(), tag.trim());
+        if name.is_empty() || tag.is_empty() {
+            self.toast_message = Some("Enter a full Riot ID (Name#TAG)".to_string());
+            return;
+        }
+        self.block_input = TextEdit::default();
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::BlockPlayer {
+                game_name: name.to_string(),
+                tag_line: tag.to_string(),
+            });
+        }
+    }
+
+    pub fn unblock_player(&mut self, puuid: String, pid: String) {
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::UnblockPlayer { puuid, pid });
+        }
     }
 
     fn ensure_image_cache(&mut self) -> bool {
@@ -1651,6 +1757,21 @@ impl AppState {
                 RiotEvent::FriendsFailed => {
                     self.friends_status = FriendsStatus::Failed;
                 }
+                RiotEvent::WhisperLoaded { cid, messages } => {
+                    if let Some(w) = &mut self.active_whisper
+                        && w.cid == cid
+                    {
+                        w.messages = messages;
+                        w.loading = false;
+                    }
+                }
+                RiotEvent::BlocklistLoaded(list) => {
+                    self.blocked_players = list;
+                    self.blocklist_status = FriendsStatus::Loaded;
+                }
+                RiotEvent::BlocklistFailed => {
+                    self.blocklist_status = FriendsStatus::Failed;
+                }
                 RiotEvent::AccountsUpdated(accts) => {
                     if self.settings.account_manager_enabled { self.saved_accounts = accts; }
                 }
@@ -2458,6 +2579,7 @@ fn scene_friends(s: &mut AppState) {
     s.friends = vec![
         FriendEntry {
             puuid: "f-1".into(),
+            pid: "f-1@eu1.pvp.net".into(),
             game_name: "Ash".into(),
             tag_line: "AIR".into(),
             status: FriendStatus::InGame,
@@ -2466,6 +2588,7 @@ fn scene_friends(s: &mut AppState) {
         },
         FriendEntry {
             puuid: "f-2".into(),
+            pid: "f-2@eu1.pvp.net".into(),
             game_name: "Sky".into(),
             tag_line: "RUN".into(),
             status: FriendStatus::AgentSelect,
@@ -2474,6 +2597,7 @@ fn scene_friends(s: &mut AppState) {
         },
         FriendEntry {
             puuid: "f-3".into(),
+            pid: "f-3@eu1.pvp.net".into(),
             game_name: "Mint".into(),
             tag_line: "EU".into(),
             status: FriendStatus::InMenus,
@@ -2482,6 +2606,7 @@ fn scene_friends(s: &mut AppState) {
         },
         FriendEntry {
             puuid: "f-4".into(),
+            pid: "f-4@eu1.pvp.net".into(),
             game_name: "Moss".into(),
             tag_line: "FOX".into(),
             status: FriendStatus::Away,
@@ -2490,6 +2615,7 @@ fn scene_friends(s: &mut AppState) {
         },
         FriendEntry {
             puuid: "f-5".into(),
+            pid: "f-5@eu1.pvp.net".into(),
             game_name: "Byte".into(),
             tag_line: "BOT".into(),
             status: FriendStatus::Offline,

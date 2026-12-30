@@ -1,9 +1,12 @@
 use rune::{Color, El, ScrollSpec, col, el, row, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, TextInput};
+use rune_kit::{
+    Badge, BadgeVariant, Button, ButtonVariant, IconButton, IconButtonVariant, Kit, TextInput,
+};
+use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{FriendEntry, FriendStatus, GamePhase, PresenceMode};
 use crate::riot::RiotCommand;
-use crate::ui::state::{AppState, FriendsStatus};
+use crate::ui::state::{ActiveWhisperState, AppState, FriendsStatus};
 use crate::ui::theme::{
     DensityMetrics, ICON_FRIENDS, disconnected_state_block, selected_row_bg, ui_medium_style,
     ui_style,
@@ -225,9 +228,9 @@ fn friend_rows_card(items: &[&FriendEntry], s: &AppState, k: &Kit, m: DensityMet
             card = card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
         }
         let selected = s
-            .inspector
+            .active_whisper
             .as_ref()
-            .is_some_and(|ins| ins.puuid.eq_ignore_ascii_case(&f.puuid));
+            .is_some_and(|w| w.puuid.eq_ignore_ascii_case(&f.puuid));
 
         let dot = match f.status {
             FriendStatus::InGame | FriendStatus::AgentSelect => {
@@ -250,7 +253,7 @@ fn friend_rows_card(items: &[&FriendEntry], s: &AppState, k: &Kit, m: DensityMet
             FriendStatus::Offline => BadgeVariant::Subtle,
         };
 
-        let puuid = f.puuid.clone();
+        let friend_owned = (*f).clone();
         card = card.child(
             row()
                 .key(format!("friend-{}", f.puuid))
@@ -265,7 +268,7 @@ fn friend_rows_card(items: &[&FriendEntry], s: &AppState, k: &Kit, m: DensityMet
                     Color::TRANSPARENT
                 })
                 .hover(k.c.hover)
-                .on_press(move |s: &mut AppState| s.open_inspector(puuid.clone()))
+                .on_press(move |s: &mut AppState| s.open_whisper(&friend_owned))
                 .child(
                     row()
                         .gap(10.0)
@@ -373,4 +376,132 @@ fn presence_status_card(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 ),
         )
         .child(status_pill)
+}
+
+/// Right-side Whisper chat drawer shown when a friend is selected on the Friends page.
+pub fn view_whisper_panel(w: &ActiveWhisperState, k: &Kit, _m: DensityMetrics) -> El {
+    let cid_refresh = w.cid.clone();
+    let header = row()
+        .h(48.0)
+        .px(16.0)
+        .justify_between()
+        .center_y()
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(&w.riot_id)
+                        .font(ui_medium_style(k, 14.0))
+                        .color(k.c.text_base),
+                )
+                .child(
+                    Badge::new("Whisper")
+                        .variant(BadgeVariant::Subtle)
+                        .build(k),
+                ),
+        )
+        .child(
+            row()
+                .gap(4.0)
+                .center_y()
+                .child(
+                    Button::new("Refresh")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(move |s: &mut AppState| {
+                            if let Some(tx) = &s.cmd_tx {
+                                let _ = tx.send(RiotCommand::LoadWhisper {
+                                    cid: cid_refresh.clone(),
+                                });
+                            }
+                        })
+                        .build(k),
+                )
+                .child(
+                    IconButton::new(&oc_icons::CLOSE)
+                        .variant(IconButtonVariant::GhostMuted)
+                        .label("Close whisper chat")
+                        .on_press(|s: &mut AppState| s.active_whisper = None)
+                        .build(k),
+                ),
+        );
+
+    let mut msg_list = col().gap(8.0).padding(16.0);
+    if w.loading && w.messages.is_empty() {
+        msg_list = msg_list.child(
+            text("Loading recent messages…")
+                .font(ui_style(k, 12.5))
+                .color(k.c.text_muted),
+        );
+    } else if w.messages.is_empty() {
+        msg_list = msg_list.child(
+            text("No recent messages. Type below to send a Riot whisper.")
+                .font(ui_style(k, 12.5))
+                .color(k.c.text_faint),
+        );
+    } else {
+        for msg in &w.messages {
+            let bubble = col()
+                .max_w(320.0)
+                .px(10.0)
+                .py(7.0)
+                .radius(k.radius.md)
+                .fill(if msg.is_self {
+                    k.c.layer_03
+                } else {
+                    k.c.layer_01
+                })
+                .border(0.5, k.c.border_muted)
+                .child(
+                    text(&msg.body)
+                        .font(ui_style(k, 12.5))
+                        .color(k.c.text_base),
+                );
+            let line = if msg.is_self {
+                row().justify_end().child(bubble)
+            } else {
+                row().child(bubble)
+            };
+            msg_list = msg_list.child(line);
+        }
+    }
+
+    let composer = row()
+        .px(12.0)
+        .py(10.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            el().grow(1.0).min_w(0.0).child(
+                TextInput::new(&w.draft)
+                    .width(None)
+                    .placeholder(format!("Whisper {}…", w.riot_id))
+                    .on_edit(|s: &mut AppState| &mut s.active_whisper.as_mut().unwrap().draft)
+                    .on_submit(|s: &mut AppState, _| s.send_active_whisper())
+                    .build(k),
+            ),
+        )
+        .child(
+            Button::new("Send")
+                .variant(ButtonVariant::Contrast)
+                .on_press(|s: &mut AppState| s.send_active_whisper())
+                .build(k),
+        );
+
+    col()
+        .key("whisper-panel")
+        .w(380.0)
+        .min_h(0.0)
+        .fill(k.c.bg_base)
+        .child(header)
+        .child(el().h(0.5).fill(k.c.border_muted))
+        .child(
+            col()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(msg_list),
+        )
+        .child(el().h(0.5).fill(k.c.border_muted))
+        .child(composer)
 }

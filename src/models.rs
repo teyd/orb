@@ -897,6 +897,7 @@ impl FriendStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FriendEntry {
     pub puuid: String,
+    pub pid: String,
     pub game_name: String,
     pub tag_line: String,
     pub status: FriendStatus,
@@ -905,6 +906,37 @@ pub struct FriendEntry {
 }
 
 impl FriendEntry {
+    pub fn riot_id(&self) -> String {
+        if self.tag_line.is_empty() {
+            self.game_name.clone()
+        } else {
+            format!("{}#{}", self.game_name, self.tag_line)
+        }
+    }
+}
+
+/// A 1-on-1 Riot Client whisper message (`/chat/v6/messages`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhisperMessage {
+    pub id: String,
+    pub cid: String,
+    pub sender_puuid: String,
+    pub sender_name: String,
+    pub body: String,
+    pub time_ms: i64,
+    pub is_self: bool,
+}
+
+/// An entry on the local Riot account blocklist (`/chat/v4/blocked`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockedPlayer {
+    pub puuid: String,
+    pub pid: String,
+    pub game_name: String,
+    pub tag_line: String,
+}
+
+impl BlockedPlayer {
     pub fn riot_id(&self) -> String {
         if self.tag_line.is_empty() {
             self.game_name.clone()
