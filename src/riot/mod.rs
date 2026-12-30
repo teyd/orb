@@ -826,7 +826,7 @@ const LOCAL_WS_TOPICS: &[&str] = &[
 ];
 
 fn dev_sync_logging_enabled() -> bool {
-    cfg!(debug_assertions) || crate::runtime::is_dev()
+    crate::runtime::is_dev()
 }
 
 fn replace_task(
@@ -912,14 +912,16 @@ fn silent_static_sync_reason(
     None
 }
 
+type StaticSyncResult = (
+    Result<(StaticCatalog, bool), static_data::StaticDataError>,
+    StaticSyncReason,
+);
+
 fn spawn_static_catalog_sync(
     http: reqwest::Client,
     existing: StaticCatalog,
     reason: StaticSyncReason,
-    tx: mpsc::UnboundedSender<(
-        Result<(StaticCatalog, bool), static_data::StaticDataError>,
-        StaticSyncReason,
-    )>,
+    tx: mpsc::UnboundedSender<StaticSyncResult>,
 ) {
     if dev_sync_logging_enabled() {
         debug!(
@@ -1163,17 +1165,13 @@ async fn run_service_loop(
 
     // Shop offer expiry timer owned by the service loop so new shop loads replace it and
     // session resets cancel it cleanly.
-    let (shop_expiry_tx, mut shop_expiry_rx) =
-        mpsc::unbounded_channel::<(u64, Option<Duration>)>();
+    let (shop_expiry_tx, mut shop_expiry_rx) = mpsc::unbounded_channel::<(u64, Option<Duration>)>();
     let mut shop_expiry_armed = false;
     let shop_expiry_sleep = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(shop_expiry_sleep);
 
     // Non-blocking static catalog sync channel (startup, manual refresh, and silent reconnect/patch).
-    let (catalog_sync_tx, mut catalog_sync_rx) = mpsc::unbounded_channel::<(
-        Result<(StaticCatalog, bool), static_data::StaticDataError>,
-        StaticSyncReason,
-    )>();
+    let (catalog_sync_tx, mut catalog_sync_rx) = mpsc::unbounded_channel::<StaticSyncResult>();
     let mut catalog_sync_in_flight = false;
     let mut catalog_manual_pending = false;
     let mut last_catalog_sync_attempt: Option<Instant> = None;
@@ -5715,11 +5713,7 @@ mod tests {
             "data": { "requests": [{ "pid": "f2@eu1.pvp.net" }] }
         });
         assert_eq!(
-            classify_ws_social_change(
-                "OnJsonApiEvent_chat_v4_friendrequests",
-                &req_in,
-                self_puuid
-            ),
+            classify_ws_social_change("OnJsonApiEvent_chat_v4_friendrequests", &req_in, self_puuid),
             Some("friend_requests")
         );
 
@@ -5921,7 +5915,9 @@ mod tests {
         )])
         .await;
         let ev = load_whisper_event(LocalRiotClient::new(lf_ok), "c1".into(), "self").await;
-        assert!(matches!(ev, RiotEvent::WhisperLoaded { cid, messages } if cid == "c1" && messages.len() == 1));
+        assert!(
+            matches!(ev, RiotEvent::WhisperLoaded { cid, messages } if cid == "c1" && messages.len() == 1)
+        );
 
         // 2. LoadWhisper emits WhisperLoadFailed on HTTP error, missing messages field, or missing lockfile.
         let (lf_err, _) = spawn_local_http_mock(vec![(503, r#"{"error":"down"}"#)]).await;
@@ -5939,15 +5935,21 @@ mod tests {
 
         // 3. SendWhisper emits WhisperSent and issues ONLY 1 HTTP request (no direct followup GET).
         let (lf_send, req_count) = spawn_local_http_mock(vec![(200, r#"{}"#)]).await;
-        let ev = send_whisper_event(LocalRiotClient::new(lf_send), "c5".into(), "hello".into()).await;
+        let ev =
+            send_whisper_event(LocalRiotClient::new(lf_send), "c5".into(), "hello".into()).await;
         assert!(matches!(ev, RiotEvent::WhisperSent { cid } if cid == "c5"));
         assert_eq!(req_count.load(Ordering::Acquire), 1);
 
         // 4. SendWhisper emits WhisperSendFailed on failure.
         let (lf_send_err, _) = spawn_local_http_mock(vec![(503, r#"{}"#)]).await;
-        let ev =
-            send_whisper_event(LocalRiotClient::new(lf_send_err), "c6".into(), "hello".into())
-                .await;
-        assert!(matches!(ev, RiotEvent::WhisperSendFailed { cid, body, .. } if cid == "c6" && body == "hello"));
+        let ev = send_whisper_event(
+            LocalRiotClient::new(lf_send_err),
+            "c6".into(),
+            "hello".into(),
+        )
+        .await;
+        assert!(
+            matches!(ev, RiotEvent::WhisperSendFailed { cid, body, .. } if cid == "c6" && body == "hello")
+        );
     }
 }
