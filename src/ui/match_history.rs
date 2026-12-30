@@ -119,8 +119,8 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .center_y()
                 .child(
                     TextInput::new(&s.history_search_edit)
-                        .width(Some(380.0))
-                        .placeholder("Search in English (e.g. ranked wins on Haven, Jett games with 20+ kills)…")
+                        .width(Some(360.0))
+                        .placeholder("Search in English (e.g. ranked wins on Haven)…")
                         .on_edit(|s: &mut AppState| &mut s.history_search_edit)
                         .on_change(|s: &mut AppState, _| s.trigger_history_query())
                         .on_submit(|s: &mut AppState, _| s.commit_history_search_bar())
