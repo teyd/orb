@@ -254,10 +254,13 @@ pub struct ExtractedRanks {
     pub peak: Option<RankInfo>,
 }
 
+type HistoryCacheMap =
+    HashMap<(String, String, usize), (std::time::Instant, Vec<MatchHistoryItem>)>;
+
 /// Remote Riot API client with strict TLS validation and `429` Retry-After handling.
 pub struct RemoteRiotClient {
     http: Client,
-    history: std::sync::Mutex<HashMap<(String, String, usize), (std::time::Instant, Vec<MatchHistoryItem>)>>,
+    history: std::sync::Mutex<HistoryCacheMap>,
 }
 
 impl RemoteRiotClient {
@@ -270,7 +273,6 @@ impl RemoteRiotClient {
             .tcp_nodelay(true)
             .tcp_keepalive(Some(Duration::from_secs(30)))
             .gzip(true)
-            .zstd(true)
             .http2_adaptive_window(true)
             .http2_keep_alive_interval(Some(Duration::from_secs(20)))
             .http2_keep_alive_timeout(Duration::from_secs(10))
@@ -1573,8 +1575,10 @@ mod tests {
 
     #[test]
     fn extracts_normalized_peak_rank_ignoring_placement_zero() {
-        let mut seasons = SeasonMetadata::default();
-        seasons.active_act_id = Some("act_now".into());
+        let mut seasons = SeasonMetadata {
+            active_act_id: Some("act_now".into()),
+            ..Default::default()
+        };
         seasons.pre_episode_5_acts.insert("act_ep4".into());
         seasons
             .season_start_times

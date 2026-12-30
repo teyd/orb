@@ -29,7 +29,7 @@ rune-update = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b
 
 # Async runtime & networking
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net", "fs"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2", "json", "gzip", "zstd"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2", "json", "gzip"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

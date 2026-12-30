@@ -28,9 +28,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ci-test
+          shared-key: ci-test
           cache-on-failure: true
       - name: Test without optimizing dependencies
-        run: cargo test --profile ci-test --lib --test sqlite_migrations --test tear_properties --locked
+        run: cargo test --profile ci-test --lib --test sqlite_migrations --test tear_properties --test chat_health --test external_links --test history_nl_search --test offline_replay --test rank_writes --locked
       - name: Run deterministic Tear session model
         shell: pwsh
         run: ./scripts/test-sessions.ps1 -Runs 200
@@ -87,6 +88,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-win-x64
+          shared-key: release-win-x64
+          cache-on-failure: true
       - name: Build optimized Windows release binary
         run: cargo build --release --locked --bin orb --timings
 
