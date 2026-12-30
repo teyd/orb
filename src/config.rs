@@ -121,7 +121,7 @@ pub fn build_ai_agent_prompt(config_path: &str) -> String {
          - `dodge_list_enabled`: bool (show/hide Dodge List UI; saved entries stay in SQLite)\n\
          - `rename_history_enabled`: bool (track Riot ID changes by immutable PUUID)\n\
          - `dodge_toast_enabled`: bool (count-only Windows toast when a flagged player is in your match)\n\
-         - `match_history_depth`: 5 | 10 | 20 (recent competitive games loaded on player click)\n\
+         - players_enabled, shop_enabled, friends_enabled, blocklist_enabled: bool (default true)\n\
          \n\
          External profile and match links (`[[external_tools]]` array of tables):\n\
          - Each entry has: `id`, `name`, `url_template`, `match_url_template`, `enabled`, `is_builtin`.\n\
@@ -221,20 +221,46 @@ mod tests {
         let cfg = ConfigFile::new(path.clone());
         let loaded = cfg.load_or_create().unwrap();
         assert!(loaded.streamer_mode);
-        assert_eq!(loaded.match_history_depth, 10);
+        assert!(
+            loaded.players_enabled
+                && loaded.shop_enabled
+                && loaded.friends_enabled
+                && loaded.blocklist_enabled
+        );
         assert_eq!(loaded.external_tools.len(), 2);
 
         let mut modified = loaded;
         assert!(modified.account_manager_enabled);
         modified.account_manager_enabled = false;
         modified.dodge_list_enabled = false;
-        modified.match_history_depth = 20;
+        modified.players_enabled = false;
+        modified.shop_enabled = false;
+        modified.friends_enabled = false;
+        modified.blocklist_enabled = false;
         cfg.save(&modified).unwrap();
 
         let reloaded = cfg.load().unwrap();
         assert_eq!(reloaded, modified);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_depth_is_ignored_without_losing_existing_preferences() {
+        let settings: AppSettings =
+            toml::from_str("match_history_depth = 5\ndodge_list_enabled = false").unwrap();
+        assert!(!settings.dodge_list_enabled);
+        assert!(
+            settings.players_enabled
+                && settings.shop_enabled
+                && settings.friends_enabled
+                && settings.blocklist_enabled
+        );
+        assert!(
+            !toml::to_string(&settings)
+                .unwrap()
+                .contains("match_history_depth")
+        );
     }
 
     #[test]

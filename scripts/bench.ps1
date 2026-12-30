@@ -513,7 +513,6 @@ dodge_list_enabled = true
 rename_history_enabled = true
 dodge_toast_enabled = false
 twitch_live_enabled = false
-match_history_depth = 10
 "@
     Set-Content -Path (Join-Path $orbRoaming "config.toml") -Value $configToml -Encoding UTF8
 

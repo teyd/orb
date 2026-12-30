@@ -735,64 +735,23 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             k,
             m,
         ));
-    if s.settings.dodge_list_enabled {
-        top = top.child(nav_item(
-            "Dodge List",
-            &ICON_FLAG,
-            s.route == Route::DodgeList,
-            Route::DodgeList,
-            None,
-            k,
-            m,
-        ));
-    }
-    top = top
-        .child(nav_item(
-            "Players",
-            &ICON_USERS,
-            s.route == Route::PlayersHistory,
-            Route::PlayersHistory,
-            None,
-            k,
-            m,
-        ))
-        .child(nav_item(
+    let requires_riot = riot_offline.then_some("Requires Riot Client");
+    for (route, label, glyph, hint) in [
+        (Route::DodgeList, "Dodge List", &ICON_FLAG, None),
+        (Route::PlayersHistory, "Players", &ICON_USERS, None),
+        (
+            Route::Shop,
             "Shop",
             &ICON_SHOP,
-            s.route == Route::Shop,
-            Route::Shop,
             val_offline.then_some("Requires VALORANT"),
-            k,
-            m,
-        ))
-        .child(nav_item(
-            "Friends",
-            &ICON_FRIENDS,
-            s.route == Route::Friends,
-            Route::Friends,
-            riot_offline.then_some("Requires Riot Client"),
-            k,
-            m,
-        ))
-        .child(nav_item(
-            "Blocklist",
-            &ICON_BLOCK,
-            s.route == Route::Blocklist,
-            Route::Blocklist,
-            riot_offline.then_some("Requires Riot Client"),
-            k,
-            m,
-        ));
-    if s.settings.account_manager_enabled {
-        top = top.child(nav_item(
-            "Accounts",
-            &ICON_ACCOUNTS,
-            s.route == Route::Accounts,
-            Route::Accounts,
-            None,
-            k,
-            m,
-        ));
+        ),
+        (Route::Friends, "Friends", &ICON_FRIENDS, requires_riot),
+        (Route::Blocklist, "Blocklist", &ICON_BLOCK, requires_riot),
+        (Route::Accounts, "Accounts", &ICON_ACCOUNTS, None),
+    ] {
+        if route_enabled(s, route) {
+            top = top.child(nav_item(label, glyph, s.route == route, route, hint, k, m));
+        }
     }
 
     col()
@@ -812,11 +771,20 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         ))
 }
 
-fn navigate_to(s: &mut AppState, target: Route) {
-    if target == Route::Accounts && !s.settings.account_manager_enabled {
-        return;
+fn route_enabled(s: &AppState, target: Route) -> bool {
+    match target {
+        Route::PlayersHistory => s.settings.players_enabled,
+        Route::Friends => s.settings.friends_enabled,
+        Route::Blocklist => s.settings.blocklist_enabled,
+        Route::Shop => s.settings.shop_enabled,
+        Route::Accounts => s.settings.account_manager_enabled,
+        Route::DodgeList => s.settings.dodge_list_enabled,
+        Route::LiveMatch | Route::MatchHistory | Route::Settings => true,
     }
-    if target == Route::DodgeList && !s.settings.dodge_list_enabled {
+}
+
+fn navigate_to(s: &mut AppState, target: Route) {
+    if !route_enabled(s, target) {
         return;
     }
     s.history_popover = None;
@@ -905,4 +873,59 @@ fn nav_item(
         item = item.hover(k.c.hover);
     }
     item
+}
+
+#[test]
+fn disabled_pages_cannot_be_opened_by_shortcuts() {
+    let mut s = AppState::default();
+    s.settings.players_enabled = false;
+    s.settings.friends_enabled = false;
+    s.settings.shop_enabled = false;
+    s.settings.blocklist_enabled = false;
+    for route in [
+        Route::PlayersHistory,
+        Route::Shop,
+        Route::Friends,
+        Route::Blocklist,
+    ] {
+        navigate_to(&mut s, route);
+        assert_eq!(s.route, Route::LiveMatch);
+    }
+    s.settings.friends_enabled = true;
+    navigate_to(&mut s, Route::Friends);
+    assert_eq!(s.route, Route::Friends);
+    navigate_to(&mut s, Route::Blocklist);
+    assert_eq!(s.route, Route::Friends);
+    navigate_to(&mut s, Route::MatchHistory);
+    assert_eq!(s.route, Route::MatchHistory);
+}
+
+#[test]
+fn config_reload_closes_disabled_pages_and_keeps_history_available() {
+    use crate::riot::RiotEvent;
+    for route in [
+        Route::PlayersHistory,
+        Route::Friends,
+        Route::Blocklist,
+        Route::Shop,
+    ] {
+        let mut s = AppState {
+            is_fixture_scene: true,
+            ..AppState::default()
+        };
+        navigate_to(&mut s, route);
+        assert_eq!(s.route, route);
+        let mut settings = s.settings.clone();
+        settings.players_enabled = false;
+        settings.friends_enabled = false;
+        settings.shop_enabled = false;
+        settings.blocklist_enabled = false;
+        s.events = Some(std::sync::Arc::new(std::sync::Mutex::new(vec![
+            RiotEvent::ConfigReloaded(settings),
+        ])));
+        assert!(s.drain_riot_events());
+        assert!(route_enabled(&s, s.route));
+        navigate_to(&mut s, Route::MatchHistory);
+        assert_eq!(s.route, Route::MatchHistory);
+    }
 }

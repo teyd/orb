@@ -741,7 +741,10 @@ pub struct AppSettings {
     pub rename_history_enabled: bool,
     pub dodge_toast_enabled: bool,
     pub twitch_live_enabled: bool,
-    pub match_history_depth: usize,
+    pub players_enabled: bool,
+    pub shop_enabled: bool,
+    pub friends_enabled: bool,
+    pub blocklist_enabled: bool,
     pub external_tools: Vec<ExternalTool>,
 }
 
@@ -768,7 +771,10 @@ impl Default for AppSettings {
             rename_history_enabled: true,
             dodge_toast_enabled: false,
             twitch_live_enabled: false,
-            match_history_depth: 10,
+            players_enabled: true,
+            shop_enabled: true,
+            friends_enabled: true,
+            blocklist_enabled: true,
             external_tools: ExternalTool::defaults(),
         }
     }

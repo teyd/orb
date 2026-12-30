@@ -596,7 +596,7 @@ impl AppState {
     }
 
     pub fn request_friend_requests(&mut self) {
-        if self.is_fixture_scene {
+        if self.is_fixture_scene || !self.settings.friends_enabled {
             return;
         }
         if self.friend_requests_status == FriendsStatus::Idle {
@@ -608,7 +608,7 @@ impl AppState {
     }
 
     pub fn submit_friend_request(&mut self) {
-        if self.friend_request_sending {
+        if !self.settings.friends_enabled || self.friend_request_sending {
             return;
         }
         let raw = self.friend_request_input.text.trim().to_string();
@@ -647,7 +647,7 @@ impl AppState {
     }
 
     pub fn accept_friend_request(&mut self, req: &crate::models::FriendRequest) {
-        if self.friend_request_pending_pids.contains(&req.pid) {
+        if !self.settings.friends_enabled || self.friend_request_pending_pids.contains(&req.pid) {
             return;
         }
         if self.is_fixture_scene {
@@ -665,7 +665,7 @@ impl AppState {
     }
 
     pub fn delete_friend_request(&mut self, pid: &str) {
-        if self.friend_request_pending_pids.contains(pid) {
+        if !self.settings.friends_enabled || self.friend_request_pending_pids.contains(pid) {
             return;
         }
         if self.is_fixture_scene {
@@ -788,6 +788,9 @@ impl AppState {
     }
 
     pub fn open_whisper_inspector(&mut self) {
+        if !self.settings.friends_enabled {
+            return;
+        }
         if let Some(w) = &self.active_whisper {
             let puuid = w.puuid.clone();
             self.whisper_inspector_return = true;
@@ -1101,6 +1104,9 @@ impl AppState {
     }
 
     pub fn open_whisper(&mut self, friend: &FriendEntry) {
+        if !self.settings.friends_enabled {
+            return;
+        }
         let cid = if friend.pid.is_empty() {
             friend.puuid.clone()
         } else {
@@ -1156,6 +1162,9 @@ impl AppState {
     }
 
     pub fn send_active_whisper(&mut self) {
+        if !self.settings.friends_enabled {
+            return;
+        }
         let Some(w) = &mut self.active_whisper else {
             return;
         };
@@ -1188,7 +1197,7 @@ impl AppState {
     }
 
     pub fn request_blocklist(&mut self) {
-        if self.is_fixture_scene {
+        if self.is_fixture_scene || !self.settings.blocklist_enabled {
             return;
         }
         if self.blocklist_status == FriendsStatus::Loading {
@@ -1207,7 +1216,7 @@ impl AppState {
     }
 
     pub fn submit_block_player(&mut self) {
-        if self.block_pending {
+        if !self.settings.blocklist_enabled || self.block_pending {
             return;
         }
         let Some((name, tag)) = self.block_target() else {
@@ -1227,6 +1236,9 @@ impl AppState {
     }
 
     pub fn unblock_player(&mut self, puuid: String, pid: String) {
+        if !self.settings.blocklist_enabled {
+            return;
+        }
         if let Some(tx) = &self.cmd_tx {
             let _ = tx.send(RiotCommand::UnblockPlayer { puuid, pid });
         }
@@ -1260,7 +1272,8 @@ impl AppState {
                 self.phase,
                 GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. }
             ) || matches!(self.route, Route::MatchHistory | Route::Accounts);
-        let need_shop = self.route == Route::Shop && self.shop.is_some();
+        let need_shop =
+            self.settings.shop_enabled && self.route == Route::Shop && self.shop.is_some();
         let active_map = self
             .live_match
             .as_ref()
@@ -1847,7 +1860,69 @@ impl AppState {
         }
     }
 
+    fn clear_friends_state(&mut self) {
+        self.friends.clear();
+        self.friends_status = FriendsStatus::Idle;
+        self.friends_search_edit = TextEdit::default();
+        self.friends_offline_open = false;
+        self.active_whisper = None;
+        self.whisper_drafts.clear();
+        self.whisper_inspector_return = false;
+        self.friend_requests.clear();
+        self.friend_requests_open = false;
+        self.friend_requests_status = FriendsStatus::Idle;
+        self.friend_request_input = TextEdit::default();
+        self.friend_request_error = None;
+        self.friend_request_pending_pids.clear();
+        self.friend_request_sending = false;
+    }
+
+    fn clear_blocklist_state(&mut self) {
+        self.blocked_players.clear();
+        self.block_pending = false;
+        self.block_input = TextEdit::default();
+        self.blocklist_status = FriendsStatus::Idle;
+        self.block_search = TextEdit::default();
+    }
+
+    fn clear_shop_state(&mut self) {
+        self.shop = None;
+        self.shop_status = ShopStatus::Idle;
+        self.shop_images.clear();
+    }
+
+    pub fn apply_feature_settings(&mut self) {
+        if !self.settings.friends_enabled {
+            self.clear_friends_state();
+        }
+        if !self.settings.blocklist_enabled {
+            self.clear_blocklist_state();
+        }
+        if !self.settings.shop_enabled {
+            self.clear_shop_state();
+        }
+        if !self.settings.players_enabled {
+            self.players_renamed_only = false;
+        }
+        let leaving = !super::route_enabled(self, self.route);
+        if (!self.settings.players_enabled && !self.settings.dodge_list_enabled)
+            || (leaving && matches!(self.route, Route::PlayersHistory | Route::DodgeList))
+        {
+            self.search_edit = TextEdit::default();
+        }
+        if leaving {
+            if self.inspector.is_some() {
+                self.close_inspector();
+            }
+            self.route = Route::LiveMatch;
+        }
+    }
+
     pub fn request_friends(&mut self) {
+        if !self.settings.friends_enabled {
+            self.friends_status = FriendsStatus::Idle;
+            return;
+        }
         if matches!(self.phase, GamePhase::WaitingForRiot) {
             self.friends_status = FriendsStatus::Idle;
             return;
@@ -1859,6 +1934,9 @@ impl AppState {
     }
 
     pub fn request_shop(&mut self, manual: bool) {
+        if !self.settings.shop_enabled {
+            return;
+        }
         let Some(owner) = self.self_puuid.as_ref() else {
             return;
         };
@@ -2149,25 +2227,8 @@ impl AppState {
                             .is_some_and(|old| !old.eq_ignore_ascii_case(next))
                     });
                     if matches!(phase, GamePhase::WaitingForRiot) || account_changed {
-                        self.friends.clear();
-                        self.friends_status = FriendsStatus::Idle;
-                        self.friends_search_edit.text.clear();
-                        self.friends_offline_open = false;
-                        self.active_whisper = None;
-                        self.whisper_drafts.clear();
-                        self.whisper_inspector_return = false;
-                        self.friend_requests.clear();
-                        self.friend_requests_open = false;
-                        self.friend_requests_status = FriendsStatus::Idle;
-                        self.friend_request_input = TextEdit::default();
-                        self.friend_request_error = None;
-                        self.friend_request_pending_pids.clear();
-                        self.friend_request_sending = false;
-                        self.blocked_players.clear();
-                        self.block_pending = false;
-                        self.block_input = TextEdit::default();
-                        self.blocklist_status = FriendsStatus::Idle;
-                        self.block_search.text.clear();
+                        self.clear_friends_state();
+                        self.clear_blocklist_state();
                     }
                     if matches!(
                         phase,
@@ -2186,9 +2247,7 @@ impl AppState {
                         self.valorant_active = false;
                         self.clear_party_state();
                         self.inspector = None;
-                        self.shop = None;
-                        self.shop_status = ShopStatus::Idle;
-                        self.shop_images.clear();
+                        self.clear_shop_state();
                         self.twitch_streams.clear();
                         self.twitch_checked_keys.clear();
                         self.toast_message = None;
@@ -2214,17 +2273,19 @@ impl AppState {
                         self.request_penalties();
                         self.request_party();
                     }
-                    if self.route == Route::Shop {
+                    if self.settings.shop_enabled && self.route == Route::Shop {
                         self.request_shop(false);
                     }
-                    if self.route == Route::Friends
+                    if self.settings.friends_enabled
+                        && self.route == Route::Friends
                         && !matches!(self.phase, GamePhase::WaitingForRiot)
                         && self.friends_status == FriendsStatus::Idle
                         && self.friends.is_empty()
                     {
                         self.request_friends();
                     }
-                    if self.route == Route::Blocklist
+                    if self.settings.blocklist_enabled
+                        && self.route == Route::Blocklist
                         && !matches!(self.phase, GamePhase::WaitingForRiot)
                         && self.blocklist_status == FriendsStatus::Idle
                         && self.blocked_players.is_empty()
@@ -2382,6 +2443,39 @@ impl AppState {
                         ins.loading = loaded < total;
                     }
                 }
+                // A response may arrive after the user has switched a feature off.
+                RiotEvent::ShopLoaded(_)
+                | RiotEvent::ShopIconsReady
+                | RiotEvent::ShopRefreshReady
+                | RiotEvent::ShopFailed
+                | RiotEvent::ShopRetryReady
+                | RiotEvent::ShopLimited
+                    if !self.settings.shop_enabled =>
+                {
+                    continue;
+                }
+                RiotEvent::FriendsLoaded(_)
+                | RiotEvent::FriendsStopped
+                | RiotEvent::FriendsUnavailable
+                | RiotEvent::FriendsFailed
+                | RiotEvent::WhisperLoaded { .. }
+                | RiotEvent::WhisperMessageReceived(_)
+                | RiotEvent::WhisperSendFailed { .. }
+                | RiotEvent::FriendRequestsLoaded(_)
+                | RiotEvent::FriendRequestsFailed { .. }
+                | RiotEvent::FriendRequestMutationDone { .. }
+                    if !self.settings.friends_enabled =>
+                {
+                    continue;
+                }
+                RiotEvent::BlocklistLoaded(_)
+                | RiotEvent::BlocklistStopped
+                | RiotEvent::BlocklistUnavailable
+                | RiotEvent::BlocklistFailed
+                    if !self.settings.blocklist_enabled =>
+                {
+                    continue;
+                }
                 RiotEvent::ShopLoaded(shop) => {
                     if self.shop_status == ShopStatus::Loading {
                         self.shop = Some(shop);
@@ -2389,7 +2483,9 @@ impl AppState {
                         self.hydrate_visible_icons();
                     }
                 }
-                RiotEvent::ShopIconsReady => self.hydrate_visible_icons(),
+                RiotEvent::ShopIconsReady => {
+                    self.hydrate_visible_icons();
+                }
                 RiotEvent::ShopRefreshReady => {
                     if self.shop_status == ShopStatus::Fresh {
                         self.shop_status = ShopStatus::Idle;
@@ -2400,7 +2496,9 @@ impl AppState {
                         self.shop_status = ShopStatus::Failed;
                     }
                 }
-                RiotEvent::ShopLimited => self.shop_status = ShopStatus::Limited,
+                RiotEvent::ShopLimited => {
+                    self.shop_status = ShopStatus::Limited;
+                }
                 RiotEvent::FriendsLoaded(friends) => {
                     self.friends = friends;
                     self.friends_status = FriendsStatus::Loaded;
@@ -2458,7 +2556,7 @@ impl AppState {
                     tag_line,
                     result,
                 } => {
-                    if !self.block_pending {
+                    if !self.settings.blocklist_enabled || !self.block_pending {
                         continue;
                     }
                     self.block_pending = false;
@@ -2684,10 +2782,8 @@ impl AppState {
                         if account_change {
                             self.apply_account_manager();
                         }
+                        self.apply_feature_settings();
                         self.apply_logging();
-                        if !self.settings.dodge_list_enabled && self.route == Route::DodgeList {
-                            self.route = Route::LiveMatch;
-                        }
                         self.toast_message = Some("Reloaded config.toml".to_string());
                     }
                 }
@@ -2812,7 +2908,6 @@ pub static SCENES: &[SceneEntry] = &[
     }),
     ("results_20", |s| {
         scene_ingame(s);
-        s.settings.match_history_depth = 20;
         let ins = s.inspector.as_mut().unwrap();
         ins.matches = ins
             .matches
@@ -4820,5 +4915,337 @@ mod party_state_tests {
         assert!(s.storage.is_none());
         assert!(s.cmd_tx.is_none());
         assert!(s.tray_handle.is_none());
+    }
+}
+
+#[cfg(test)]
+mod feature_settings_tests {
+    use super::*;
+    use crate::models::{
+        BlockedPlayer, FriendEntry, FriendRequest, FriendRequestDirection, FriendStatus,
+        PartyAccessibility, PartyMember, PartyState, ShopSnapshot, WalletBalances, WhisperMessage,
+    };
+
+    fn sample_friend() -> FriendEntry {
+        FriendEntry {
+            puuid: "f-1".into(),
+            pid: "f-1@eu1.pvp.net".into(),
+            game_name: "Ash".into(),
+            tag_line: "AIR".into(),
+            status: FriendStatus::InMenus,
+            activity_detail: "In Lobby".into(),
+            party_info: None,
+        }
+    }
+
+    fn sample_request() -> FriendRequest {
+        FriendRequest {
+            pid: "req-1@eu1.pvp.net".into(),
+            puuid: "req-1".into(),
+            game_name: "Kestrel".into(),
+            tag_line: "EUW".into(),
+            direction: FriendRequestDirection::Incoming,
+        }
+    }
+
+    fn sample_blocked() -> BlockedPlayer {
+        BlockedPlayer {
+            puuid: "b-1".into(),
+            pid: "b-1@eu1.pvp.net".into(),
+            game_name: "BlockedOne".into(),
+            tag_line: "EUW".into(),
+        }
+    }
+
+    fn sample_shop() -> ShopSnapshot {
+        ShopSnapshot {
+            wallet: WalletBalances {
+                vp: 1_000,
+                radianite: 50,
+                kingdom_credits: 2_500,
+            },
+            daily_remaining_secs: 3_600,
+            daily_offers: Vec::new(),
+            featured_bundle: None,
+            night_market_remaining_secs: None,
+            night_market: Vec::new(),
+        }
+    }
+
+    fn sample_party() -> PartyState {
+        PartyState {
+            party_id: "party-1".into(),
+            accessibility: Some(PartyAccessibility::Closed),
+            queue_id: "competitive".into(),
+            max_size: Some(5),
+            invite_code: Some("ORB123".into()),
+            can_manage: true,
+            members: vec![PartyMember {
+                puuid: "self-1".into(),
+                riot_id: Some("Nova#EUW".into()),
+                is_self: true,
+                is_leader: true,
+                is_ready: Some(true),
+                incognito: Some(false),
+            }],
+        }
+    }
+
+    #[test]
+    fn apply_feature_settings_resets_disabled_features_and_preserves_unrelated_state() {
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        s.phase = GamePhase::Menu;
+        s.valorant_active = true;
+        s.self_puuid = Some("self-1".into());
+        s.party = Some(sample_party());
+        s.party_manage_open = true;
+        s.party_invited_puuids.insert("f-1".into());
+        s.all_players.push(PlayerRecord {
+            puuid: "p-1".into(),
+            game_name: "Finn".into(),
+            tag_line: "ONE".into(),
+            last_incognito: false,
+            last_seen_at: 1_766_900_000,
+            previous_aliases: Vec::new(),
+            dodge: None,
+        });
+
+        // Populate friends, whispers, friend requests, blocklist, shop, and players UI state.
+        let friend = sample_friend();
+        s.friends = vec![friend.clone()];
+        s.friends_status = FriendsStatus::Loaded;
+        s.friends_search_edit = TextEdit::new("ash");
+        s.friends_offline_open = true;
+        s.open_whisper(&friend);
+        s.whisper_drafts
+            .insert("f-2".into(), TextEdit::new("draft"));
+        s.open_whisper_inspector();
+        assert!(s.inspector.is_some());
+        s.friend_requests = vec![sample_request()];
+        s.friend_requests_open = true;
+        s.friend_requests_status = FriendsStatus::Loaded;
+        s.friend_request_input = TextEdit::new("Kestrel#EUW");
+        s.friend_request_error = Some("err".into());
+        s.friend_request_pending_pids.insert("req-1".into());
+        s.friend_request_sending = true;
+
+        s.blocked_players = vec![sample_blocked()];
+        s.blocklist_status = FriendsStatus::Loaded;
+        s.block_input = TextEdit::new("Bad#EUW");
+        s.block_pending = true;
+        s.block_search = TextEdit::new("bad");
+
+        s.shop = Some(sample_shop());
+        s.shop_status = ShopStatus::Fresh;
+
+        s.players_renamed_only = true;
+        s.search_edit = TextEdit::new("finn");
+
+        // Disabling Friends resets friends/whisper/request state and redirects Route::Friends,
+        // while keeping independent party, blocklist, shop, and all_players intact.
+        s.route = Route::Friends;
+        s.settings.friends_enabled = false;
+        s.apply_feature_settings();
+
+        assert_eq!(s.route, Route::LiveMatch);
+        assert!(s.friends.is_empty());
+        assert_eq!(s.friends_status, FriendsStatus::Idle);
+        assert!(s.friends_search_edit.text.is_empty());
+        assert!(!s.friends_offline_open);
+        assert!(s.active_whisper.is_none());
+        assert!(s.whisper_drafts.is_empty());
+        assert!(!s.whisper_inspector_return);
+        assert!(s.friend_requests.is_empty());
+        assert!(!s.friend_requests_open);
+        assert_eq!(s.friend_requests_status, FriendsStatus::Idle);
+        assert!(s.friend_request_input.text.is_empty());
+        assert!(s.friend_request_error.is_none());
+        assert!(s.friend_request_pending_pids.is_empty());
+        assert!(!s.friend_request_sending);
+
+        assert!(s.party.is_some());
+        assert!(s.party_manage_open);
+        assert!(s.party_invited_puuids.contains("f-1"));
+        assert_eq!(s.blocked_players.len(), 1);
+        assert!(s.shop.is_some());
+        assert!(s.inspector.is_none());
+        assert_eq!(s.all_players.len(), 1);
+        assert_eq!(s.search_edit.text, "finn");
+
+        // Disabling Blocklist clears blocklist state and redirects Route::Blocklist.
+        s.route = Route::Blocklist;
+        s.settings.blocklist_enabled = false;
+        s.apply_feature_settings();
+
+        assert_eq!(s.route, Route::LiveMatch);
+        assert!(s.blocked_players.is_empty());
+        assert_eq!(s.blocklist_status, FriendsStatus::Idle);
+        assert!(s.block_input.text.is_empty());
+        assert!(!s.block_pending);
+        assert!(s.block_search.text.is_empty());
+        assert!(s.shop.is_some());
+        assert!(s.party.is_some());
+
+        // Disabling Shop clears shop state and redirects Route::Shop.
+        s.route = Route::Shop;
+        s.settings.shop_enabled = false;
+        s.apply_feature_settings();
+
+        assert_eq!(s.route, Route::LiveMatch);
+        assert!(s.shop.is_none());
+        assert_eq!(s.shop_status, ShopStatus::Idle);
+        assert!(s.party.is_some());
+
+        // Disabling Players while viewing Dodge List preserves shared search_edit and Dodge List route.
+        s.route = Route::DodgeList;
+        s.open_inspector("p-1".into());
+        s.settings.players_enabled = false;
+        s.apply_feature_settings();
+
+        assert_eq!(s.route, Route::DodgeList);
+        assert!(s.inspector.is_some());
+        assert!(!s.players_renamed_only);
+        assert_eq!(s.search_edit.text, "finn");
+        assert_eq!(s.all_players.len(), 1);
+
+        // Disabling Players while on Route::PlayersHistory clears search_edit and redirects.
+        s.route = Route::PlayersHistory;
+        s.apply_feature_settings();
+
+        assert_eq!(s.route, Route::LiveMatch);
+        assert!(s.search_edit.text.is_empty());
+        assert_eq!(s.all_players.len(), 1);
+    }
+
+    #[test]
+    fn disabled_features_guard_actions_and_ignore_drain_events_while_preserving_party() {
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        s.cmd_tx = Some(tx);
+        let evs = Arc::new(Mutex::new(Vec::new()));
+        s.events = Some(Arc::clone(&evs));
+        s.phase = GamePhase::Menu;
+        s.valorant_active = true;
+        s.self_puuid = Some("self-1".into());
+        s.settings.friends_enabled = false;
+        s.settings.blocklist_enabled = false;
+        s.settings.shop_enabled = false;
+
+        let friend = sample_friend();
+        let req = sample_request();
+        s.friend_request_input = TextEdit::new("Kestrel#EUW");
+        s.block_input = TextEdit::new("Bad#EUW");
+
+        s.request_friends();
+        s.request_friend_requests();
+        s.submit_friend_request();
+        s.accept_friend_request(&req);
+        s.delete_friend_request(&req.pid);
+        s.open_whisper(&friend);
+        s.send_active_whisper();
+        s.open_whisper_inspector();
+        s.request_blocklist();
+        s.submit_block_player();
+        s.unblock_player("b-1".into(), "b-1@eu1.pvp.net".into());
+        s.request_shop(true);
+
+        assert!(rx.try_recv().is_err());
+        assert_eq!(s.friends_status, FriendsStatus::Idle);
+        assert_eq!(s.friend_requests_status, FriendsStatus::Idle);
+        assert!(!s.friend_request_sending);
+        assert!(s.friend_request_pending_pids.is_empty());
+        assert!(s.active_whisper.is_none());
+        assert_eq!(s.blocklist_status, FriendsStatus::Idle);
+        assert!(!s.block_pending);
+        assert_eq!(s.shop_status, ShopStatus::Idle);
+
+        // Disabled feature events are ignored in drain, while independent party events still apply.
+        evs.lock().unwrap().extend([
+            RiotEvent::FriendsLoaded(vec![friend]),
+            RiotEvent::FriendsFailed,
+            RiotEvent::WhisperLoaded {
+                cid: "f-1@eu1.pvp.net".into(),
+                messages: Vec::new(),
+            },
+            RiotEvent::WhisperMessageReceived(WhisperMessage {
+                id: "m-1".into(),
+                cid: "f-1@eu1.pvp.net".into(),
+                sender_puuid: "f-1".into(),
+                sender_name: "Ash#AIR".into(),
+                body: "hello".into(),
+                time_ms: 1,
+                is_self: false,
+            }),
+            RiotEvent::WhisperSendFailed {
+                cid: "f-1@eu1.pvp.net".into(),
+                body: "hi".into(),
+                error: "err".into(),
+            },
+            RiotEvent::FriendRequestsLoaded(vec![req]),
+            RiotEvent::FriendRequestsFailed {
+                status_code: Some(503),
+            },
+            RiotEvent::FriendRequestMutationDone {
+                pid: None,
+                ok: true,
+                accepted: false,
+                error: None,
+            },
+            RiotEvent::BlocklistLoaded(vec![sample_blocked()]),
+            RiotEvent::BlocklistFailed,
+            RiotEvent::BlockPlayerFinished {
+                game_name: "Bad".into(),
+                tag_line: "EUW".into(),
+                result: Ok(()),
+            },
+            RiotEvent::ShopLoaded(sample_shop()),
+            RiotEvent::ShopLimited,
+            RiotEvent::ShopFailed,
+            RiotEvent::PartyLoaded {
+                puuid: "self-1".into(),
+                party: Some(sample_party()),
+            },
+        ]);
+        assert!(s.drain_riot_events());
+
+        assert!(s.friends.is_empty());
+        assert_eq!(s.friends_status, FriendsStatus::Idle);
+        assert!(s.friend_requests.is_empty());
+        assert_eq!(s.friend_requests_status, FriendsStatus::Idle);
+        assert!(s.active_whisper.is_none());
+        assert!(s.blocked_players.is_empty());
+        assert_eq!(s.blocklist_status, FriendsStatus::Idle);
+        assert!(s.shop.is_none());
+        assert_eq!(s.shop_status, ShopStatus::Idle);
+        assert!(s.toast_message.is_none());
+
+        assert!(s.party.is_some());
+        s.request_party();
+        assert!(matches!(rx.try_recv(), Ok(RiotCommand::LoadParty)));
+    }
+
+    #[test]
+    fn config_reloaded_applies_feature_settings() {
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        let evs = Arc::new(Mutex::new(Vec::new()));
+        s.events = Some(Arc::clone(&evs));
+        s.is_fixture_scene = true;
+        s.route = Route::Shop;
+        s.shop = Some(sample_shop());
+        s.shop_status = ShopStatus::Fresh;
+        s.friends = vec![sample_friend()];
+        s.friends_status = FriendsStatus::Loaded;
+
+        let mut next = s.settings.clone();
+        next.shop_enabled = false;
+        next.friends_enabled = false;
+        evs.lock().unwrap().push(RiotEvent::ConfigReloaded(next));
+
+        assert!(s.drain_riot_events());
+        assert_eq!(s.route, Route::LiveMatch);
+        assert!(s.shop.is_none());
+        assert_eq!(s.shop_status, ShopStatus::Idle);
+        assert!(s.friends.is_empty());
+        assert_eq!(s.friends_status, FriendsStatus::Idle);
     }
 }

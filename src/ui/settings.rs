@@ -12,7 +12,7 @@ use crate::config::build_ai_agent_prompt;
 use crate::models::{ExternalTool, UiDensity, UiFont, WindowMaterial, validate_url_template};
 use crate::platform;
 use crate::riot::RiotCommand;
-use crate::ui::state::{AppState, Route, SettingsCategory, ToolEditorState};
+use crate::ui::state::{AppState, SettingsCategory, ToolEditorState};
 use crate::ui::theme::{
     CopyTarget, DensityMetrics, copy_button, mono_style, ui_medium_style, ui_style,
 };
@@ -412,36 +412,6 @@ fn view_appearance(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 }
 
 fn view_features(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
-    let depth_row = row()
-        .py(4.0)
-        .gap(20.0)
-        .justify_between()
-        .center_y()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .child(
-                    text("Match History Depth")
-                        .font(ui_medium_style(k, 13.5))
-                        .color(k.c.text_base),
-                )
-                .child(
-                    text("Recent competitive games aggregated when inspecting a player.")
-                        .wrap()
-                        .font(ui_style(k, 12.0))
-                        .color(k.c.text_muted),
-                ),
-        )
-        .child(
-            row()
-                .gap(6.0)
-                .child(depth_btn(5, s.settings.match_history_depth == 5, k))
-                .child(depth_btn(10, s.settings.match_history_depth == 10, k))
-                .child(depth_btn(20, s.settings.match_history_depth == 20, k)),
-        );
-
     let accounts = col().gap(10.0).child(setting_toggle_row(
         "Account Manager",
         "Save and switch Riot accounts. Turning this off keeps saved accounts on this PC.",
@@ -460,23 +430,65 @@ fn view_features(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         k,
         m,
         vec![
+            setting_toggle_row(
+                "Players",
+                "Show the directory of players you’ve met. Saved encounters stay on this PC.",
+                s.settings.players_enabled,
+                |s| {
+                    s.settings.players_enabled = !s.settings.players_enabled;
+                    s.apply_feature_settings();
+                    s.persist_settings();
+                },
+                k,
+            ),
+            setting_toggle_row(
+                "Shop",
+                "Load your daily offers and Night Market when you open the shop.",
+                s.settings.shop_enabled,
+                |s| {
+                    s.settings.shop_enabled = !s.settings.shop_enabled;
+                    s.apply_feature_settings();
+                    s.persist_settings();
+                },
+                k,
+            ),
+            setting_toggle_row(
+                "Friends",
+                "Show friends, friend requests and whispers.",
+                s.settings.friends_enabled,
+                |s| {
+                    s.settings.friends_enabled = !s.settings.friends_enabled;
+                    s.apply_feature_settings();
+                    s.persist_settings();
+                },
+                k,
+            ),
+            setting_toggle_row(
+                "Blocklist",
+                "Manage blocked players on your Riot account. Turning this off keeps existing blocks.",
+                s.settings.blocklist_enabled,
+                |s| {
+                    s.settings.blocklist_enabled = !s.settings.blocklist_enabled;
+                    s.apply_feature_settings();
+                    s.persist_settings();
+                },
+                k,
+            ),
             accounts,
             setting_toggle_row(
                 "Dodge List",
-                "Flag players locally with notes across all accounts. Disabling hides the UI while preserving saved records.",
+                "Keep private notes about players across accounts. Saved notes stay on this PC.",
                 s.settings.dodge_list_enabled,
                 |s: &mut AppState| {
                     s.settings.dodge_list_enabled = !s.settings.dodge_list_enabled;
-                    if !s.settings.dodge_list_enabled && s.route == Route::DodgeList {
-                        s.route = Route::LiveMatch;
-                    }
+                    s.apply_feature_settings();
                     s.persist_settings();
                 },
                 k,
             ),
             setting_toggle_row(
                 "Rename History Tracking",
-                "Track Riot ID changes by immutable PUUID across all local accounts. Disabling stops recording while preserving saved records.",
+                "Record Riot ID changes across accounts. Previous names stay saved when tracking is off.",
                 s.settings.rename_history_enabled,
                 |s: &mut AppState| {
                     s.settings.rename_history_enabled = !s.settings.rename_history_enabled;
@@ -503,7 +515,7 @@ fn view_features(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             ),
             setting_toggle_row(
                 "Live Twitch Detection",
-                "Check if players in your match are currently streaming VALORANT live on Twitch (respects Streamer Mode).",
+                "Check who’s streaming VALORANT in your match. Streamer Mode still applies.",
                 s.settings.twitch_live_enabled,
                 |s: &mut AppState| {
                     s.settings.twitch_live_enabled = !s.settings.twitch_live_enabled;
@@ -514,7 +526,6 @@ fn view_features(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 },
                 k,
             ),
-            depth_row,
         ],
     )
 }
@@ -1196,20 +1207,6 @@ fn prompt_row(
                 ),
         )
         .child(copy_button(k, s, target, label, prompt))
-}
-
-fn depth_btn(depth: usize, active: bool, k: &Kit) -> El {
-    Button::new(depth.to_string())
-        .variant(if active {
-            ButtonVariant::Neutral
-        } else {
-            ButtonVariant::Ghost
-        })
-        .on_press(move |s: &mut AppState| {
-            s.settings.match_history_depth = depth;
-            s.persist_settings();
-        })
-        .build(k)
 }
 
 fn settings_card(title: &str, k: &Kit, m: DensityMetrics, children: Vec<El>) -> El {

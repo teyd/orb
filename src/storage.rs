@@ -1832,7 +1832,7 @@ mod tests {
         let mut settings = AppSettings::default();
         assert!(settings.streamer_mode);
         settings.dodge_list_enabled = false;
-        settings.match_history_depth = 20;
+        settings.friends_enabled = false;
         db.save_settings(&settings).unwrap();
         assert_eq!(db.load_settings().unwrap(), settings);
         let before_save = db.conn.total_changes();

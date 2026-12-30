@@ -229,11 +229,7 @@ fn explain_plan(conn: &Connection, sql: &str) -> String {
 }
 
 fn seed_v1_data(conn: &Connection) {
-    let settings = AppSettings {
-        match_history_depth: 20,
-        ..AppSettings::default()
-    };
-    let settings_json = serde_json::to_string(&settings).expect("serialize settings");
+    let settings_json = r#"{"match_history_depth":20,"streamer_mode":false}"#;
 
     conn.execute_batch("PRAGMA foreign_keys = ON;")
         .expect("fk on");
@@ -410,7 +406,13 @@ fn assert_v1_seed_intact(conn: &Connection) {
         )
         .expect("query settings");
     let settings: AppSettings = serde_json::from_str(&settings_json).expect("parse settings");
-    assert_eq!(settings.match_history_depth, 20);
+    assert!(!settings.streamer_mode);
+    assert!(
+        settings.friends_enabled
+            && settings.blocklist_enabled
+            && settings.shop_enabled
+            && settings.players_enabled
+    );
 
     type AccountRow = (
         String,
@@ -663,12 +665,7 @@ fn upgrades_v1_to_v2_preserving_all_data_and_reopens_idempotently() {
         players.iter().map(|p| p.puuid.as_str()).collect::<Vec<_>>(),
         vec![PLAYER_2, PLAYER_3, PLAYER_1]
     );
-    assert_eq!(
-        db.load_settings()
-            .expect("load_settings")
-            .match_history_depth,
-        20
-    );
+    assert!(!db.load_settings().expect("load_settings").streamer_mode);
     drop(db);
 
     let conn = Connection::open(tmp.path()).expect("inspect upgraded db");
