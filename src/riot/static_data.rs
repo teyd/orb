@@ -99,7 +99,7 @@ impl StaticCatalog {
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        base.join("Orb").join("assets")
+        base.join(crate::runtime::data_dir_name()).join("assets")
     }
 
     pub fn agent_name(&self, character_id: &str) -> Option<&str> {

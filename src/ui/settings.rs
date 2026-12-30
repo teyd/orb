@@ -113,6 +113,22 @@ fn setting_toggle_row(
 }
 
 fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
+    let dev_mode = crate::runtime::is_dev();
+    let live_diag = crate::runtime::force_live_diagnostics();
+    let logs_desc = format!(
+        "Keep up to 7 daily logs in %LOCALAPPDATA%\\{}\\logs.",
+        crate::runtime::data_dir_name()
+    );
+    let autostart_desc = if dev_mode {
+        "Disabled in Orb Dev."
+    } else {
+        "Launch Orb automatically when signing into Windows."
+    };
+    let updates_desc = if dev_mode {
+        "Disabled in Orb Dev."
+    } else {
+        "Check for updates on startup and every 6 hours from GitHub Releases."
+    };
     settings_card(
         "General",
         k,
@@ -120,9 +136,14 @@ fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         vec![
             setting_toggle_row(
                 "Diagnostic Logging",
-                "Keep up to 7 daily logs in %LOCALAPPDATA%\\Orb\\logs.",
-                s.settings.logging_enabled(),
+                &logs_desc,
+                s.settings.logging_enabled() || live_diag,
                 |s: &mut AppState| {
+                    if crate::runtime::force_live_diagnostics() {
+                        s.toast_message =
+                            Some("Diagnostic logging is always enabled in Orb Dev live mode.".into());
+                        return;
+                    }
                     s.settings.diagnostic_logging = Some(!s.settings.logging_enabled());
                     s.apply_logging();
                     s.persist_settings();
@@ -132,8 +153,13 @@ fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             setting_toggle_row(
                 "Local Dev Capture Recorder",
                 "Opt-in sanitized lifecycle recorder into separate dev_capture.db (pseudonymized fields only; never stores tokens, IDs, names, or chat; never uploads).",
-                s.settings.dev_capture_enabled,
+                s.settings.dev_capture_enabled || live_diag,
                 |s: &mut AppState| {
+                    if crate::runtime::force_live_diagnostics() {
+                        s.toast_message =
+                            Some("Sanitized dev capture is always enabled in Orb Dev live mode.".into());
+                        return;
+                    }
                     let enabled = !s.settings.dev_capture_enabled;
                     s.settings.dev_capture_enabled = enabled;
                     if let Some(tx) = &s.cmd_tx {
@@ -145,9 +171,15 @@ fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             ),
             setting_toggle_row(
                 "Windows Autostart",
-                "Launch Orb automatically when signing into Windows.",
-                s.settings.autostart,
+                autostart_desc,
+                !dev_mode && s.settings.autostart,
                 |s: &mut AppState| {
+                    if crate::runtime::is_dev() || crate::runtime::is_tooling() {
+                        if crate::runtime::is_dev() {
+                            s.toast_message = Some("Windows autostart is disabled in Orb Dev.".into());
+                        }
+                        return;
+                    }
                     let target = !s.settings.autostart;
                     s.settings.autostart = target;
                     let _ = crate::platform::set_autostart(target);
@@ -167,9 +199,15 @@ fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             ),
             setting_toggle_row(
                 "Automatic Updates",
-                "Check for updates on startup and every 6 hours from GitHub Releases.",
-                s.settings.auto_updates,
+                updates_desc,
+                !dev_mode && s.settings.auto_updates,
                 |s: &mut AppState| {
+                    if crate::runtime::is_dev() || crate::runtime::is_tooling() {
+                        if crate::runtime::is_dev() {
+                            s.toast_message = Some("Automatic updates are disabled in Orb Dev.".into());
+                        }
+                        return;
+                    }
                     let enabled = !s.settings.auto_updates;
                     s.settings.auto_updates = enabled;
                     if let Some(tx) = &s.cmd_tx {
@@ -832,7 +870,11 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     let mut info_col = col()
                         .gap(4.0)
                         .child(
-                            text(format!("Orb v{}", env!("CARGO_PKG_VERSION")))
+                            text(format!(
+                                "{} v{}",
+                                crate::runtime::app_display_name(),
+                                env!("CARGO_PKG_VERSION")
+                            ))
                                 .font(ui_medium_style(k, 14.0))
                                 .color(k.c.text_base),
                         )
@@ -903,6 +945,12 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     | crate::updater::UpdateState::Error(_) => Button::new("Check for Updates")
                         .variant(ButtonVariant::Contrast)
                         .on_press(|s: &mut AppState| {
+                            if crate::runtime::is_dev() || crate::runtime::is_tooling() {
+                                if crate::runtime::is_dev() {
+                                    s.toast_message = Some("Updates are disabled in Orb Dev.".into());
+                                }
+                                return;
+                            }
                             s.update_state = crate::updater::UpdateState::Checking;
                             if let Some(tx) = &s.cmd_tx {
                                 let _ = tx.send(RiotCommand::CheckUpdates);

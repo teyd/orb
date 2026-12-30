@@ -70,7 +70,7 @@ pub fn updater_data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("Orb").join("updates")
+    base.join(crate::runtime::data_dir_name()).join("updates")
 }
 
 fn build_platform() -> Option<Arc<dyn Platform>> {
@@ -149,6 +149,12 @@ async fn check_portable_feed(http: &reqwest::Client) -> UpdateState {
 /// Check for updates using `rune-update` (`GitHubReleasesFeed`), falling back to a read-only
 /// `latest.json` check on portable / dev builds.
 pub async fn check_for_updates(http: &reqwest::Client) -> (UpdateState, Option<PendingUpdate>) {
+    if crate::runtime::is_dev() || crate::runtime::is_tooling() {
+        return (
+            UpdateState::Error("Updates are disabled in Orb Dev.".to_string()),
+            None,
+        );
+    }
     let native_res = tokio::task::spawn_blocking(|| {
         let platform = build_platform()?;
         match platform.check() {
@@ -203,6 +209,9 @@ pub fn download_update_blocking(
     info: &PendingUpdate,
     on_progress: impl Fn(u8) + Send + Sync + 'static,
 ) -> Result<String, String> {
+    if crate::runtime::is_dev() || crate::runtime::is_tooling() {
+        return Err("Updates are disabled in Orb Dev.".to_string());
+    }
     let last = std::sync::atomic::AtomicU8::new(u8::MAX);
     let report = move |_step: rune_update::platform::StageStep, done: u64, total: u64| {
         if let Some(raw_pct) = done.saturating_mul(100).checked_div(total) {
@@ -220,6 +229,9 @@ pub fn download_update_blocking(
 
 /// Apply a staged `rune-update` bundle and restart Orb.
 pub fn apply_update_and_restart_blocking(info: Option<&PendingUpdate>) -> Result<(), String> {
+    if crate::runtime::is_dev() || crate::runtime::is_tooling() {
+        return Err("Updates are disabled in Orb Dev.".to_string());
+    }
     let Some(info) = info else {
         return Err("No downloaded update is ready to install.".to_string());
     };

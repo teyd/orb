@@ -145,6 +145,109 @@ pub enum RiotCommand {
     ResolveNames(Vec<String>),
 }
 
+const READ_ONLY_COMMAND_MESSAGE: &str = "Blocked in Orb Dev read-only mode.";
+
+impl RiotCommand {
+    /// Explicit read-only whitelist enforced in Orb Dev (`live` / `bench`) and tooling modes.
+    /// Every `RiotCommand` variant must be classified explicitly (no wildcard fallback).
+    pub fn allowed_in_read_only(&self) -> bool {
+        match self {
+            Self::InspectPlayer { .. }
+            | Self::CloseInspector
+            | Self::LoadShop(_)
+            | Self::LoadFriends
+            | Self::LoadWhisper { .. }
+            | Self::LoadBlocklist
+            | Self::RefreshStaticData
+            | Self::SetTrackRenames(_)
+            | Self::SetAccountManager(_)
+            | Self::SetDevCapture(_)
+            | Self::Shutdown
+            | Self::QueryMatchHistory { .. }
+            | Self::QueryHistoryInsights { .. }
+            | Self::LoadPenalties
+            | Self::LoadFriendRequests
+            | Self::LoadParty
+            | Self::CheckTwitchStreams(_)
+            | Self::ResolveNames(_) => true,
+
+            Self::SendWhisper { .. }
+            | Self::BlockPlayer { .. }
+            | Self::UnblockPlayer { .. }
+            | Self::LaunchRiotClient
+            | Self::RelaunchRiotDirect
+            | Self::SaveCurrentAccount
+            | Self::SwitchAccount { .. }
+            | Self::AddAccount
+            | Self::DeleteSavedAccount(_)
+            | Self::CheckUpdates
+            | Self::DownloadUpdate
+            | Self::ApplyUpdate
+            | Self::SetAutoUpdates(_)
+            | Self::SendFriendRequest { .. }
+            | Self::AcceptFriendRequest { .. }
+            | Self::DeleteFriendRequest { .. }
+            | Self::SetPartyAccessibility { .. }
+            | Self::GeneratePartyCode { .. }
+            | Self::DisablePartyCode { .. }
+            | Self::JoinPartyByCode { .. }
+            | Self::InviteFriendToParty { .. } => false,
+        }
+    }
+}
+
+fn read_only_rejection_event(cmd: RiotCommand) -> Option<RiotEvent> {
+    match cmd {
+        RiotCommand::SendWhisper { cid, body } => Some(RiotEvent::WhisperSendFailed {
+            cid,
+            body,
+            error: READ_ONLY_COMMAND_MESSAGE.to_string(),
+        }),
+        RiotCommand::BlockPlayer {
+            game_name,
+            tag_line,
+        } => Some(RiotEvent::BlockPlayerFinished {
+            game_name,
+            tag_line,
+            result: Err(READ_ONLY_COMMAND_MESSAGE.to_string()),
+        }),
+        RiotCommand::SendFriendRequest { .. } => Some(RiotEvent::FriendRequestMutationDone {
+            pid: None,
+            ok: false,
+            accepted: false,
+            error: Some(READ_ONLY_COMMAND_MESSAGE.to_string()),
+        }),
+        RiotCommand::AcceptFriendRequest { pid, .. } | RiotCommand::DeleteFriendRequest { pid } => {
+            Some(RiotEvent::FriendRequestMutationDone {
+                pid: Some(pid),
+                ok: false,
+                accepted: false,
+                error: Some(READ_ONLY_COMMAND_MESSAGE.to_string()),
+            })
+        }
+        RiotCommand::SetPartyAccessibility { .. }
+        | RiotCommand::GeneratePartyCode { .. }
+        | RiotCommand::DisablePartyCode { .. }
+        | RiotCommand::JoinPartyByCode { .. } => Some(RiotEvent::PartyFailed {
+            error: READ_ONLY_COMMAND_MESSAGE.to_string(),
+        }),
+        RiotCommand::InviteFriendToParty { puuid, .. } => Some(RiotEvent::PartyInviteResult {
+            puuid,
+            ok: false,
+            error: Some(READ_ONLY_COMMAND_MESSAGE.to_string()),
+        }),
+        RiotCommand::CheckUpdates | RiotCommand::DownloadUpdate | RiotCommand::ApplyUpdate => {
+            Some(RiotEvent::UpdateStatus(crate::updater::UpdateState::Error(
+                "Updates are disabled in Orb Dev.".to_string(),
+            )))
+        }
+        RiotCommand::SetAutoUpdates(_) => None,
+        _ => Some(RiotEvent::StatusMessage(
+            READ_ONLY_COMMAND_MESSAGE.to_string(),
+        )),
+    }
+}
+
 /// Events sent from the background Riot service to the Rune UI thread.
 #[derive(Debug, Clone)]
 pub enum RiotEvent {
@@ -291,8 +394,10 @@ pub fn spawn_riot_service(
     std::thread::Builder::new()
         .name("orb-riot-rt".to_string())
         .spawn(move || {
-            // Run one-time legacy data import and initial SQLite hydration off the UI thread after Frame 1.
-            let _ = crate::migration::import_legacy_data();
+            // Run one-time legacy data import (stable only) and initial SQLite hydration off the UI thread after Frame 1.
+            if !crate::runtime::is_dev() && !crate::runtime::is_tooling() {
+                let _ = crate::migration::import_legacy_data();
+            }
 
             let storage = Storage::open_default().ok().map(|s| Arc::new(Mutex::new(s)));
             let (dodged_players, all_players, recorded_matches, saved_accounts, catalog, db_path_display) =
@@ -620,7 +725,11 @@ async fn run_service_loop(
     mut auto_updates_enabled: bool,
     dev_capture_initial: bool,
 ) {
-    let dev_capture = if dev_capture_initial {
+    let read_only = crate::runtime::read_only();
+    let force_live_diag = crate::runtime::force_live_diagnostics();
+    let updates_allowed = !crate::runtime::is_dev() && !crate::runtime::is_tooling();
+    auto_updates_enabled = auto_updates_enabled && updates_allowed;
+    let dev_capture = if dev_capture_initial || force_live_diag {
         DevCaptureSink::open_default().unwrap_or_else(|_| DevCaptureSink::disabled())
     } else {
         DevCaptureSink::disabled()
@@ -742,7 +851,8 @@ async fn run_service_loop(
                     pending_switch = None;
                     valorant_active = false;
                     last_active_puuid = Some(puuid.clone());
-                    if account_manager_enabled
+                    if !read_only
+                        && account_manager_enabled
                         && let Ok(raw) = platform::snapshot_riot_private_settings(Some(&puuid))
                         && let Ok(blob) = platform::dpapi_protect(&raw)
                         && let Ok(db) = storage.lock()
@@ -794,7 +904,8 @@ async fn run_service_loop(
                         Some(&auth.self_puuid),
                     );
                     current_phase = initial_phase.clone();
-                    if account_manager_enabled
+                    if !read_only
+                        && account_manager_enabled
                         && let Ok(raw) =
                             platform::snapshot_riot_private_settings(Some(&auth.self_puuid))
                         && let Ok(blob) = platform::dpapi_protect(&raw)
@@ -1007,7 +1118,10 @@ async fn run_service_loop(
                     // Riot Client is running (lockfile readable), yet no active session exists.
                     // If the disk YAML was also cleared, the user signed out or a restored token
                     // was rejected (401 invalid_grant) — invalidate the stale DB snapshot.
-                    if account_manager_enabled && !platform::has_persisted_riot_session_on_disk() {
+                    if !read_only
+                        && account_manager_enabled
+                        && !platform::has_persisted_riot_session_on_disk()
+                    {
                         if let Some(puuid) = last_active_puuid.take()
                             && let Ok(db) = storage.lock()
                             && db.clear_account_session(&puuid).unwrap_or(false)
@@ -1061,6 +1175,12 @@ async fn run_service_loop(
                 }
             }
             Some(cmd) = cmd_rx.recv() => {
+                if read_only && !cmd.allowed_in_read_only() {
+                    if let Some(ev) = read_only_rejection_event(cmd) {
+                        push_event(&events, &waker, ev);
+                    }
+                    continue;
+                }
                 if matches!(
                     cmd,
                     RiotCommand::LoadParty
@@ -1088,15 +1208,18 @@ async fn run_service_loop(
                         }
                     }
                     RiotCommand::SetAutoUpdates(enabled) => {
-                        auto_updates_enabled = enabled;
-                        if enabled {
+                        auto_updates_enabled = enabled && updates_allowed;
+                        if auto_updates_enabled {
                             update_check_timer
                                 .as_mut()
                                 .reset(tokio::time::Instant::now() + Duration::from_secs(6 * 3600));
                         }
                     }
                     RiotCommand::SetDevCapture(enabled) => {
-                        dev_capture.set_enabled(enabled, &DevCaptureRecorder::default_db_path());
+                        dev_capture.set_enabled(
+                            enabled || force_live_diag,
+                            &DevCaptureRecorder::default_db_path(),
+                        );
                     }
                     RiotCommand::SaveCurrentAccount | RiotCommand::SwitchAccount { .. }
                         | RiotCommand::DeleteSavedAccount(_) if !account_manager_enabled => continue,
@@ -2240,7 +2363,7 @@ async fn run_service_loop(
                     track_renames = new_settings.rename_history_enabled;
                     account_manager_enabled = new_settings.account_manager_enabled;
                     dev_capture.set_enabled(
-                        new_settings.dev_capture_enabled,
+                        new_settings.dev_capture_enabled || force_live_diag,
                         &DevCaptureRecorder::default_db_path(),
                     );
                     push_event(&events, &waker, RiotEvent::ConfigReloaded(new_settings));
@@ -4614,5 +4737,108 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, RiotApiError::Status(503)));
+    }
+
+    #[test]
+    fn read_only_whitelist_allows_reads_and_blocks_all_mutations_and_launches() {
+        let allowed = [
+            RiotCommand::InspectPlayer {
+                puuid: "p".into(),
+                depth: 5,
+                start: 0,
+                generation: 1,
+            },
+            RiotCommand::CloseInspector,
+            RiotCommand::LoadShop("p".into()),
+            RiotCommand::LoadFriends,
+            RiotCommand::LoadWhisper { cid: "c".into() },
+            RiotCommand::LoadBlocklist,
+            RiotCommand::RefreshStaticData,
+            RiotCommand::SetTrackRenames(true),
+            RiotCommand::SetAccountManager(true),
+            RiotCommand::SetDevCapture(true),
+            RiotCommand::Shutdown,
+            RiotCommand::QueryMatchHistory {
+                generation: 1,
+                query: crate::filter::MatchFilterQuery::default(),
+                streamer_mode: true,
+            },
+            RiotCommand::QueryHistoryInsights {
+                generation: 1,
+                query: crate::filter::MatchFilterQuery::default(),
+                streamer_mode: true,
+            },
+            RiotCommand::LoadPenalties,
+            RiotCommand::LoadFriendRequests,
+            RiotCommand::LoadParty,
+            RiotCommand::CheckTwitchStreams(Vec::new()),
+            RiotCommand::ResolveNames(Vec::new()),
+        ];
+        for cmd in &allowed {
+            assert!(cmd.allowed_in_read_only(), "expected allowed: {cmd:?}");
+        }
+
+        let blocked = [
+            RiotCommand::SendWhisper {
+                cid: "c".into(),
+                body: "hi".into(),
+            },
+            RiotCommand::BlockPlayer {
+                game_name: "A".into(),
+                tag_line: "EUW".into(),
+            },
+            RiotCommand::UnblockPlayer {
+                puuid: "p".into(),
+                pid: "pid".into(),
+            },
+            RiotCommand::LaunchRiotClient,
+            RiotCommand::RelaunchRiotDirect,
+            RiotCommand::SaveCurrentAccount,
+            RiotCommand::SwitchAccount {
+                target_puuid: "p".into(),
+            },
+            RiotCommand::AddAccount,
+            RiotCommand::DeleteSavedAccount("p".into()),
+            RiotCommand::CheckUpdates,
+            RiotCommand::DownloadUpdate,
+            RiotCommand::ApplyUpdate,
+            RiotCommand::SetAutoUpdates(true),
+            RiotCommand::SendFriendRequest {
+                game_name: "A".into(),
+                tag_line: "EUW".into(),
+            },
+            RiotCommand::AcceptFriendRequest {
+                pid: "pid".into(),
+                game_name: "A".into(),
+                tag_line: "EUW".into(),
+            },
+            RiotCommand::DeleteFriendRequest { pid: "pid".into() },
+            RiotCommand::SetPartyAccessibility {
+                party_id: "pty".into(),
+                accessibility: crate::models::PartyAccessibility::Open,
+            },
+            RiotCommand::GeneratePartyCode {
+                party_id: "pty".into(),
+            },
+            RiotCommand::DisablePartyCode {
+                party_id: "pty".into(),
+            },
+            RiotCommand::JoinPartyByCode {
+                code: "ABC123".into(),
+            },
+            RiotCommand::InviteFriendToParty {
+                party_id: "pty".into(),
+                puuid: "p".into(),
+                game_name: "A".into(),
+                tag_line: "EUW".into(),
+            },
+        ];
+        for cmd in blocked {
+            assert!(!cmd.allowed_in_read_only(), "expected blocked: {cmd:?}");
+            // Verify rejection events reset UI pending states cleanly.
+            let is_auto = matches!(cmd, RiotCommand::SetAutoUpdates(_));
+            let ev = read_only_rejection_event(cmd);
+            assert_eq!(ev.is_none(), is_auto);
+        }
     }
 }

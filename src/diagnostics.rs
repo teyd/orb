@@ -52,6 +52,9 @@ fn open(dir: &std::path::Path) -> Option<(NonBlocking, WorkerGuard)> {
 }
 
 pub fn configure(enabled: bool) -> bool {
+    if crate::runtime::is_offline() {
+        return true;
+    }
     let mut output = OUTPUT.lock().unwrap();
     if !enabled {
         let previous = output.take();
@@ -66,11 +69,18 @@ pub fn configure(enabled: bool) -> bool {
     let Some(base) = std::env::var_os("LOCALAPPDATA") else {
         return false;
     };
-    *output = open(&std::path::PathBuf::from(base).join("Orb/logs"));
+    let logs_dir = std::path::PathBuf::from(base)
+        .join(crate::runtime::data_dir_name())
+        .join("logs");
+    *output = open(&logs_dir);
     let ok = output.is_some();
     drop(output);
     if ok {
-        tracing::info!("diagnostics enabled, Orb {}", env!("CARGO_PKG_VERSION"));
+        tracing::info!(
+            "diagnostics enabled, {} {}",
+            crate::runtime::app_display_name(),
+            env!("CARGO_PKG_VERSION")
+        );
     }
     ok
 }

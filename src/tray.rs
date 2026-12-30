@@ -54,6 +54,7 @@ pub(crate) fn show_orb_window(show: bool) {
 
     struct FindCtx {
         pid: u32,
+        target_title: Vec<u16>,
         found: HWND,
     }
 
@@ -64,10 +65,12 @@ pub(crate) fn show_orb_window(show: bool) {
             GetWindowThreadProcessId(hwnd, &mut win_pid);
             if win_pid == ctx.pid {
                 let len = GetWindowTextLengthW(hwnd);
-                if len == 3 {
-                    let mut buf = [0u16; 4];
-                    GetWindowTextW(hwnd, buf.as_mut_ptr(), 4);
-                    if buf[..3] == [b'O' as u16, b'r' as u16, b'b' as u16] {
+                if len > 0 && len as usize == ctx.target_title.len() {
+                    let mut buf = vec![0u16; len as usize + 1];
+                    let copied = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                    if copied as usize == ctx.target_title.len()
+                        && buf[..ctx.target_title.len()] == ctx.target_title[..]
+                    {
                         ctx.found = hwnd;
                         return 0;
                     }
@@ -79,6 +82,7 @@ pub(crate) fn show_orb_window(show: bool) {
 
     let mut ctx = FindCtx {
         pid: std::process::id(),
+        target_title: crate::runtime::window_title().encode_utf16().collect(),
         found: std::ptr::null_mut(),
     };
     unsafe {
@@ -162,7 +166,9 @@ mod win32_impl {
     ) {
         unsafe {
             let hinstance = GetModuleHandleW(std::ptr::null());
-            let class_name: Vec<u16> = "OrbTrayMessageWindow\0".encode_utf16().collect();
+            let class_name: Vec<u16> = format!("{}\0", crate::runtime::tray_class_name())
+                .encode_utf16()
+                .collect();
 
             let wc = WNDCLASSW {
                 style: 0,
@@ -214,7 +220,7 @@ mod win32_impl {
             nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
             nid.uCallbackMessage = WM_TRAY_CALLBACK;
             nid.hIcon = hicon;
-            let tip: Vec<u16> = "Orb — VALORANT Companion".encode_utf16().collect();
+            let tip: Vec<u16> = crate::runtime::tray_tooltip().encode_utf16().collect();
             let copy_len = tip.len().min(nid.szTip.len().saturating_sub(1));
             nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
 
@@ -279,10 +285,11 @@ mod win32_impl {
                 AppendMenuW(menu, MF_STRING, id as usize, wide.as_ptr());
             };
 
-            add_item(CMD_OPEN, "Open Orb");
+            let app_label = crate::runtime::app_display_name();
+            add_item(CMD_OPEN, &format!("Open {app_label}"));
             SetMenuDefaultItem(menu, CMD_OPEN, 0);
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-            add_item(CMD_QUIT, "Quit Orb");
+            add_item(CMD_QUIT, &format!("Quit {app_label}"));
 
             let mut pt: POINT = std::mem::zeroed();
             GetCursorPos(&mut pt);

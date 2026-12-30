@@ -81,7 +81,7 @@ pub fn open_folder_in_explorer(path: &Path) -> Result<(), String> {
 /// Send an optional count-only Windows desktop toast via `rune-notify` (never includes names/notes).
 /// Lazily registers Windows notification identity on first toast to avoid loading WinRT/Shell COM DLLs on launch.
 pub fn send_dodge_match_toast(flagged_count: usize) {
-    if flagged_count == 0 {
+    if flagged_count == 0 || crate::runtime::is_dev() || crate::runtime::is_tooling() {
         return;
     }
     static REGISTERED: std::sync::Once = std::sync::Once::new();
@@ -542,6 +542,9 @@ fn close_riot_client_completely() -> Result<(), String> {
 
 /// Launch `RiotClientServices.exe` visibly as a normal Windows GUI app (matching `Riot Client.lnk`).
 pub fn launch_riot_client() -> Result<(), String> {
+    if crate::runtime::read_only() {
+        return Err("Launching Riot Client is disabled in Orb Dev read-only mode.".to_string());
+    }
     let exe = resolve_riot_client_exe();
     let mut cmd = Command::new(&exe);
     if let Some(dir) = exe.parent() {
@@ -562,6 +565,9 @@ pub fn launch_riot_client() -> Result<(), String> {
 
 /// Close Riot Client cleanly and relaunch it directly. Refuses to run while VALORANT is active.
 pub fn relaunch_riot_client() -> Result<(), String> {
+    if crate::runtime::read_only() {
+        return Err("Relaunching Riot Client is disabled in Orb Dev read-only mode.".to_string());
+    }
     if is_valorant_running() {
         return Err("Close VALORANT before relaunching Riot Client.".to_string());
     }
@@ -571,6 +577,9 @@ pub fn relaunch_riot_client() -> Result<(), String> {
 
 /// Switch accounts and open Riot Client. Refuses to run if VALORANT is currently active.
 pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8]) -> Result<(), String> {
+    if crate::runtime::read_only() {
+        return Err("Switching Riot accounts is disabled in Orb Dev read-only mode.".to_string());
+    }
     if is_valorant_running() {
         return Err("Close VALORANT before switching accounts.".to_string());
     }
@@ -598,6 +607,9 @@ pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8]) -> Result<(), Strin
 /// clicking Sign Out so the previous account's server-side session stays valid), and open Riot
 /// Client at the sign-in screen to add another account.
 pub fn prepare_clean_riot_login() -> Result<(), String> {
+    if crate::runtime::read_only() {
+        return Err("Adding Riot accounts is disabled in Orb Dev read-only mode.".to_string());
+    }
     if is_valorant_running() {
         return Err("Close VALORANT before adding another account.".to_string());
     }
@@ -615,6 +627,10 @@ pub fn prepare_clean_riot_login() -> Result<(), String> {
 
 /// Configure Windows sign-in autostart via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    if crate::runtime::is_dev() || crate::runtime::is_tooling() {
+        let _ = enabled;
+        return Err("Windows autostart is disabled in Orb Dev.".to_string());
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::ERROR_SUCCESS;
@@ -709,7 +725,7 @@ pub fn acquire_single_instance_guard() -> bool {
         use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
         use windows_sys::Win32::System::Threading::CreateMutexW;
 
-        let name: Vec<u16> = "Local\\OrbValorantCompanionSingleInstance\0"
+        let name: Vec<u16> = format!("{}\0", crate::runtime::single_instance_mutex_name())
             .encode_utf16()
             .collect();
         // SAFETY: Null-terminated UTF-16 string passed to Win32 CreateMutexW; handle is intentionally

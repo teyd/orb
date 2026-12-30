@@ -345,10 +345,8 @@ fn shop_requests_are_coalesced_and_retries_are_explicit() {
 
 impl Default for AppState {
     fn default() -> Self {
-        let cfg_file = ConfigFile::default_file();
-        let config_path_display = cfg_file.path().display().to_string();
-        let settings = cfg_file.load_or_create().unwrap_or_default();
-        Self::from_settings(settings, config_path_display)
+        let config_path_display = ConfigFile::default_path().display().to_string();
+        Self::from_settings(AppSettings::default(), config_path_display)
     }
 }
 
@@ -469,20 +467,24 @@ impl AppState {
 
     /// Start background storage hydration and Riot monitoring once Frame 1 has been presented.
     pub fn start_background_services(&mut self) {
-        if self.is_fixture_scene || self.services_started {
+        if self.is_fixture_scene || self.services_started || crate::runtime::is_offline() {
             return;
         }
         self.services_started = true;
-        if self.settings.logging_enabled() {
+        if self.settings.logging_enabled() || crate::runtime::force_live_diagnostics() {
             self.apply_logging();
         }
         if let Some(waker) = self.waker.clone() {
+            let auto_updates_enabled =
+                self.settings.auto_updates && !crate::runtime::is_dev() && !crate::runtime::is_tooling();
+            let dev_capture_enabled =
+                self.settings.dev_capture_enabled || crate::runtime::force_live_diagnostics();
             let (tx, events) = crate::riot::spawn_riot_service(
                 waker,
                 self.settings.rename_history_enabled,
                 self.settings.account_manager_enabled,
-                self.settings.auto_updates,
-                self.settings.dev_capture_enabled,
+                auto_updates_enabled,
+                dev_capture_enabled,
             );
             let cmd_tx_tray = tx.clone();
             let tray = crate::tray::spawn_system_tray(move |action| {
@@ -1476,14 +1478,18 @@ impl AppState {
     }
 
     pub fn apply_logging(&mut self) {
-        if !self.is_fixture_scene && !crate::diagnostics::configure(self.settings.logging_enabled()) {
+        if self.is_fixture_scene || crate::runtime::is_offline() {
+            return;
+        }
+        let enabled = self.settings.logging_enabled() || crate::runtime::force_live_diagnostics();
+        if !crate::diagnostics::configure(enabled) {
             self.settings.diagnostic_logging = Some(false);
             self.toast_message = Some("Could not open the diagnostic log folder".into());
         }
     }
 
     pub fn persist_settings(&mut self) {
-        if self.is_fixture_scene {
+        if self.is_fixture_scene || crate::runtime::is_offline() {
             return;
         }
         let cfg = ConfigFile::default_file();
@@ -4107,5 +4113,15 @@ mod party_state_tests {
         assert!(s.party_available());
         s.valorant_active = false;
         assert!(!s.party_available());
+    }
+
+    #[test]
+    fn app_state_default_is_pure_and_starts_no_services() {
+        let s = AppState::default();
+        assert_eq!(s.settings, AppSettings::default());
+        assert!(!s.services_started);
+        assert!(s.storage.is_none());
+        assert!(s.cmd_tx.is_none());
+        assert!(s.tray_handle.is_none());
     }
 }

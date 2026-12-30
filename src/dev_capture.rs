@@ -200,7 +200,8 @@ impl DevCaptureRecorder {
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        base.join("Orb").join("dev_capture.db")
+        base.join(crate::runtime::data_dir_name())
+            .join("dev_capture.db")
     }
 
     pub fn open_default() -> Result<Self> {

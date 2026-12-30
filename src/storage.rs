@@ -47,12 +47,12 @@ impl std::fmt::Debug for Storage {
 }
 
 impl Storage {
-    /// Default Windows shared database path: `%LOCALAPPDATA%\Orb\data.db`.
+    /// Default Windows shared database path: `%LOCALAPPDATA%\Orb\data.db` (or `OrbDev` in dev mode).
     pub fn default_db_path() -> PathBuf {
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        base.join("Orb").join("data.db")
+        base.join(crate::runtime::data_dir_name()).join("data.db")
     }
 
     pub fn open_default() -> Result<Self> {

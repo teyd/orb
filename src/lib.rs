@@ -7,6 +7,7 @@ pub mod filter;
 pub mod models;
 pub mod platform;
 pub mod riot;
+pub mod runtime;
 pub mod storage;
 pub mod tray;
 pub mod ui;

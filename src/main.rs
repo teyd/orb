@@ -14,20 +14,24 @@ fn main() {
         return;
     }
 
-    // Handle out-of-process `rune-update --apply-update` handoff before GUI startup.
-    rune_update::apply::run_if_asked(|| Some(orb::updater::updater_data_dir()));
+    // Recognize all Rune tooling CLI flags before any updater handoff, mutex, logging, or config I/O.
+    let has_tooling_flags = orb::runtime::has_tooling_cli_flags();
+    if has_tooling_flags && !cfg!(feature = "tooling") {
+        eprintln!("Orb scene and screenshot commands require --features tooling.");
+        std::process::exit(2);
+    }
+
+    let tooling_run = orb::runtime::is_tooling();
+    let dev_run = orb::runtime::is_dev();
+
+    // Handle out-of-process `rune-update --apply-update` handoff before GUI startup (stable only).
+    if !tooling_run && !dev_run {
+        rune_update::apply::run_if_asked(|| Some(orb::updater::updater_data_dir()));
+    }
 
     // A Rune scene can open a native window, so always register the embedded icon.
     rune::set_app_icon_resource(1);
 
-    let tooling_run = std::env::args()
-        .skip(1)
-        .take_while(|arg| arg != "--")
-        .any(|arg| matches!(arg.as_str(), "--snap" | "--scene" | "--tree"));
-    if tooling_run && !cfg!(feature = "tooling") {
-        eprintln!("Orb scene and screenshot commands require --features tooling.");
-        std::process::exit(2);
-    }
     if !tooling_run && !acquire_single_instance_guard() {
         return;
     }
@@ -50,7 +54,12 @@ fn main() {
         WindowBackdrop::None
     };
 
-    let mut spec = AppSpec::new(orb::APP_NAME, (1280.0, 800.0), AppState::default, view);
+    let mut spec = AppSpec::new(
+        orb::runtime::window_title(),
+        (1280.0, 800.0),
+        AppState::default,
+        view,
+    );
     spec.min_size = Some((1200.0, 680.0));
     spec.scenes = SCENES;
     spec.setup = Some(setup);
@@ -77,9 +86,11 @@ fn main() {
 
     let handle = app.handle();
     app.on_ready(move |_| {
-        handle.update(|s: &mut AppState, _| {
-            s.start_background_services();
-        });
+        if !orb::runtime::is_offline() {
+            handle.update(|s: &mut AppState, _| {
+                s.start_background_services();
+            });
+        }
     })
     .run();
 }
