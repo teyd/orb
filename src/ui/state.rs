@@ -267,6 +267,7 @@ pub struct AppState {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum FriendsStatus {
+    ChatUnavailable,
     #[default]
     Idle,
     Loading,
@@ -600,6 +601,9 @@ impl AppState {
 
     pub fn request_blocklist(&mut self) {
         if self.is_fixture_scene {
+            return;
+        }
+        if self.blocklist_status == FriendsStatus::Loading {
             return;
         }
         self.blocklist_status = FriendsStatus::Loading;
@@ -1573,13 +1577,13 @@ impl AppState {
                         self.request_shop(false);
                     }
                     if self.route == Route::Friends && !matches!(self.phase, GamePhase::WaitingForRiot)
-                        && self.friends_status != FriendsStatus::Loading
+                        && self.friends_status == FriendsStatus::Idle
                         && self.friends.is_empty()
                     {
                         self.request_friends();
                     }
                     if self.route == Route::Blocklist && !matches!(self.phase, GamePhase::WaitingForRiot)
-                        && self.blocklist_status != FriendsStatus::Loading
+                        && self.blocklist_status == FriendsStatus::Idle
                         && self.blocked_players.is_empty()
                     {
                         self.request_blocklist();
@@ -1746,6 +1750,9 @@ impl AppState {
                     self.friends = friends;
                     self.friends_status = FriendsStatus::Loaded;
                 }
+                RiotEvent::FriendsUnavailable => {
+                    self.friends_status = FriendsStatus::ChatUnavailable;
+                }
                 RiotEvent::FriendsFailed => {
                     self.friends_status = FriendsStatus::Failed;
                 }
@@ -1760,6 +1767,9 @@ impl AppState {
                 RiotEvent::BlocklistLoaded(list) => {
                     self.blocked_players = list;
                     self.blocklist_status = FriendsStatus::Loaded;
+                }
+                RiotEvent::BlocklistUnavailable => {
+                    self.blocklist_status = FriendsStatus::ChatUnavailable;
                 }
                 RiotEvent::BlocklistFailed => {
                     self.blocklist_status = FriendsStatus::Failed;
@@ -1993,6 +2003,12 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
         s.shop_status = ShopStatus::Failed;
     }),
     ("friends", scene_friends),
+    ("blocklist_unavailable", |s| {
+        init_fixture_base(s);
+        s.route = Route::Blocklist;
+        s.phase = GamePhase::WaitingForValorant { local_alias: None };
+        s.blocklist_status = FriendsStatus::ChatUnavailable;
+    }),
     ("friends_failed", |s| {
         scene_friends(s);
         s.friends.clear();

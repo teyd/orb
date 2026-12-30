@@ -34,6 +34,10 @@ pub fn view_blocklist(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             ));
     }
 
+    if s.blocklist_status == FriendsStatus::ChatUnavailable && s.blocked_players.is_empty() {
+        return super::friends::chat_unavailable(s, k, m, true);
+    }
+
     let add_bar = row()
         .fill(k.c.layer_01)
         .border(0.5, k.c.border_muted)

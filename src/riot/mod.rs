@@ -149,12 +149,14 @@ pub enum RiotEvent {
     ShopRefreshReady,
     FriendsLoaded(Vec<FriendEntry>),
     FriendsFailed,
+    FriendsUnavailable,
     WhisperLoaded {
         cid: String,
         messages: Vec<WhisperMessage>,
     },
     BlocklistLoaded(Vec<BlockedPlayer>),
     BlocklistFailed,
+    BlocklistUnavailable,
     AccountsUpdated(Vec<SavedAccount>),
     TwitchStreamsLoaded(HashMap<String, TwitchStreamInfo>),
     StaticCatalogUpdated {
@@ -1171,6 +1173,7 @@ async fn run_service_loop(
                             {
                                 let event = match load_friends_with_presences(&local, &cat_c).await {
                                     Ok(friends) => RiotEvent::FriendsLoaded(friends),
+                                    Err(local::LocalError::Status(503)) => RiotEvent::FriendsUnavailable,
                                     Err(_) => RiotEvent::FriendsFailed,
                                 };
                                 push_event(&events_c, &waker_c, event);
@@ -1252,10 +1255,11 @@ async fn run_service_loop(
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
                         session_tasks.spawn(async move {
-                            if let Ok(lf) = LockfileData::read_default()
-                                && let Ok(local) = LocalRiotClient::new(lf)
-                                && let Ok(list) = local.fetch_blocked_players().await
-                            {
+                            let result = async {
+                                let local = LocalRiotClient::new(LockfileData::read_default()?)?;
+                                local.fetch_blocked_players().await
+                            }.await;
+                            if let Ok(list) = result {
                                 let mapped = list
                                     .into_iter()
                                     .map(|b| BlockedPlayer {
@@ -1266,6 +1270,8 @@ async fn run_service_loop(
                                     })
                                     .collect();
                                 push_event(&events_c, &waker_c, RiotEvent::BlocklistLoaded(mapped));
+                            } else if matches!(result, Err(local::LocalError::Status(503))) {
+                                push_event(&events_c, &waker_c, RiotEvent::BlocklistUnavailable);
                             } else {
                                 push_event(&events_c, &waker_c, RiotEvent::BlocklistFailed);
                             }

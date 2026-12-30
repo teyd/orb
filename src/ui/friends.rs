@@ -13,6 +13,50 @@ use crate::ui::theme::{
     ui_style,
 };
 
+pub(super) fn chat_unavailable(s: &AppState, k: &Kit, m: DensityMetrics, blocklist: bool) -> El {
+    let mut actions = vec![
+        Button::new("Retry")
+            .variant(ButtonVariant::Neutral)
+            .on_press(move |s: &mut AppState| {
+                if blocklist {
+                    s.request_blocklist();
+                } else {
+                    s.request_friends();
+                }
+            })
+            .build(k),
+    ];
+    let message = if s.presence_proxy_sessions > 0 {
+        "Wait for chat to reconnect in Riot Client, then retry."
+    } else if matches!(s.phase, GamePhase::WaitingForValorant { .. }) {
+        actions.push(
+            Button::new("Relaunch Riot Client")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut AppState| {
+                    if let Some(tx) = &s.cmd_tx {
+                        let _ = tx.send(RiotCommand::RelaunchRiotProxied);
+                    }
+                })
+                .build(k),
+        );
+        "If Orb restarted while Riot Client was open, relaunch Riot Client to reconnect."
+    } else {
+        "Retry when chat reconnects. If Orb restarted, close VALORANT and relaunch Riot Client from Orb."
+    };
+    col()
+        .key(if blocklist { "blocklist-view" } else { "friends-view" })
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(m.page_inset)
+        .child(disconnected_state_block(
+            k,
+            if blocklist { &super::theme::ICON_BLOCK } else { &ICON_FRIENDS },
+            "Riot chat is unavailable",
+            message,
+            actions,
+        ))
+}
+
 pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let riot_offline = matches!(s.phase, GamePhase::WaitingForRiot);
     if riot_offline && s.friends.is_empty() {
@@ -41,6 +85,7 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 
     if s.friends.is_empty() {
         let (title, desc, actions) = match s.friends_status {
+            FriendsStatus::ChatUnavailable => return chat_unavailable(s, k, m, false),
             FriendsStatus::Loading => (
                 "Loading friends…",
                 "Reading your friends list from Riot Client.",
