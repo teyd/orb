@@ -1,3 +1,10 @@
+## Orb 0.9.0
+
+### new
+
+- Add **Friends Whisper Chat** (`/chat/v6/messages`): clicking a friend opens a right-side Whisper chat drawer to read recent messages and send live Riot whispers (works as soon as Riot Client is open).
+- Add a dedicated **Blocklist** page (`/chat/v4/blocked`) in the sidebar to view blocked Riot players, block players by `Name#TAG`, and unblock players directly from Orb.
+
 ## Orb 0.8.0
 
 ### new
