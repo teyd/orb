@@ -363,7 +363,7 @@ pub fn copy_button(
     }
     let labeled = matches!(target, CopyTarget::DiagnosticsPrompt | CopyTarget::ConfigPrompt);
     let copied = s.copy_feedback.target.as_ref() == Some(&target);
-    let button = CopyButton::on_press_tx(move |s: &mut super::state::AppState, tx: &mut Tx| {
+    let copy = move |s: &mut super::state::AppState, tx: &mut Tx| {
         let value = payload();
         let result = if value.is_empty() {
             Err("Nothing to copy yet.".to_owned())
@@ -384,18 +384,27 @@ pub fn copy_button(
                 s.toast_message = Some(error);
             }
         }
-    })
-    .icon(&oc_icons::COPY)
-    .copied_icon(&oc_icons::CHECK)
-    .icon_variant(IconButtonVariant::GhostMuted)
-    .variant(ButtonVariant::Neutral)
-    .label(label)
-    .show_label(labeled)
-    .help(label)
-    .copied(copied)
-    .copied_label("Copied")
-    .copied_help("Copied to clipboard")
-    .build(k);
+    };
+    if labeled && copied {
+        return rune_kit::Button::new("Copied")
+            .variant(ButtonVariant::Neutral)
+            .help("Copied to clipboard")
+            .on_press(copy)
+            .build(k)
+            .w(196.0);
+    }
+    let button = CopyButton::on_press_tx(copy)
+        .icon(&oc_icons::COPY)
+        .copied_icon(&oc_icons::CHECK)
+        .icon_variant(IconButtonVariant::GhostMuted)
+        .variant(ButtonVariant::Neutral)
+        .label(label)
+        .show_label(labeled)
+        .help(label)
+        .copied(copied)
+        .copied_label("Copied")
+        .copied_help("Copied to clipboard")
+        .build(k);
     if labeled { button.w(196.0) } else { button }
 }
 

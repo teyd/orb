@@ -2,7 +2,7 @@
 
 - Use the same website picker for matches and profiles, with a shortcut to manage external links.
 
-- Show a green check for two seconds after copying a prompt, path, manifest ID or Riot ID. Report clipboard failures instead of silently ignoring them.
+- Show “Copied” on prompt buttons and a green check on icon buttons for two seconds. Report clipboard failures instead of silently ignoring them.
 
 - Configure profile and match links per website. Use Tracker.gg, vtl.lol or your own HTTPS templates, and drag sites to choose the default for each action.
 
