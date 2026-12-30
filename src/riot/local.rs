@@ -599,6 +599,101 @@ impl LocalRiotClient {
         }
         Ok(())
     }
+
+    /// Fetch incoming and outgoing Riot Client friend requests (`GET /chat/v4/friendrequests`).
+    pub async fn fetch_friend_requests(
+        &self,
+    ) -> Result<Vec<crate::models::FriendRequest>, LocalError> {
+        #[derive(Deserialize)]
+        struct RawFriendRequest {
+            #[serde(default)]
+            pid: String,
+            #[serde(default)]
+            puuid: String,
+            #[serde(default)]
+            game_name: String,
+            #[serde(default)]
+            game_tag: String,
+            #[serde(default)]
+            subscription: String,
+        }
+        #[derive(Deserialize)]
+        struct Resp {
+            #[serde(default)]
+            requests: Vec<RawFriendRequest>,
+        }
+        let url = format!("{}/chat/v4/friendrequests", self.lockfile.http_base_url());
+        let resp = self
+            .http
+            .get(url)
+            .header("Authorization", self.lockfile.basic_auth_header())
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(LocalError::Status(resp.status().as_u16()));
+        }
+        let parsed: Resp = resp.json().await?;
+        Ok(parsed
+            .requests
+            .into_iter()
+            .map(|r| {
+                let direction = if r.subscription.eq_ignore_ascii_case("pending_in") {
+                    crate::models::FriendRequestDirection::Incoming
+                } else {
+                    crate::models::FriendRequestDirection::Outgoing
+                };
+                crate::models::FriendRequest {
+                    pid: r.pid,
+                    puuid: r.puuid,
+                    game_name: r.game_name,
+                    tag_line: r.game_tag,
+                    direction,
+                }
+            })
+            .collect())
+    }
+
+    /// Send or accept a friend request via `POST /chat/v4/friendrequests`.
+    /// (Riot Client accepts an incoming request when posting the sender's `game_name` + `game_tag`.)
+    pub async fn send_friend_request(
+        &self,
+        game_name: &str,
+        tag_line: &str,
+    ) -> Result<(), LocalError> {
+        let url = format!("{}/chat/v4/friendrequests", self.lockfile.http_base_url());
+        let payload = serde_json::json!({
+            "game_name": game_name,
+            "game_tag": tag_line,
+        });
+        let resp = self
+            .http
+            .post(url)
+            .header("Authorization", self.lockfile.basic_auth_header())
+            .json(&payload)
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(LocalError::Status(resp.status().as_u16()));
+        }
+        Ok(())
+    }
+
+    /// Decline an incoming or cancel an outgoing friend request (`DELETE /chat/v4/friendrequests`).
+    pub async fn delete_friend_request(&self, pid: &str) -> Result<(), LocalError> {
+        let url = format!("{}/chat/v4/friendrequests", self.lockfile.http_base_url());
+        let payload = serde_json::json!({ "pid": pid });
+        let resp = self
+            .http
+            .delete(url)
+            .header("Authorization", self.lockfile.basic_auth_header())
+            .json(&payload)
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(LocalError::Status(resp.status().as_u16()));
+        }
+        Ok(())
+    }
 }
 
 /// Self-signed cert verifier used EXCLUSIVELY for `wss://127.0.0.1:{port}/`.

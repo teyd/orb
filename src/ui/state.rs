@@ -239,6 +239,15 @@ pub struct AppState {
     pub history_stats: Option<crate::filter::HistoryAggregateStats>,
     pub history_rules: Vec<crate::filter::FilterRule>,
     pub history_query_gen: u64,
+    pub history_insights_tab: bool,
+    pub history_insights: Option<crate::models::HistoryInsights>,
+    pub history_insights_gen: u64,
+    pub history_insights_loading: bool,
+    pub history_insights_failed: bool,
+    pub insights_expand_maps: bool,
+    pub insights_expand_agents: bool,
+    pub insights_expand_teammates: bool,
+    pub insights_drill_return: Option<(Vec<crate::filter::FilterRule>, String)>,
     pub history_popover: Option<HistoryFilterStep>,
     pub history_popover_search: TextEdit,
     pub selected_recorded_match: Option<String>,
@@ -247,6 +256,29 @@ pub struct AppState {
     pub history_search_edit: TextEdit,
     pub search_edit: TextEdit,
     pub players_renamed_only: bool,
+
+    // 0.9.3: Account Penalties, Friend Requests, Party Control, and Whisper -> Inspector jump
+    pub account_penalties: Vec<crate::models::AccountPenalty>,
+    pub penalties_unverified: bool,
+    pub penalties_expanded: bool,
+    pub friend_requests: Vec<crate::models::FriendRequest>,
+    pub friend_requests_open: bool,
+    pub friend_requests_status: FriendsStatus,
+    pub friend_request_input: TextEdit,
+    pub friend_request_error: Option<String>,
+    pub friend_request_pending_pids: HashSet<String>,
+    pub friend_request_sending: bool,
+    pub whisper_inspector_return: bool,
+    pub party: Option<crate::models::PartyState>,
+    pub party_loading: bool,
+    pub party_error: Option<String>,
+    pub party_manage_open: bool,
+    pub party_join_open: bool,
+    pub party_join_input: TextEdit,
+    pub party_join_confirm_leave: bool,
+    pub party_busy: bool,
+    pub party_invited_puuids: HashSet<String>,
+    pub party_inviting_puuids: HashSet<String>,
 
     pub tool_editor: Option<ToolEditorState>,
     pub tool_sortable: rune_kit::SortableState,
@@ -376,6 +408,15 @@ impl AppState {
             history_stats: None,
             history_rules: Vec::new(),
             history_query_gen: 0,
+            history_insights_tab: false,
+            history_insights: None,
+            history_insights_gen: 0,
+            history_insights_loading: false,
+            history_insights_failed: false,
+            insights_expand_maps: false,
+            insights_expand_agents: false,
+            insights_expand_teammates: false,
+            insights_drill_return: None,
             history_popover: None,
             history_popover_search: TextEdit::default(),
             selected_recorded_match: None,
@@ -384,6 +425,27 @@ impl AppState {
             history_search_edit: TextEdit::default(),
             search_edit: TextEdit::default(),
             players_renamed_only: false,
+            account_penalties: Vec::new(),
+            penalties_unverified: false,
+            penalties_expanded: false,
+            friend_requests: Vec::new(),
+            friend_requests_open: false,
+            friend_requests_status: FriendsStatus::Idle,
+            friend_request_input: TextEdit::default(),
+            friend_request_error: None,
+            friend_request_pending_pids: HashSet::new(),
+            friend_request_sending: false,
+            whisper_inspector_return: false,
+            party: None,
+            party_loading: false,
+            party_error: None,
+            party_manage_open: false,
+            party_join_open: false,
+            party_join_input: TextEdit::default(),
+            party_join_confirm_leave: false,
+            party_busy: false,
+            party_invited_puuids: HashSet::new(),
+            party_inviting_puuids: HashSet::new(),
             tool_editor: None,
             tool_sortable: rune_kit::SortableState::new().cancel_outside_bounds_x(24.0),
             batch_open_menu: None,
@@ -465,6 +527,16 @@ impl AppState {
             );
             self.history_stats = Some(stats);
             self.history_filtered_matches = Some(matched.into_iter().cloned().collect());
+            if self.history_insights_tab {
+                self.history_insights = Some(crate::filter::compute_insights_in_memory(
+                    &self.recorded_matches,
+                    &query,
+                    &self.catalog,
+                    self.settings.streamer_mode,
+                ));
+                self.history_insights_loading = false;
+                self.history_insights_failed = false;
+            }
             return;
         }
         if query.rules.is_empty() && query.quick_text.trim().is_empty() {
@@ -479,6 +551,224 @@ impl AppState {
                 streamer_mode: self.settings.streamer_mode,
             });
         }
+        if self.history_insights_tab {
+            self.trigger_history_insights();
+        }
+    }
+
+    pub fn trigger_history_insights(&mut self) {
+        let query = self.active_history_query();
+        if self.is_fixture_scene {
+            self.history_insights = Some(crate::filter::compute_insights_in_memory(
+                &self.recorded_matches,
+                &query,
+                &self.catalog,
+                self.settings.streamer_mode,
+            ));
+            self.history_insights_loading = false;
+            self.history_insights_failed = false;
+            return;
+        }
+        self.history_insights_gen = self.history_insights_gen.wrapping_add(1);
+        self.history_insights_loading = self.history_insights.is_none();
+        self.history_insights_failed = false;
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::QueryHistoryInsights {
+                generation: self.history_insights_gen,
+                query,
+                streamer_mode: self.settings.streamer_mode,
+            });
+        }
+    }
+
+    pub fn request_penalties(&mut self) {
+        if self.is_fixture_scene {
+            return;
+        }
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::LoadPenalties);
+        }
+    }
+
+    pub fn request_friend_requests(&mut self) {
+        if self.is_fixture_scene {
+            return;
+        }
+        if self.friend_requests_status == FriendsStatus::Idle {
+            self.friend_requests_status = FriendsStatus::Loading;
+        }
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::LoadFriendRequests);
+        }
+    }
+
+    pub fn submit_friend_request(&mut self) {
+        if self.friend_request_sending {
+            return;
+        }
+        let raw = self.friend_request_input.text.trim().to_string();
+        let mut parts = raw.split('#');
+        let Some(name) = parts.next() else {
+            self.friend_request_error = Some("Use Name#TAG".into());
+            return;
+        };
+        let Some(tag) = parts.next() else {
+            self.friend_request_error = Some("Use Name#TAG".into());
+            return;
+        };
+        if parts.next().is_some() || name.trim().is_empty() || tag.trim().is_empty() {
+            self.friend_request_error = Some("Use Name#TAG".into());
+            return;
+        }
+        self.friend_request_error = None;
+        if self.is_fixture_scene {
+            self.friend_requests.push(crate::models::FriendRequest {
+                pid: format!("out-{}", self.friend_requests.len()),
+                puuid: String::new(),
+                game_name: name.trim().to_string(),
+                tag_line: tag.trim().to_string(),
+                direction: crate::models::FriendRequestDirection::Outgoing,
+            });
+            self.friend_request_input = TextEdit::default();
+            return;
+        }
+        self.friend_request_sending = true;
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::SendFriendRequest {
+                game_name: name.trim().to_string(),
+                tag_line: tag.trim().to_string(),
+            });
+        }
+    }
+
+    pub fn accept_friend_request(&mut self, req: &crate::models::FriendRequest) {
+        if self.friend_request_pending_pids.contains(&req.pid) {
+            return;
+        }
+        if self.is_fixture_scene {
+            self.friend_requests.retain(|r| r.pid != req.pid);
+            return;
+        }
+        self.friend_request_pending_pids.insert(req.pid.clone());
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::AcceptFriendRequest {
+                pid: req.pid.clone(),
+                game_name: req.game_name.clone(),
+                tag_line: req.tag_line.clone(),
+            });
+        }
+    }
+
+    pub fn delete_friend_request(&mut self, pid: &str) {
+        if self.friend_request_pending_pids.contains(pid) {
+            return;
+        }
+        if self.is_fixture_scene {
+            self.friend_requests.retain(|r| r.pid != pid);
+            return;
+        }
+        self.friend_request_pending_pids.insert(pid.to_string());
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::DeleteFriendRequest {
+                pid: pid.to_string(),
+            });
+        }
+    }
+
+    pub fn request_party(&mut self) {
+        if self.is_fixture_scene {
+            return;
+        }
+        self.party_loading = self.party.is_none();
+        self.party_error = None;
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::LoadParty);
+        }
+    }
+
+    pub fn parse_party_join_code(raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let code = if let Some(rest) = trimmed.strip_prefix("orb://join/") {
+            if rest.contains('/') || rest.contains('?') || rest.contains('#') {
+                return None;
+            }
+            rest
+        } else {
+            trimmed
+        };
+        if code.is_empty() || code.len() > 32 || !code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return None;
+        }
+        Some(code.to_string())
+    }
+
+    pub fn submit_join_party_by_code(&mut self, force_leave: bool) {
+        if self.party_busy {
+            return;
+        }
+        let Some(code) = Self::parse_party_join_code(&self.party_join_input.text) else {
+            self.party_error = Some("Enter a valid party code or orb://join/<code> link.".into());
+            return;
+        };
+        let in_multi_party = self
+            .party
+            .as_ref()
+            .is_some_and(|p| p.members.len() > 1);
+        if in_multi_party && !force_leave {
+            self.party_join_confirm_leave = true;
+            return;
+        }
+        self.party_join_confirm_leave = false;
+        self.party_error = None;
+        if self.is_fixture_scene {
+            self.party_join_input = TextEdit::default();
+            self.party_join_open = false;
+            self.toast_message = Some("Joined party".into());
+            return;
+        }
+        self.party_busy = true;
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::JoinPartyByCode { code });
+        }
+    }
+
+    pub fn invite_friend_to_party(&mut self, friend: &FriendEntry) {
+        let Some(party_id) = self.party.as_ref().map(|p| p.party_id.clone()) else {
+            return;
+        };
+        let key = friend.puuid.to_ascii_lowercase();
+        if self.party_inviting_puuids.contains(&key) || self.party_invited_puuids.contains(&key) {
+            return;
+        }
+        if self.is_fixture_scene {
+            self.party_invited_puuids.insert(key);
+            return;
+        }
+        self.party_inviting_puuids.insert(key);
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::InviteFriendToParty {
+                party_id,
+                puuid: friend.puuid.clone(),
+                game_name: friend.game_name.clone(),
+                tag_line: friend.tag_line.clone(),
+            });
+        }
+    }
+
+    pub fn open_whisper_inspector(&mut self) {
+        if let Some(w) = &self.active_whisper {
+            let puuid = w.puuid.clone();
+            self.whisper_inspector_return = true;
+            self.open_inspector(puuid);
+        }
+    }
+
+    pub fn back_to_whisper(&mut self) {
+        self.close_inspector();
+        self.whisper_inspector_return = false;
     }
 
     pub fn commit_history_search_bar(&mut self) {
@@ -1801,6 +2091,15 @@ impl AppState {
                         self.friends_search_edit.text.clear();
                         self.friends_offline_open = false;
                         self.active_whisper = None;
+                        self.whisper_drafts.clear();
+                        self.whisper_inspector_return = false;
+                        self.friend_requests.clear();
+                        self.friend_requests_open = false;
+                        self.friend_requests_status = FriendsStatus::Idle;
+                        self.friend_request_input = TextEdit::default();
+                        self.friend_request_error = None;
+                        self.friend_request_pending_pids.clear();
+                        self.friend_request_sending = false;
                         self.blocked_players.clear();
                         self.blocklist_status = FriendsStatus::Idle;
                         self.block_search.text.clear();
@@ -1814,6 +2113,19 @@ impl AppState {
                         self.self_peak_rank = None;
                         self.self_level = None;
                         self.self_recent_matches.clear();
+                        self.account_penalties.clear();
+                        self.penalties_unverified = false;
+                        self.penalties_expanded = false;
+                        self.party = None;
+                        self.party_loading = false;
+                        self.party_error = None;
+                        self.party_manage_open = false;
+                        self.party_join_open = false;
+                        self.party_join_input = TextEdit::default();
+                        self.party_join_confirm_leave = false;
+                        self.party_busy = false;
+                        self.party_invited_puuids.clear();
+                        self.party_inviting_puuids.clear();
                         self.inspector = None;
                         self.shop = None;
                         self.shop_status = ShopStatus::Idle;
@@ -1838,6 +2150,10 @@ impl AppState {
                     }
                     if let Some(id) = self_riot_id {
                         self.self_riot_id = Some(id);
+                    }
+                    if entered_menu && !self.is_fixture_scene {
+                        self.request_penalties();
+                        self.request_party();
                     }
                     if self.route == Route::Shop {
                         self.request_shop(false);
@@ -2134,6 +2450,105 @@ impl AppState {
                     if generation == self.history_query_gen {
                         self.history_stats = Some(stats);
                         self.history_filtered_matches = Some(matches);
+                    }
+                }
+                RiotEvent::HistoryInsightsQueried {
+                    generation,
+                    insights,
+                } => {
+                    if generation == self.history_insights_gen {
+                        self.history_insights = Some(insights);
+                        self.history_insights_loading = false;
+                        self.history_insights_failed = false;
+                    }
+                }
+                RiotEvent::HistoryInsightsFailed { generation } => {
+                    if generation == self.history_insights_gen {
+                        self.history_insights_loading = false;
+                        self.history_insights_failed = true;
+                    }
+                }
+                RiotEvent::PenaltiesLoaded { puuid, penalties } => {
+                    if self
+                        .self_puuid
+                        .as_deref()
+                        .is_none_or(|me| me.eq_ignore_ascii_case(&puuid))
+                    {
+                        self.account_penalties = penalties;
+                        self.penalties_unverified = false;
+                    }
+                }
+                RiotEvent::PenaltiesFailed => {
+                    if !self.account_penalties.is_empty() {
+                        self.penalties_unverified = true;
+                    }
+                }
+                RiotEvent::FriendRequestsLoaded(reqs) => {
+                    self.friend_requests = reqs;
+                    self.friend_requests_status = FriendsStatus::Loaded;
+                }
+                RiotEvent::FriendRequestsFailed { status_code } => {
+                    self.friend_requests_status = match status_code {
+                        Some(404) => FriendsStatus::ChatStopped,
+                        Some(503) => FriendsStatus::ChatUnavailable,
+                        _ => FriendsStatus::Failed,
+                    };
+                }
+                RiotEvent::FriendRequestMutationDone {
+                    pid,
+                    ok,
+                    accepted: _,
+                    error,
+                } => {
+                    if let Some(p) = pid {
+                        self.friend_request_pending_pids.remove(&p);
+                    } else {
+                        self.friend_request_sending = false;
+                        if ok {
+                            self.friend_request_input = TextEdit::default();
+                            self.friend_request_error = None;
+                            self.toast_message = Some("Friend request sent".into());
+                        }
+                    }
+                    if let Some(err) = error {
+                        self.friend_request_error = Some(err);
+                    }
+                }
+                RiotEvent::PartyLoaded { puuid, party } => {
+                    if self
+                        .self_puuid
+                        .as_deref()
+                        .is_none_or(|me| me.eq_ignore_ascii_case(&puuid))
+                    {
+                        let changed_party = self.party.as_ref().map(|p| p.party_id.as_str())
+                            != party.as_ref().map(|p| p.party_id.as_str());
+                        if changed_party {
+                            self.party_invited_puuids.clear();
+                            self.party_inviting_puuids.clear();
+                        }
+                        self.party = party;
+                        self.party_loading = false;
+                        self.party_busy = false;
+                        self.party_error = None;
+                        self.party_join_confirm_leave = false;
+                        if self.party_join_open && self.party.is_some() {
+                            self.party_join_input = TextEdit::default();
+                            self.party_join_open = false;
+                        }
+                    }
+                }
+                RiotEvent::PartyFailed { error } => {
+                    self.party_loading = false;
+                    self.party_busy = false;
+                    self.party_error = Some(error);
+                }
+                RiotEvent::PartyInviteResult { puuid, ok, error } => {
+                    let key = puuid.to_ascii_lowercase();
+                    self.party_inviting_puuids.remove(&key);
+                    if ok {
+                        self.party_invited_puuids.insert(key);
+                    } else if let Some(err) = error {
+                        self.toast_message = Some(err);
                     }
                 }
                 RiotEvent::ConfigReloaded(new_settings) => {

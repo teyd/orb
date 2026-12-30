@@ -102,6 +102,45 @@ pub enum RiotCommand {
         query: crate::filter::MatchFilterQuery,
         streamer_mode: bool,
     },
+    QueryHistoryInsights {
+        generation: u64,
+        query: crate::filter::MatchFilterQuery,
+        streamer_mode: bool,
+    },
+    LoadPenalties,
+    LoadFriendRequests,
+    SendFriendRequest {
+        game_name: String,
+        tag_line: String,
+    },
+    AcceptFriendRequest {
+        pid: String,
+        game_name: String,
+        tag_line: String,
+    },
+    DeleteFriendRequest {
+        pid: String,
+    },
+    LoadParty,
+    SetPartyAccessibility {
+        party_id: String,
+        accessibility: crate::models::PartyAccessibility,
+    },
+    GeneratePartyCode {
+        party_id: String,
+    },
+    DisablePartyCode {
+        party_id: String,
+    },
+    JoinPartyByCode {
+        code: String,
+    },
+    InviteFriendToParty {
+        party_id: String,
+        puuid: String,
+        game_name: String,
+        tag_line: String,
+    },
     CheckTwitchStreams(Vec<(String, String, String)>),
     ResolveNames(Vec<String>),
 }
@@ -185,6 +224,40 @@ pub enum RiotEvent {
         generation: u64,
         stats: crate::filter::HistoryAggregateStats,
         matches: Vec<RecordedMatch>,
+    },
+    HistoryInsightsQueried {
+        generation: u64,
+        insights: crate::models::HistoryInsights,
+    },
+    HistoryInsightsFailed {
+        generation: u64,
+    },
+    PenaltiesLoaded {
+        puuid: String,
+        penalties: Vec<crate::models::AccountPenalty>,
+    },
+    PenaltiesFailed,
+    FriendRequestsLoaded(Vec<crate::models::FriendRequest>),
+    FriendRequestsFailed {
+        status_code: Option<u16>,
+    },
+    FriendRequestMutationDone {
+        pid: Option<String>,
+        ok: bool,
+        accepted: bool,
+        error: Option<String>,
+    },
+    PartyLoaded {
+        puuid: String,
+        party: Option<crate::models::PartyState>,
+    },
+    PartyFailed {
+        error: String,
+    },
+    PartyInviteResult {
+        puuid: String,
+        ok: bool,
+        error: Option<String>,
     },
     ConfigReloaded(AppSettings),
     UpdateStatus(crate::updater::UpdateState),
@@ -1406,6 +1479,407 @@ async fn run_service_loop(
                                         matches,
                                     },
                                 );
+                            }
+                        });
+                    }
+                    RiotCommand::QueryHistoryInsights {
+                        generation,
+                        query,
+                        streamer_mode,
+                    } => {
+                        let st = Arc::clone(&storage);
+                        let ev = Arc::clone(&events);
+                        let wk = waker.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let res = st
+                                .lock()
+                                .ok()
+                                .and_then(|db| db.query_history_insights(&query, streamer_mode, Utc::now().timestamp()).ok());
+                            match res {
+                                Some(insights) => push_event(
+                                    &ev,
+                                    &wk,
+                                    RiotEvent::HistoryInsightsQueried {
+                                        generation,
+                                        insights,
+                                    },
+                                ),
+                                None => push_event(
+                                    &ev,
+                                    &wk,
+                                    RiotEvent::HistoryInsightsFailed { generation },
+                                ),
+                            }
+                        });
+                    }
+                    RiotCommand::LoadPenalties => {
+                        let Some(auth) = active_auth.clone() else {
+                            continue;
+                        };
+                        let Some(remote) = get_remote(&mut remote_slot) else {
+                            continue;
+                        };
+                        let ev = Arc::clone(&events);
+                        let wk = waker.clone();
+                        session_tasks.spawn(async move {
+                            match remote.get_penalties(&auth).await {
+                                Ok(penalties) => push_event(
+                                    &ev,
+                                    &wk,
+                                    RiotEvent::PenaltiesLoaded {
+                                        puuid: auth.self_puuid,
+                                        penalties,
+                                    },
+                                ),
+                                Err(_) => push_event(&ev, &wk, RiotEvent::PenaltiesFailed),
+                            }
+                        });
+                    }
+                    RiotCommand::LoadFriendRequests => {
+                        let ev = Arc::clone(&events);
+                        let wk = waker.clone();
+                        session_tasks.spawn(async move {
+                            let res = match LockfileData::read_default()
+                                .and_then(LocalRiotClient::new)
+                            {
+                                Ok(local) => local.fetch_friend_requests().await,
+                                Err(e) => Err(e),
+                            };
+                            match res {
+                                Ok(reqs) => {
+                                    push_event(&ev, &wk, RiotEvent::FriendRequestsLoaded(reqs));
+                                }
+                                Err(local::LocalError::Status(code)) => {
+                                    push_event(
+                                        &ev,
+                                        &wk,
+                                        RiotEvent::FriendRequestsFailed {
+                                            status_code: Some(code),
+                                        },
+                                    );
+                                }
+                                Err(_) => {
+                                    push_event(
+                                        &ev,
+                                        &wk,
+                                        RiotEvent::FriendRequestsFailed { status_code: None },
+                                    );
+                                }
+                            }
+                        });
+                    }
+                    RiotCommand::SendFriendRequest {
+                        game_name,
+                        tag_line,
+                    } => {
+                        let ev = Arc::clone(&events);
+                        let wk = waker.clone();
+                        session_tasks.spawn(async move {
+                            let res = match LockfileData::read_default()
+                                .and_then(LocalRiotClient::new)
+                            {
+                                Ok(local) => {
+                                    let r = local.send_friend_request(&game_name, &tag_line).await;
+                                    if r.is_ok()
+                                        && let Ok(reqs) = local.fetch_friend_requests().await
+                                    {
+                                        push_event(&ev, &wk, RiotEvent::FriendRequestsLoaded(reqs));
+                                    }
+                                    r
+                                }
+                                Err(e) => Err(e),
+                            };
+                            match res {
+                                Ok(()) => push_event(
+                                    &ev,
+                                    &wk,
+                                    RiotEvent::FriendRequestMutationDone {
+                                        pid: None,
+                                        ok: true,
+                                        accepted: false,
+                                        error: None,
+                                    },
+                                ),
+                                Err(e) => push_event(
+                                    &ev,
+                                    &wk,
+                                    RiotEvent::FriendRequestMutationDone {
+                                        pid: None,
+                                        ok: false,
+                                        accepted: false,
+                                        error: Some(format!("Couldn’t send request ({e})")),
+                                    },
+                                ),
+                            }
+                        });
+                    }
+                    RiotCommand::AcceptFriendRequest {
+                        pid,
+                        game_name,
+                        tag_line,
+                    } => {
+                        let ev = Arc::clone(&events);
+                        let wk = waker.clone();
+                        let cat_c = catalog.clone();
+                        let cap_c = dev_capture.clone();
+                        session_tasks.spawn(async move {
+                            let res = match LockfileData::read_default()
+                                .and_then(LocalRiotClient::new)
+                            {
+                                Ok(local) => {
+                                    let r = local.send_friend_request(&game_name, &tag_line).await;
+                                    if let Ok(reqs) = local.fetch_friend_requests().await {
+                                        push_event(&ev, &wk, RiotEvent::FriendRequestsLoaded(reqs));
+                                    }
+                                    if r.is_ok() {
+                                        let friends_ev =
+                                            load_friends_event(&local, &cat_c, &cap_c).await;
+                                        push_event(&ev, &wk, friends_ev);
+                                    }
+                                    r
+                                }
+                                Err(e) => Err(e),
+                            };
+                            push_event(
+                                &ev,
+                                &wk,
+                                RiotEvent::FriendRequestMutationDone {
+                                    pid: Some(pid),
+                                    ok: res.is_ok(),
+                                    accepted: res.is_ok(),
+                                    error: res.err().map(|e| format!("Couldn’t accept ({e})")),
+                                },
+                            );
+                        });
+                    }
+                    RiotCommand::DeleteFriendRequest { pid } => {
+                        let ev = Arc::clone(&events);
+                        let wk = waker.clone();
+                        session_tasks.spawn(async move {
+                            let res = match LockfileData::read_default()
+                                .and_then(LocalRiotClient::new)
+                            {
+                                Ok(local) => {
+                                    let r = local.delete_friend_request(&pid).await;
+                                    if let Ok(reqs) = local.fetch_friend_requests().await {
+                                        push_event(&ev, &wk, RiotEvent::FriendRequestsLoaded(reqs));
+                                    }
+                                    r
+                                }
+                                Err(e) => Err(e),
+                            };
+                            push_event(
+                                &ev,
+                                &wk,
+                                RiotEvent::FriendRequestMutationDone {
+                                    pid: Some(pid),
+                                    ok: res.is_ok(),
+                                    accepted: false,
+                                    error: res.err().map(|e| format!("Couldn’t update request ({e})")),
+                                },
+                            );
+                        });
+                    }
+                    RiotCommand::LoadParty => {
+                        let Some(auth) = active_auth.clone() else {
+                            continue;
+                        };
+                        let Some(remote) = get_remote(&mut remote_slot) else {
+                            continue;
+                        };
+                        let ev = Arc::clone(&events);
+                        let wk = waker.clone();
+                        session_tasks.spawn(async move {
+                            match load_party_with_names(&remote, &auth).await {
+                                Ok(party) => push_event(
+                                    &ev,
+                                    &wk,
+                                    RiotEvent::PartyLoaded {
+                                        puuid: auth.self_puuid,
+                                        party,
+                                    },
+                                ),
+                                Err(e) => push_event(
+                                    &ev,
+                                    &wk,
+                                    RiotEvent::PartyFailed {
+                                        error: format!("Party unavailable ({e})"),
+                                    },
+                                ),
+                            }
+                        });
+                    }
+                    RiotCommand::SetPartyAccessibility {
+                        party_id,
+                        accessibility,
+                    } => {
+                        let Some(auth) = active_auth.clone() else { continue };
+                        let Some(remote) = get_remote(&mut remote_slot) else { continue };
+                        let ev = Arc::clone(&events);
+                        let wk = waker.clone();
+                        session_tasks.spawn(async move {
+                            match remote
+                                .set_party_accessibility(&auth, &party_id, accessibility)
+                                .await
+                            {
+                                Ok(mut party) => {
+                                    resolve_party_member_names(&remote, &auth, &mut party).await;
+                                    push_event(
+                                        &ev,
+                                        &wk,
+                                        RiotEvent::PartyLoaded {
+                                            puuid: auth.self_puuid,
+                                            party: Some(party),
+                                        },
+                                    );
+                                }
+                                Err(e) => push_event(
+                                    &ev,
+                                    &wk,
+                                    RiotEvent::PartyFailed {
+                                        error: format!("Couldn’t update party access ({e})"),
+                                    },
+                                ),
+                            }
+                        });
+                    }
+                    RiotCommand::GeneratePartyCode { party_id } => {
+                        let Some(auth) = active_auth.clone() else { continue };
+                        let Some(remote) = get_remote(&mut remote_slot) else { continue };
+                        let ev = Arc::clone(&events);
+                        let wk = waker.clone();
+                        session_tasks.spawn(async move {
+                            match remote.generate_party_code(&auth, &party_id).await {
+                                Ok(mut party) => {
+                                    resolve_party_member_names(&remote, &auth, &mut party).await;
+                                    push_event(
+                                        &ev,
+                                        &wk,
+                                        RiotEvent::PartyLoaded {
+                                            puuid: auth.self_puuid,
+                                            party: Some(party),
+                                        },
+                                    );
+                                }
+                                Err(e) => push_event(
+                                    &ev,
+                                    &wk,
+                                    RiotEvent::PartyFailed {
+                                        error: format!("Couldn’t generate party code ({e})"),
+                                    },
+                                ),
+                            }
+                        });
+                    }
+                    RiotCommand::DisablePartyCode { party_id } => {
+                        let Some(auth) = active_auth.clone() else { continue };
+                        let Some(remote) = get_remote(&mut remote_slot) else { continue };
+                        let ev = Arc::clone(&events);
+                        let wk = waker.clone();
+                        session_tasks.spawn(async move {
+                            match remote.disable_party_code(&auth, &party_id).await {
+                                Ok(mut party) => {
+                                    resolve_party_member_names(&remote, &auth, &mut party).await;
+                                    push_event(
+                                        &ev,
+                                        &wk,
+                                        RiotEvent::PartyLoaded {
+                                            puuid: auth.self_puuid,
+                                            party: Some(party),
+                                        },
+                                    );
+                                }
+                                Err(e) => push_event(
+                                    &ev,
+                                    &wk,
+                                    RiotEvent::PartyFailed {
+                                        error: format!("Couldn’t disable party code ({e})"),
+                                    },
+                                ),
+                            }
+                        });
+                    }
+                    RiotCommand::JoinPartyByCode { code } => {
+                        let Some(auth) = active_auth.clone() else { continue };
+                        let Some(remote) = get_remote(&mut remote_slot) else { continue };
+                        let ev = Arc::clone(&events);
+                        let wk = waker.clone();
+                        session_tasks.spawn(async move {
+                            match remote.join_party_by_code(&auth, &code).await {
+                                Ok(_) => match load_party_with_names(&remote, &auth).await {
+                                    Ok(party) => push_event(
+                                        &ev,
+                                        &wk,
+                                        RiotEvent::PartyLoaded {
+                                            puuid: auth.self_puuid,
+                                            party,
+                                        },
+                                    ),
+                                    Err(e) => push_event(
+                                        &ev,
+                                        &wk,
+                                        RiotEvent::PartyFailed {
+                                            error: format!("Joined, but couldn’t refresh party ({e})"),
+                                        },
+                                    ),
+                                },
+                                Err(RiotApiError::Status(404)) => push_event(
+                                    &ev,
+                                    &wk,
+                                    RiotEvent::PartyFailed {
+                                        error: "Party code is invalid or expired.".into(),
+                                    },
+                                ),
+                                Err(RiotApiError::Status(409)) => push_event(
+                                    &ev,
+                                    &wk,
+                                    RiotEvent::PartyFailed {
+                                        error: "That party is full or closed.".into(),
+                                    },
+                                ),
+                                Err(e) => push_event(
+                                    &ev,
+                                    &wk,
+                                    RiotEvent::PartyFailed {
+                                        error: format!("Couldn’t join party ({e})"),
+                                    },
+                                ),
+                            }
+                        });
+                    }
+                    RiotCommand::InviteFriendToParty {
+                        party_id,
+                        puuid,
+                        game_name,
+                        tag_line,
+                    } => {
+                        let Some(auth) = active_auth.clone() else { continue };
+                        let Some(remote) = get_remote(&mut remote_slot) else { continue };
+                        let ev = Arc::clone(&events);
+                        let wk = waker.clone();
+                        session_tasks.spawn(async move {
+                            match remote
+                                .invite_to_party_by_name(&auth, &party_id, &game_name, &tag_line)
+                                .await
+                            {
+                                Ok(()) => push_event(
+                                    &ev,
+                                    &wk,
+                                    RiotEvent::PartyInviteResult {
+                                        puuid,
+                                        ok: true,
+                                        error: None,
+                                    },
+                                ),
+                                Err(e) => push_event(
+                                    &ev,
+                                    &wk,
+                                    RiotEvent::PartyInviteResult {
+                                        puuid,
+                                        ok: false,
+                                        error: Some(format!("Invite failed ({e})")),
+                                    },
+                                ),
                             }
                         });
                     }
@@ -3553,6 +4027,49 @@ fn start_lockfile_watcher(
     platform::DirWatcher::watch_dir(&dir, move || {
         let _ = tx.send(());
     })
+}
+
+async fn resolve_party_member_names(
+    remote: &RemoteRiotClient,
+    auth: &RiotSessionAuth,
+    party: &mut crate::models::PartyState,
+) {
+    let puuids: Vec<String> = party
+        .members
+        .iter()
+        .filter(|m| !m.puuid.is_empty())
+        .map(|m| m.puuid.clone())
+        .collect();
+    if puuids.is_empty() {
+        return;
+    }
+    if let Ok(resolved) = remote.batch_name_service(auth, &puuids).await {
+        for member in &mut party.members {
+            if let Some(entry) = resolved
+                .iter()
+                .find(|e| e.subject.eq_ignore_ascii_case(&member.puuid))
+                && !entry.game_name.trim().is_empty()
+            {
+                member.riot_id = Some(if entry.tag_line.trim().is_empty() {
+                    entry.game_name.clone()
+                } else {
+                    format!("{}#{}", entry.game_name, entry.tag_line)
+                });
+            }
+        }
+    }
+}
+
+async fn load_party_with_names(
+    remote: &RemoteRiotClient,
+    auth: &RiotSessionAuth,
+) -> Result<Option<crate::models::PartyState>, RiotApiError> {
+    let Some(party_id) = remote.get_player_party_id(auth).await? else {
+        return Ok(None);
+    };
+    let mut party = remote.get_party(auth, &party_id).await?;
+    resolve_party_member_names(remote, auth, &mut party).await;
+    Ok(Some(party))
 }
 
 #[cfg(test)]

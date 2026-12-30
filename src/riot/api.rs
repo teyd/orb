@@ -576,6 +576,304 @@ impl RemoteRiotClient {
         shop.wallet = self.get_wallet(auth).await?;
         Ok(shop)
     }
+
+    /// Fetch active account restrictions / queue bans (`GET /restrictions/v3/penalties`).
+    pub async fn get_penalties(
+        &self,
+        auth: &RiotSessionAuth,
+    ) -> Result<Vec<crate::models::AccountPenalty>, RiotApiError> {
+        let url = format!("{}/restrictions/v3/penalties", auth.pd_base());
+        let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
+        parse_penalties_v3(&bytes)
+    }
+
+    /// Fetch the signed-in player's current party ID (`GET /parties/v1/players/{puuid}`).
+    pub async fn get_player_party_id(
+        &self,
+        auth: &RiotSessionAuth,
+    ) -> Result<Option<String>, RiotApiError> {
+        let url = format!("{}/parties/v1/players/{}", auth.glz_base(), auth.self_puuid);
+        let bytes = match self.send_bytes(Method::GET, &url, auth, None).await {
+            Ok(b) => b,
+            Err(RiotApiError::Status(404)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Resp {
+            #[serde(rename = "CurrentPartyID", default)]
+            current_party_id: String,
+        }
+        let parsed: Resp = serde_json::from_slice(&bytes)?;
+        if parsed.current_party_id.trim().is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(parsed.current_party_id))
+        }
+    }
+
+    /// Fetch live party details (`GET /parties/v1/parties/{party_id}`).
+    pub async fn get_party(
+        &self,
+        auth: &RiotSessionAuth,
+        party_id: &str,
+    ) -> Result<crate::models::PartyState, RiotApiError> {
+        let url = format!("{}/parties/v1/parties/{}", auth.glz_base(), party_id);
+        let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
+        parse_party_state(&bytes, &auth.self_puuid)
+    }
+
+    /// Toggle party accessibility (`POST /parties/v1/parties/{party_id}/accessibility`).
+    pub async fn set_party_accessibility(
+        &self,
+        auth: &RiotSessionAuth,
+        party_id: &str,
+        accessibility: crate::models::PartyAccessibility,
+    ) -> Result<crate::models::PartyState, RiotApiError> {
+        let url = format!(
+            "{}/parties/v1/parties/{}/accessibility",
+            auth.glz_base(),
+            party_id
+        );
+        let val = match accessibility {
+            crate::models::PartyAccessibility::Open => "OPEN",
+            crate::models::PartyAccessibility::Closed => "CLOSED",
+        };
+        let body = serde_json::json!({ "accessibility": val }).to_string();
+        let bytes = self.send_bytes(Method::POST, &url, auth, Some(body)).await?;
+        parse_party_state(&bytes, &auth.self_puuid)
+    }
+
+    /// Generate a shareable party invite code (`POST /parties/v1/parties/{party_id}/invitecode`).
+    pub async fn generate_party_code(
+        &self,
+        auth: &RiotSessionAuth,
+        party_id: &str,
+    ) -> Result<crate::models::PartyState, RiotApiError> {
+        let url = format!(
+            "{}/parties/v1/parties/{}/invitecode",
+            auth.glz_base(),
+            party_id
+        );
+        let bytes = self.send_bytes(Method::POST, &url, auth, Some("{}".into())).await?;
+        parse_party_state(&bytes, &auth.self_puuid)
+    }
+
+    /// Disable the active party invite code (`DELETE /parties/v1/parties/{party_id}/invitecode`).
+    pub async fn disable_party_code(
+        &self,
+        auth: &RiotSessionAuth,
+        party_id: &str,
+    ) -> Result<crate::models::PartyState, RiotApiError> {
+        let url = format!(
+            "{}/parties/v1/parties/{}/invitecode",
+            auth.glz_base(),
+            party_id
+        );
+        let bytes = self.send_bytes(Method::DELETE, &url, auth, None).await?;
+        parse_party_state(&bytes, &auth.self_puuid)
+    }
+
+    /// Join another player's party by invite code (`POST /parties/v1/players/joinbycode/{code}`).
+    pub async fn join_party_by_code(
+        &self,
+        auth: &RiotSessionAuth,
+        code: &str,
+    ) -> Result<Option<String>, RiotApiError> {
+        let encoded: String = url::form_urlencoded::byte_serialize(code.as_bytes()).collect();
+        let url = format!(
+            "{}/parties/v1/players/joinbycode/{}",
+            auth.glz_base(),
+            encoded
+        );
+        let bytes = self.send_bytes(Method::POST, &url, auth, Some("{}".into())).await?;
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        Ok(v.get("CurrentPartyID")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned))
+    }
+
+    /// Invite a player to the current party by Riot ID (`POST /parties/v1/parties/{party_id}/invites/name/{name}/tag/{tag}`).
+    pub async fn invite_to_party_by_name(
+        &self,
+        auth: &RiotSessionAuth,
+        party_id: &str,
+        game_name: &str,
+        tag_line: &str,
+    ) -> Result<(), RiotApiError> {
+        let enc_name: String = url::form_urlencoded::byte_serialize(game_name.as_bytes()).collect();
+        let enc_tag: String = url::form_urlencoded::byte_serialize(tag_line.as_bytes()).collect();
+        let url = format!(
+            "{}/parties/v1/parties/{}/invites/name/{}/tag/{}",
+            auth.glz_base(),
+            party_id,
+            enc_name,
+            enc_tag
+        );
+        let _ = self.send_bytes(Method::POST, &url, auth, Some("{}".into())).await?;
+        Ok(())
+    }
+}
+
+fn parse_penalties_v3(bytes: &[u8]) -> Result<Vec<crate::models::AccountPenalty>, RiotApiError> {
+    let root: serde_json::Value = serde_json::from_slice(bytes)?;
+    let now = chrono::Utc::now().timestamp();
+    let Some(arr) = root.get("Penalties").and_then(|v| v.as_array()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for p in arr {
+        let id = p
+            .get("ID")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let reason = p
+            .get("Reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let expiry_str = p.get("Expiry").and_then(|v| v.as_str()).unwrap_or_default();
+        let expires_at = chrono::DateTime::parse_from_rfc3339(expiry_str)
+            .ok()
+            .map(|dt| dt.timestamp());
+        // Skip already-expired penalties.
+        if let Some(exp) = expires_at
+            && exp <= now
+        {
+            continue;
+        }
+        let is_indefinite = p
+            .get("IsIndefinite")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || expires_at.is_some_and(|exp| exp - now > 10 * 365 * 86_400);
+
+        let has_queue = p
+            .get("QueueRestrictionEffect")
+            .is_some_and(|v| !v.is_null());
+        let has_chat = p.get("RiotRestrictionEffect").is_some_and(|v| !v.is_null())
+            || reason.to_ascii_lowercase().contains("chat")
+            || reason.to_ascii_lowercase().contains("comms");
+        let label = if has_queue {
+            let queues = p
+                .pointer("/QueueRestrictionEffect/QueueIDs")
+                .and_then(|v| v.as_array());
+            let comp_only = queues.is_some_and(|qs| {
+                !qs.is_empty()
+                    && qs
+                        .iter()
+                        .all(|q| q.as_str().is_some_and(|s| s.eq_ignore_ascii_case("competitive")))
+            });
+            if comp_only {
+                "Competitive queue restricted".to_string()
+            } else {
+                "Queue restricted".to_string()
+            }
+        } else if has_chat {
+            "Chat restricted".to_string()
+        } else if reason.to_ascii_lowercase().contains("afk")
+            || reason.to_ascii_lowercase().contains("dodge")
+        {
+            "Queue penalty active".to_string()
+        } else {
+            "Restriction active".to_string()
+        };
+
+        out.push(crate::models::AccountPenalty {
+            id,
+            reason,
+            label,
+            is_queue_restriction: has_queue,
+            is_indefinite,
+            expires_at: if is_indefinite { None } else { expires_at },
+        });
+    }
+    // Queue restrictions first, then longest remaining duration.
+    out.sort_by(|a, b| {
+        b.is_queue_restriction
+            .cmp(&a.is_queue_restriction)
+            .then_with(|| b.is_indefinite.cmp(&a.is_indefinite))
+            .then_with(|| b.expires_at.cmp(&a.expires_at))
+    });
+    Ok(out)
+}
+
+fn parse_party_state(
+    bytes: &[u8],
+    self_puuid: &str,
+) -> Result<crate::models::PartyState, RiotApiError> {
+    let root: serde_json::Value = serde_json::from_slice(bytes)?;
+    let party_id = root
+        .get("ID")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let accessibility = match root.get("Accessibility").and_then(|v| v.as_str()) {
+        Some(s) if s.eq_ignore_ascii_case("OPEN") => Some(crate::models::PartyAccessibility::Open),
+        Some(s) if s.eq_ignore_ascii_case("CLOSED") => {
+            Some(crate::models::PartyAccessibility::Closed)
+        }
+        _ => None,
+    };
+    let queue_id = root
+        .pointer("/MatchmakingData/QueueID")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let invite_code = root
+        .get("InviteCode")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let max_size = root
+        .get("MaxPartySize")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .or(Some(5));
+
+    let mut members = Vec::new();
+    let mut can_manage = false;
+    if let Some(arr) = root.get("Members").and_then(|v| v.as_array()) {
+        for m in arr {
+            let puuid = m
+                .get("Subject")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let is_self = puuid.eq_ignore_ascii_case(self_puuid);
+            let is_leader = m.get("IsOwner").and_then(|v| v.as_bool()).unwrap_or(false);
+            if is_self && is_leader {
+                can_manage = true;
+            }
+            let is_ready = m.get("IsReady").and_then(|v| v.as_bool());
+            let incognito = m
+                .pointer("/PlayerIdentity/Incognito")
+                .and_then(|v| v.as_bool());
+            members.push(crate::models::PartyMember {
+                puuid,
+                riot_id: None,
+                is_self,
+                is_leader,
+                is_ready,
+                incognito,
+            });
+        }
+    }
+    // Leader first, then service order.
+    members.sort_by_key(|m| !m.is_leader);
+
+    Ok(crate::models::PartyState {
+        party_id,
+        accessibility,
+        queue_id,
+        max_size,
+        invite_code,
+        can_manage,
+        members,
+    })
 }
 
 /// Zero-copy typed parser for `POST /store/v3/storefront/{puuid}`.
