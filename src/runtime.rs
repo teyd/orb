@@ -7,6 +7,7 @@ enum Mode {
     Tooling,
     DevScene,
     DevLive,
+    DevSocial,
     Bench,
 }
 
@@ -40,10 +41,11 @@ fn resolve(args: &[String], profile: Option<&str>, tooling: bool) -> Result<Mode
     let mode = match (sandbox, profile) {
         (false, None) => Mode::Stable,
         (false, Some("bench")) => Mode::Bench,
-        (_, Some("scene")) | (true, Some("live" | "bench")) => Mode::DevScene,
+        (_, Some("scene")) | (true, Some("live" | "live-social" | "bench")) => Mode::DevScene,
         (false, Some("live")) => Mode::DevLive,
+        (false, Some("live-social")) => Mode::DevSocial,
         (true, None) => Mode::Tooling,
-        _ => return Err("Unknown ORB_DEV profile. Use scene, live or bench."),
+        _ => return Err("Unknown ORB_DEV profile. Use scripts/dev.ps1 to start Orb Dev."),
     };
     if !tooling && !matches!(mode, Mode::Stable | Mode::Bench) {
         return Err("Orb Dev and Rune tooling require --features tooling.");
@@ -68,10 +70,13 @@ fn mode() -> Mode {
 }
 
 pub fn is_dev() -> bool {
-    matches!(mode(), Mode::DevScene | Mode::DevLive | Mode::Bench)
+    matches!(
+        mode(),
+        Mode::DevScene | Mode::DevLive | Mode::DevSocial | Mode::Bench
+    )
 }
 
-pub fn read_only() -> bool {
+pub fn isolated() -> bool {
     mode() != Mode::Stable
 }
 
@@ -80,7 +85,11 @@ pub fn is_offline() -> bool {
 }
 
 pub fn force_live_diagnostics() -> bool {
-    mode() == Mode::DevLive
+    matches!(mode(), Mode::DevLive | Mode::DevSocial)
+}
+
+pub fn social_actions_enabled() -> bool {
+    mode() == Mode::DevSocial
 }
 
 pub fn is_benchmark() -> bool {
@@ -88,7 +97,7 @@ pub fn is_benchmark() -> bool {
 }
 
 pub fn data_dir_name() -> &'static str {
-    if read_only() { "OrbDev" } else { "Orb" }
+    if isolated() { "OrbDev" } else { "Orb" }
 }
 
 pub fn app_display_name() -> &'static str {
@@ -101,7 +110,9 @@ pub fn window_title() -> &'static str {
         return crate::APP_NAME;
     }
     TITLE.get_or_init(|| {
-        let label = if force_live_diagnostics() {
+        let label = if social_actions_enabled() {
+            "Orb Dev · Live social actions"
+        } else if force_live_diagnostics() {
             "Orb Dev · Read-only"
         } else {
             "Orb Dev"
@@ -146,6 +157,8 @@ mod tests {
         assert_eq!(resolve(&[], None, false), Ok(Mode::Stable));
         assert_eq!(resolve(&[], Some("bench"), false), Ok(Mode::Bench));
         assert_eq!(resolve(&[], Some("live"), true), Ok(Mode::DevLive));
+        assert_eq!(resolve(&[], Some("live-social"), true), Ok(Mode::DevSocial));
+        assert!(resolve(&[], Some("live-social"), false).is_err());
         assert_eq!(resolve(&[], Some("scene"), true), Ok(Mode::DevScene));
         assert!(resolve(&[], Some("live"), false).is_err());
         assert!(resolve(&[], Some("typo"), true).is_err());
@@ -167,6 +180,10 @@ mod tests {
             let args = [flag.to_owned()];
             assert_eq!(resolve(&args, None, true), Ok(Mode::Tooling));
             assert_eq!(resolve(&args, Some("live"), true), Ok(Mode::DevScene));
+            assert_eq!(
+                resolve(&args, Some("live-social"), true),
+                Ok(Mode::DevScene)
+            );
             assert!(resolve(&args, None, false).is_err());
         }
     }

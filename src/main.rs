@@ -23,7 +23,7 @@ fn main() {
     let tooling_run = orb::runtime::is_offline();
 
     // Handle out-of-process `rune-update --apply-update` handoff before GUI startup (stable only).
-    if !orb::runtime::read_only() {
+    if !orb::runtime::isolated() {
         rune_update::apply::run_if_asked(|| Some(orb::updater::updater_data_dir()));
     }
 

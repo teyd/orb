@@ -149,7 +149,7 @@ async fn check_portable_feed(http: &reqwest::Client) -> UpdateState {
 /// Check for updates using `rune-update` (`GitHubReleasesFeed`), falling back to a read-only
 /// `latest.json` check on portable / dev builds.
 pub async fn check_for_updates(http: &reqwest::Client) -> (UpdateState, Option<PendingUpdate>) {
-    if crate::runtime::read_only() {
+    if crate::runtime::isolated() {
         return (
             UpdateState::Error("Updates are disabled in Orb Dev.".to_string()),
             None,
@@ -212,7 +212,7 @@ pub fn download_update_blocking(
     info: &PendingUpdate,
     on_progress: impl Fn(u8) + Send + Sync + 'static,
 ) -> Result<String, String> {
-    if crate::runtime::read_only() {
+    if crate::runtime::isolated() {
         return Err("Updates are disabled in Orb Dev.".to_string());
     }
     let last = std::sync::atomic::AtomicU8::new(u8::MAX);
@@ -232,7 +232,7 @@ pub fn download_update_blocking(
 
 /// Apply a staged `rune-update` bundle and restart Orb.
 pub fn apply_update_and_restart_blocking(info: Option<&PendingUpdate>) -> Result<(), String> {
-    if crate::runtime::read_only() {
+    if crate::runtime::isolated() {
         return Err("Updates are disabled in Orb Dev.".to_string());
     }
     let Some(info) = info else {

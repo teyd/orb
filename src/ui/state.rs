@@ -477,7 +477,7 @@ impl AppState {
             self.apply_logging();
         }
         if let Some(waker) = self.waker.clone() {
-            let auto_updates_enabled = self.settings.auto_updates && !crate::runtime::read_only();
+            let auto_updates_enabled = self.settings.auto_updates && !crate::runtime::isolated();
             let dev_capture_enabled =
                 self.settings.dev_capture_enabled || crate::runtime::force_live_diagnostics();
             let (tx, events) = crate::riot::spawn_riot_service(

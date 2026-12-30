@@ -161,12 +161,12 @@ pub enum RiotCommand {
     ResolveNames(Vec<String>),
 }
 
-const READ_ONLY_COMMAND_MESSAGE: &str = "Blocked in Orb Dev read-only mode.";
+const READ_ONLY_COMMAND_MESSAGE: &str = "This action is disabled in Orb Dev.";
 
 impl RiotCommand {
-    /// Explicit read-only whitelist enforced in Orb Dev (`live` / `bench`) and tooling modes.
+    /// Only interactive live sessions can opt in to social actions.
     /// Every `RiotCommand` variant must be classified explicitly (no wildcard fallback).
-    pub fn allowed_in_read_only(&self) -> bool {
+    fn allowed_in_dev(&self, social: bool) -> bool {
         match self {
             Self::InspectPlayer { .. }
             | Self::CloseInspector
@@ -190,7 +190,16 @@ impl RiotCommand {
             Self::SendWhisper { .. }
             | Self::BlockPlayer { .. }
             | Self::UnblockPlayer { .. }
-            | Self::LaunchRiotClient
+            | Self::SendFriendRequest { .. }
+            | Self::AcceptFriendRequest { .. }
+            | Self::DeleteFriendRequest { .. }
+            | Self::SetPartyAccessibility { .. }
+            | Self::GeneratePartyCode { .. }
+            | Self::DisablePartyCode { .. }
+            | Self::JoinPartyByCode { .. }
+            | Self::InviteFriendToParty { .. } => social,
+
+            Self::LaunchRiotClient
             | Self::RelaunchRiotDirect
             | Self::SaveCurrentAccount
             | Self::SwitchAccount { .. }
@@ -199,15 +208,7 @@ impl RiotCommand {
             | Self::CheckUpdates
             | Self::DownloadUpdate
             | Self::ApplyUpdate
-            | Self::SetAutoUpdates(_)
-            | Self::SendFriendRequest { .. }
-            | Self::AcceptFriendRequest { .. }
-            | Self::DeleteFriendRequest { .. }
-            | Self::SetPartyAccessibility { .. }
-            | Self::GeneratePartyCode { .. }
-            | Self::DisablePartyCode { .. }
-            | Self::JoinPartyByCode { .. }
-            | Self::InviteFriendToParty { .. } => false,
+            | Self::SetAutoUpdates(_) => false,
         }
     }
 }
@@ -411,7 +412,7 @@ pub fn spawn_riot_service(
         .name("orb-riot-rt".to_string())
         .spawn(move || {
             // Run one-time legacy data import (stable only) and initial SQLite hydration off the UI thread after Frame 1.
-            if !crate::runtime::read_only() {
+            if !crate::runtime::isolated() {
                 let _ = crate::migration::import_legacy_data();
             }
 
@@ -755,9 +756,9 @@ async fn run_service_loop(
     mut auto_updates_enabled: bool,
     dev_capture_initial: bool,
 ) {
-    let read_only = crate::runtime::read_only();
+    let isolated = crate::runtime::isolated();
     let force_live_diag = crate::runtime::force_live_diagnostics();
-    let updates_allowed = !read_only;
+    let updates_allowed = !isolated;
     auto_updates_enabled = auto_updates_enabled && updates_allowed;
     let dev_capture = if dev_capture_initial || force_live_diag {
         DevCaptureSink::open_default().unwrap_or_else(|_| DevCaptureSink::disabled())
@@ -876,7 +877,7 @@ async fn run_service_loop(
                     pending_switch = None;
                     valorant_active = false;
                     last_active_puuid = Some(puuid.clone());
-                    if !read_only
+                    if !isolated
                         && account_manager_enabled
                         && let Ok(raw) = platform::snapshot_riot_private_settings(Some(&puuid))
                         && let Ok(blob) = platform::dpapi_protect(&raw)
@@ -930,7 +931,7 @@ async fn run_service_loop(
                         Some(&auth.self_puuid),
                     );
                     current_phase = initial_phase.clone();
-                    if !read_only
+                    if !isolated
                         && account_manager_enabled
                         && let Ok(raw) =
                             platform::snapshot_riot_private_settings(Some(&auth.self_puuid))
@@ -1178,7 +1179,7 @@ async fn run_service_loop(
                     // Riot Client is running (lockfile readable), yet no active session exists.
                     // If the disk YAML was also cleared, the user signed out or a restored token
                     // was rejected (401 invalid_grant) — invalidate the stale DB snapshot.
-                    if !read_only
+                    if !isolated
                         && account_manager_enabled
                         && !platform::has_persisted_riot_session_on_disk()
                     {
@@ -1235,7 +1236,7 @@ async fn run_service_loop(
                 }
             }
             Some(cmd) = cmd_rx.recv() => {
-                if read_only && !cmd.allowed_in_read_only() {
+                if isolated && !cmd.allowed_in_dev(crate::runtime::social_actions_enabled()) {
                     if let Some(ev) = read_only_rejection_event(cmd) {
                         push_event(&events, &waker, ev);
                     }
@@ -4916,7 +4917,7 @@ mod tests {
             RiotCommand::ResolveNames(Vec::new()),
         ];
         for cmd in &allowed {
-            assert!(cmd.allowed_in_read_only(), "expected allowed: {cmd:?}");
+            assert!(cmd.allowed_in_dev(false), "expected allowed: {cmd:?}");
         }
 
         let blocked = [
@@ -4975,7 +4976,16 @@ mod tests {
             },
         ];
         for cmd in blocked {
-            assert!(!cmd.allowed_in_read_only(), "expected blocked: {cmd:?}");
+            assert!(!cmd.allowed_in_dev(false), "expected blocked: {cmd:?}");
+            match cmd {
+                RiotCommand::BlockPlayer { .. }
+                | RiotCommand::SendWhisper { .. }
+                | RiotCommand::InviteFriendToParty { .. } => assert!(cmd.allowed_in_dev(true)),
+                RiotCommand::SwitchAccount { .. }
+                | RiotCommand::ApplyUpdate
+                | RiotCommand::LaunchRiotClient => assert!(!cmd.allowed_in_dev(true)),
+                _ => {}
+            }
             // Verify rejection events reset UI pending states cleanly.
             let is_auto = matches!(cmd, RiotCommand::SetAutoUpdates(_));
             let ev = read_only_rejection_event(cmd);

@@ -19,7 +19,7 @@ fn isolated_profile() {
             root.join("local")
         );
         runtime::initialize().unwrap();
-        assert!(runtime::read_only());
+        assert!(runtime::isolated());
         let live = std::env::var("ORB_DEV").unwrap() == "live";
         assert_eq!(runtime::force_live_diagnostics(), live);
         let local = root.join("local/OrbDev");

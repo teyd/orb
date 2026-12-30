@@ -17,13 +17,17 @@ The default scene is `ingame`. Use `target/debug/orb.exe --list-scenes` after a 
 
 `-Watch` watches Rust, Cargo and asset inputs. A successful build replaces only the process started by this script. A failed build leaves the last working window open. Ctrl+C stops the watcher. Orb runs from a private copy under `target/orb-dev` so Windows can relink the next build. Rune's native DLL reload requires a separate dynamic library target and reload-safe state. A process restart also exercises startup and teardown of the tray, SQLite and Riot service.
 
-`-Live` connects to the signed-in Riot Client. It can read real player and match information and store it locally. It blocks Riot mutations, launches, account switching and updates. Logging and pseudonymized lifecycle capture are always enabled in this mode. Capture records event summaries. The full local database and live window can contain real names. Never share them as test artifacts.
+`-Live` connects to the signed-in Riot Client. It can read real player and match information and store it locally. It blocks Riot mutations by default. Logging and pseudonymized lifecycle capture are always enabled in this mode. Capture records event summaries. The full local database and live window can contain real names. Never share them as test artifacts.
+
+For manual tests with consenting test accounts, `-Live -AllowSocialActions` enables real chat, blocking, friend requests and party actions for that run. The window title changes to **Live social actions**. Account switching, client launches and updates remain disabled. Offline tools always override live mode.
 
 | State | Orb | Orb Dev |
 | --- | --- | --- |
 | Settings under `%APPDATA%` | `Orb/config.toml` | `OrbDev/config.toml` |
 | SQLite, assets, logs and capture under `%LOCALAPPDATA%` | `Orb/` | `OrbDev/` |
 | Autostart and updates | User settings | Off |
+
+Offline scenes can use cached public PNGs in `%LOCALAPPDATA%\OrbDev\assets\1559405B13B67E2B` under `agents`, `tiers` and `maps`. Missing images use the UI fallbacks. Avoid copying any databases, credentials or personal shop data into fixtures.
 
 ## Reproduce a failure offline
 

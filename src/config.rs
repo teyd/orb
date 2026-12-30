@@ -24,7 +24,7 @@ pub struct ConfigFile {
 
 impl ConfigFile {
     fn profile_settings(mut settings: AppSettings) -> AppSettings {
-        if crate::runtime::read_only() {
+        if crate::runtime::isolated() {
             settings.auto_updates = false;
             settings.autostart = false;
         }
@@ -60,7 +60,7 @@ impl ConfigFile {
     /// Load `config.toml`, creating a clean default file if it does not exist yet.
     pub fn load_or_create(&self) -> Result<AppSettings> {
         // The first window reads settings before the background database import runs.
-        if !crate::runtime::read_only() && self.path.ends_with("Orb/config.toml") {
+        if !crate::runtime::isolated() && self.path.ends_with("Orb/config.toml") {
             crate::migration::import_settings(&self.path)?;
         }
         if !self.path.exists() {

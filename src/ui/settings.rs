@@ -183,7 +183,7 @@ fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 autostart_desc,
                 !dev_mode && s.settings.autostart,
                 |s: &mut AppState| {
-                    if crate::runtime::read_only() {
+                    if crate::runtime::isolated() {
                         if crate::runtime::is_dev() {
                             s.toast_message =
                                 Some("Windows autostart is disabled in Orb Dev.".into());
@@ -212,7 +212,7 @@ fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 updates_desc,
                 !dev_mode && s.settings.auto_updates,
                 |s: &mut AppState| {
-                    if crate::runtime::read_only() {
+                    if crate::runtime::isolated() {
                         if crate::runtime::is_dev() {
                             s.toast_message =
                                 Some("Automatic updates are disabled in Orb Dev.".into());
@@ -985,7 +985,7 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     | crate::updater::UpdateState::Error(_) => Button::new("Check for Updates")
                         .variant(ButtonVariant::Contrast)
                         .on_press(|s: &mut AppState| {
-                            if crate::runtime::read_only() {
+                            if crate::runtime::isolated() {
                                 if crate::runtime::is_dev() {
                                     s.toast_message =
                                         Some("Updates are disabled in Orb Dev.".into());

@@ -4,6 +4,7 @@ param(
     [Parameter(ParameterSetName='Scene')][ValidatePattern('^[a-z0-9_]+$')][string]$Scene = 'ingame',
     [Parameter(ParameterSetName='Scene')][switch]$Snap,
     [Parameter(ParameterSetName='Live', Mandatory)][switch]$Live,
+    [Parameter(ParameterSetName='Live')][switch]$AllowSocialActions,
     [Parameter(ParameterSetName='Replay', Mandatory)]
     [ValidateSet('client-only','history','lifecycle','blocking')][string]$Replay,
     [Parameter(ParameterSetName='Scene')][Parameter(ParameterSetName='Live')][switch]$Watch,
@@ -28,6 +29,10 @@ $watchers = @()
 $prefix = "orb-$([guid]::NewGuid())"
 try {
     Initialize-OrbBuild
+    if ($AllowSocialActions) {
+        if (!$Live) { throw 'Social actions require -Live.' }
+        Write-Warning 'Chat, blocks, friend requests and party actions affect your signed-in Riot account.'
+    }
     if ($Replay) {
         $suite, $test = switch ($Replay) {
             'client-only' { 'offline_replay', 'client_only_recovery' }
@@ -75,7 +80,7 @@ try {
             $start = [Diagnostics.ProcessStartInfo]::new($exe)
             $start.UseShellExecute = $false
             $start.WorkingDirectory = $PWD.Path
-            $start.Environment['ORB_DEV'] = if ($Live) { 'live' } else { 'scene' }
+            $start.Environment['ORB_DEV'] = if ($AllowSocialActions) { 'live-social' } elseif ($Live) { 'live' } else { 'scene' }
             $start.Environment['ORB_DEV_REV'] = git rev-parse --short HEAD
             if (!$Live) {
                 $start.ArgumentList.Add('--scene')
