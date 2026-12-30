@@ -1,6 +1,5 @@
 pub mod api;
 pub mod local;
-pub mod presence_proxy;
 pub mod static_data;
 pub mod twitch;
 
@@ -21,7 +20,7 @@ use crate::dev_capture::{
 };
 use crate::models::{
     AppSettings, BlockedPlayer, FriendEntry, FriendStatus, GamePhase, MatchSummary,
-    ParticipantRole, PlayerRecord, PresenceMode, RankInfo, RecordedMatch, SavedAccount,
+    ParticipantRole, PlayerRecord, RankInfo, RecordedMatch, SavedAccount,
     SelectionState, ShopSnapshot, TeamSide, TwitchStreamInfo, WhisperMessage,
 };
 use crate::platform;
@@ -96,9 +95,7 @@ pub enum RiotCommand {
     SetAccountManager(bool),
     SetAutoUpdates(bool),
     SetDevCapture(bool),
-    SetPresenceMode(PresenceMode),
     RelaunchRiotDirect,
-    RelaunchRiotProxied,
     Shutdown,
     QueryMatchHistory {
         generation: u64,
@@ -184,12 +181,6 @@ pub enum RiotEvent {
         match_id: String,
         parties: HashMap<String, String>,
     },
-    PresenceProxyStatus {
-        active_sessions: usize,
-        local_tls_rejected: bool,
-        config_port: Option<u16>,
-        mode: PresenceMode,
-    },
     MatchHistoryQueried {
         generation: u64,
         stats: crate::filter::HistoryAggregateStats,
@@ -208,7 +199,6 @@ pub fn spawn_riot_service(
     account_manager_enabled: bool,
     auto_updates_enabled: bool,
     dev_capture_enabled: bool,
-    initial_presence_mode: PresenceMode,
 ) -> (
     mpsc::UnboundedSender<RiotCommand>,
     Arc<Mutex<Vec<RiotEvent>>>,
@@ -298,7 +288,6 @@ pub fn spawn_riot_service(
                 account_manager_enabled,
                 auto_updates_enabled,
                 dev_capture_enabled,
-                initial_presence_mode,
             ));
         })
         .expect("failed to spawn Riot background thread");
@@ -548,68 +537,11 @@ async fn run_service_loop(
     mut account_manager_enabled: bool,
     mut auto_updates_enabled: bool,
     dev_capture_initial: bool,
-    initial_presence_mode: PresenceMode,
 ) {
     let dev_capture = if dev_capture_initial {
         DevCaptureSink::open_default().unwrap_or_else(|_| DevCaptureSink::disabled())
     } else {
         DevCaptureSink::disabled()
-    };
-    // Start local Deceive-style Config + XMPP Presence Proxy on loopback so every Riot Client
-    // launch or account switch routes chat cleanly without memory injection.
-    let presence_proxy = {
-        let ev = Arc::clone(&events);
-        let wk = waker.clone();
-        let cap_cb = dev_capture.clone();
-        let mode_shared = Arc::new(std::sync::atomic::AtomicU8::new(match initial_presence_mode {
-            PresenceMode::Online => 0,
-            PresenceMode::Offline => 1,
-            PresenceMode::Mobile => 2,
-        }));
-        let port_cell = Arc::new(std::sync::atomic::AtomicU16::new(0));
-        let port_cb = Arc::clone(&port_cell);
-        let mode_cb = Arc::clone(&mode_shared);
-        let cb: Arc<dyn Fn(presence_proxy::ProxyHealth) + Send + Sync> = Arc::new(move |health| {
-            let p = port_cb.load(std::sync::atomic::Ordering::Relaxed);
-            let m = match mode_cb.load(std::sync::atomic::Ordering::Relaxed) {
-                1 => PresenceMode::Offline,
-                2 => PresenceMode::Mobile,
-                _ => PresenceMode::Online,
-            };
-            if health.local_tls_rejected {
-                cap_cb.record_disconnect(CaptureDisconnectReason::ProxyTlsRejected);
-            }
-            push_event(
-                &ev,
-                &wk,
-                RiotEvent::PresenceProxyStatus {
-                    active_sessions: health.active_sessions,
-                    local_tls_rejected: health.local_tls_rejected,
-                    config_port: (p != 0).then_some(p),
-                    mode: m,
-                },
-            );
-        });
-        match presence_proxy::start_presence_proxy(initial_presence_mode, cb).await {
-            Ok(handle) => {
-                port_cell.store(handle.config_port(), std::sync::atomic::Ordering::Relaxed);
-                push_event(
-                    &events,
-                    &waker,
-                    RiotEvent::PresenceProxyStatus {
-                        active_sessions: 0,
-                        local_tls_rejected: false,
-                        config_port: Some(handle.config_port()),
-                        mode: initial_presence_mode,
-                    },
-                );
-                Some((handle, mode_shared))
-            }
-            Err(err) => {
-                warn!("Presence proxy failed to start: {err}");
-                None
-            }
-        }
     };
     // Lazily build the TLS/HTTP client on first remote request so idle startups with no Riot Client
     // avoid blocking launch on Windows root certificate store enumeration.
@@ -1423,17 +1355,8 @@ async fn run_service_loop(
                     RiotCommand::LaunchRiotClient => {
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
-                        let cur_mode = presence_proxy
-                            .as_ref()
-                            .map(|(h, _)| h.mode())
-                            .unwrap_or(PresenceMode::Online);
-                        let launch_args = presence_proxy::launch_args_for_mode(
-                            cur_mode,
-                            presence_proxy.as_ref().map(|(h, _)| h),
-                        );
                         tokio::task::spawn_blocking(move || {
-                            let args: Vec<&str> = launch_args.iter().map(|s| s.as_str()).collect();
-                            match platform::launch_riot_client_with_args(&args) {
+                            match platform::launch_riot_client() {
                                 Ok(()) => push_event(
                                     &events_c,
                                     &waker_c,
@@ -1443,100 +1366,21 @@ async fn run_service_loop(
                             }
                         });
                     }
-                    RiotCommand::SetPresenceMode(new_mode) => {
-                        if let Some((handle, mode_shared)) = &presence_proxy {
-                            handle.set_mode(new_mode);
-                            mode_shared.store(
-                                match new_mode {
-                                    PresenceMode::Online => 0,
-                                    PresenceMode::Offline => 1,
-                                    PresenceMode::Mobile => 2,
-                                },
-                                std::sync::atomic::Ordering::Relaxed,
-                            );
-                            let health = handle.health();
-                            push_event(
-                                &events,
-                                &waker,
-                                RiotEvent::PresenceProxyStatus {
-                                    active_sessions: health.active_sessions,
-                                    local_tls_rejected: health.local_tls_rejected,
-                                    config_port: Some(handle.config_port()),
-                                    mode: new_mode,
-                                },
-                            );
-                        }
-                    }
                     RiotCommand::RelaunchRiotDirect => {
-                        if let Some((handle, mode_shared)) = &presence_proxy {
-                            handle.set_mode(PresenceMode::Online);
-                            mode_shared.store(0, std::sync::atomic::Ordering::Relaxed);
-                            let health = handle.health();
-                            push_event(
-                                &events,
-                                &waker,
-                                RiotEvent::PresenceProxyStatus {
-                                    active_sessions: health.active_sessions,
-                                    local_tls_rejected: health.local_tls_rejected,
-                                    config_port: Some(handle.config_port()),
-                                    mode: PresenceMode::Online,
-                                },
-                            );
-                        }
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
                         tokio::task::spawn_blocking(move || {
-                            match platform::relaunch_riot_client_with_args(&[]) {
+                            match platform::relaunch_riot_client() {
                                 Ok(()) => push_event(
                                     &events_c,
                                     &waker_c,
-                                    RiotEvent::StatusMessage(
-                                        "Relaunching Riot Client directly (Online)…".into(),
-                                    ),
-                                ),
-                                Err(e) => push_event(&events_c, &waker_c, RiotEvent::StatusMessage(e)),
-                            }
-                        });
-                    }
-                    RiotCommand::RelaunchRiotProxied => {
-                        let events_c = Arc::clone(&events);
-                        let waker_c = waker.clone();
-                        let cur_mode = presence_proxy
-                            .as_ref()
-                            .map(|(h, _)| h.mode())
-                            .unwrap_or(PresenceMode::Online);
-                        let launch_args = presence_proxy::launch_args_for_mode(
-                            cur_mode,
-                            presence_proxy.as_ref().map(|(h, _)| h),
-                        );
-                        tokio::task::spawn_blocking(move || {
-                            if cur_mode != PresenceMode::Online && launch_args.is_empty() {
-                                push_event(
-                                    &events_c,
-                                    &waker_c,
-                                    RiotEvent::StatusMessage("Presence proxy is unavailable".into()),
-                                );
-                                return;
-                            }
-                            let args: Vec<&str> = launch_args.iter().map(|s| s.as_str()).collect();
-                            match platform::relaunch_riot_client_with_args(&args) {
-                                Ok(()) => push_event(
-                                    &events_c,
-                                    &waker_c,
-                                    RiotEvent::StatusMessage(if args.is_empty() {
-                                        "Relaunching Riot Client directly (Online)…".into()
-                                    } else {
-                                        "Relaunching Riot Client with presence proxy…".into()
-                                    }),
+                                    RiotEvent::StatusMessage("Relaunching Riot Client…".into()),
                                 ),
                                 Err(e) => push_event(&events_c, &waker_c, RiotEvent::StatusMessage(e)),
                             }
                         });
                     }
                     RiotCommand::Shutdown => {
-                        if let Some((handle, _)) = &presence_proxy {
-                            handle.shutdown();
-                        }
                         session_tasks.shutdown().await;
                         break;
                     }
@@ -1674,18 +1518,9 @@ async fn run_service_loop(
                         pending_switch = Some((target_puuid.clone(), Instant::now()));
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
-                        let cur_mode = presence_proxy
-                            .as_ref()
-                            .map(|(h, _)| h.mode())
-                            .unwrap_or(PresenceMode::Online);
-                        let launch_args = presence_proxy::launch_args_for_mode(
-                            cur_mode,
-                            presence_proxy.as_ref().map(|(h, _)| h),
-                        );
                         tokio::task::spawn_blocking(move || {
-                            let args: Vec<&str> = launch_args.iter().map(|s| s.as_str()).collect();
                             match platform::dpapi_unprotect(&blob)
-                                .and_then(|yaml| platform::switch_riot_account_and_launch(&yaml, &args))
+                                .and_then(|yaml| platform::switch_riot_account_and_launch(&yaml))
                             {
                                 Ok(()) => {
                                     push_event(
@@ -1718,17 +1553,8 @@ async fn run_service_loop(
                         pending_switch = None;
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
-                        let cur_mode = presence_proxy
-                            .as_ref()
-                            .map(|(h, _)| h.mode())
-                            .unwrap_or(PresenceMode::Online);
-                        let launch_args = presence_proxy::launch_args_for_mode(
-                            cur_mode,
-                            presence_proxy.as_ref().map(|(h, _)| h),
-                        );
                         tokio::task::spawn_blocking(move || {
-                            let args: Vec<&str> = launch_args.iter().map(|s| s.as_str()).collect();
-                            match platform::prepare_clean_riot_login(&args) {
+                            match platform::prepare_clean_riot_login() {
                                 Ok(()) => {
                                     push_event(
                                         &events_c,

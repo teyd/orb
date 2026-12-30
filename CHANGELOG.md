@@ -8,6 +8,7 @@
 
 ### fixes
 
+- Remove the local Deceive-style XMPP presence proxy (which broke chat and sign-in on newer Riot Client TLS checks) and launch Riot Client visibly without `CREATE_NO_WINDOW` so it no longer drops into `AppBackground` mode after startup.
 - Receive incoming Friends whisper messages automatically via local chat events and active-drawer polling, preserve unsent drafts when re-clicking or switching friends, wrap long chat messages, show local message timestamps, and surface send failures cleanly.
 - Fix Windows `Ctrl+1..8` / `Ctrl+,` navigation shortcuts and make `Esc` close popovers, menus, and drawers even while a text input is focused.
 - Resolve player names from recorded matches and the active account in the Player Inspector instead of falling back to `"Player"`, and close external-link menus on outside clicks and sidebar re-selection.

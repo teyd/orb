@@ -75,7 +75,6 @@ pub enum CaptureDisconnectReason {
     AuthExpired,
     ChatStopped404,
     ChatUnavailable503,
-    ProxyTlsRejected,
 }
 
 impl CaptureDisconnectReason {
@@ -86,7 +85,6 @@ impl CaptureDisconnectReason {
             Self::AuthExpired => "auth_expired",
             Self::ChatStopped404 => "chat_stopped_404",
             Self::ChatUnavailable503 => "chat_unavailable_503",
-            Self::ProxyTlsRejected => "proxy_tls_rejected",
         }
     }
 }

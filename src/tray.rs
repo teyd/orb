@@ -1,45 +1,21 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
-
-use crate::models::PresenceMode;
+use std::sync::atomic::Ordering;
 
 /// Actions triggered by the user interacting with the Windows System Tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     OpenWindow,
-    SetPresenceMode(PresenceMode),
     Quit,
 }
 
 /// Handle to Orb's native Windows System Tray icon (`Shell_NotifyIconW`).
 #[derive(Clone)]
 pub struct TrayHandle {
-    mode: Arc<AtomicU8>,
     #[cfg(windows)]
     tray_hwnd: Arc<std::sync::atomic::AtomicIsize>,
 }
 
-fn mode_to_u8(m: PresenceMode) -> u8 {
-    match m {
-        PresenceMode::Online => 0,
-        PresenceMode::Offline => 1,
-        PresenceMode::Mobile => 2,
-    }
-}
-
-fn u8_to_mode(v: u8) -> PresenceMode {
-    match v {
-        1 => PresenceMode::Offline,
-        2 => PresenceMode::Mobile,
-        _ => PresenceMode::Online,
-    }
-}
-
 impl TrayHandle {
-    pub fn set_mode(&self, mode: PresenceMode) {
-        self.mode.store(mode_to_u8(mode), Ordering::Relaxed);
-    }
-
     pub fn show_main_window(&self) {
         #[cfg(windows)]
         show_orb_window(true);
@@ -122,22 +98,19 @@ pub(crate) fn show_orb_window(show: bool) {
 /// Spawn the native Windows System Tray icon on a dedicated message-loop thread.
 /// Uses zero CPU at rest (`GetMessageW` blocks until a tray event arrives).
 pub fn spawn_system_tray(
-    initial_mode: PresenceMode,
     on_action: impl Fn(TrayAction) + Send + Sync + 'static,
 ) -> TrayHandle {
-    let mode_atomic = Arc::new(AtomicU8::new(mode_to_u8(initial_mode)));
     #[cfg(windows)]
     let tray_hwnd_atomic = Arc::new(std::sync::atomic::AtomicIsize::new(0));
 
     #[cfg(windows)]
     {
-        let mode_clone = Arc::clone(&mode_atomic);
         let hwnd_clone = Arc::clone(&tray_hwnd_atomic);
         let cb: Arc<dyn Fn(TrayAction) + Send + Sync> = Arc::new(on_action);
         let _ = std::thread::Builder::new()
             .name("orb-tray".to_string())
             .spawn(move || {
-                run_win32_tray_loop(mode_clone, hwnd_clone, cb);
+                run_win32_tray_loop(hwnd_clone, cb);
             });
     }
 
@@ -147,7 +120,6 @@ pub fn spawn_system_tray(
     }
 
     TrayHandle {
-        mode: mode_atomic,
         #[cfg(windows)]
         tray_hwnd: tray_hwnd_atomic,
     }
@@ -156,7 +128,7 @@ pub fn spawn_system_tray(
 #[cfg(windows)]
 mod win32_impl {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
+    use std::sync::atomic::{AtomicIsize, Ordering};
 
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -166,31 +138,25 @@ mod win32_impl {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
         DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetWindowLongPtrW,
-        IDI_APPLICATION, LoadIconW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
+        IDI_APPLICATION, LoadIconW, MF_SEPARATOR, MF_STRING, MSG,
         PostQuitMessage, RegisterClassW, SetForegroundWindow, SetMenuDefaultItem,
         SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
         TrackPopupMenu, TranslateMessage, WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
         WM_RBUTTONUP, WM_USER, WNDCLASSW,
     };
 
-    use super::{TrayAction, u8_to_mode};
-    use crate::models::PresenceMode;
+    use super::TrayAction;
 
     const WM_TRAY_CALLBACK: u32 = WM_USER + 101;
     const TRAY_UID: u32 = 1;
     const CMD_OPEN: u32 = 1001;
-    const CMD_ONLINE: u32 = 1002;
-    const CMD_OFFLINE: u32 = 1003;
-    const CMD_MOBILE: u32 = 1004;
     const CMD_QUIT: u32 = 1005;
 
     struct TrayContext {
-        mode: Arc<AtomicU8>,
         on_action: Arc<dyn Fn(TrayAction) + Send + Sync>,
     }
 
     pub fn run_win32_tray_loop(
-        mode: Arc<AtomicU8>,
         hwnd_out: Arc<AtomicIsize>,
         on_action: Arc<dyn Fn(TrayAction) + Send + Sync>,
     ) {
@@ -231,7 +197,7 @@ mod win32_impl {
             }
             hwnd_out.store(hwnd as isize, Ordering::Relaxed);
 
-            let ctx = Box::new(TrayContext { mode, on_action });
+            let ctx = Box::new(TrayContext { on_action });
             let ctx_ptr = Box::into_raw(ctx);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize);
 
@@ -308,22 +274,15 @@ mod win32_impl {
             if menu.is_null() {
                 return;
             }
-            let cur_mode = u8_to_mode(ctx.mode.load(Ordering::Relaxed));
-
-            let add_item = |id: u32, label: &str, checked: bool| {
+            let add_item = |id: u32, label: &str| {
                 let wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
-                let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED };
-                AppendMenuW(menu, flags, id as usize, wide.as_ptr());
+                AppendMenuW(menu, MF_STRING, id as usize, wide.as_ptr());
             };
 
-            add_item(CMD_OPEN, "Open Orb", false);
+            add_item(CMD_OPEN, "Open Orb");
             SetMenuDefaultItem(menu, CMD_OPEN, 0);
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-            add_item(CMD_ONLINE, "Online", cur_mode == PresenceMode::Online);
-            add_item(CMD_OFFLINE, "Invisible (Offline)", cur_mode == PresenceMode::Offline);
-            add_item(CMD_MOBILE, "Mobile", cur_mode == PresenceMode::Mobile);
-            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-            add_item(CMD_QUIT, "Quit Orb", false);
+            add_item(CMD_QUIT, "Quit Orb");
 
             let mut pt: POINT = std::mem::zeroed();
             GetCursorPos(&mut pt);
@@ -341,9 +300,6 @@ mod win32_impl {
 
             match cmd {
                 CMD_OPEN => (ctx.on_action)(TrayAction::OpenWindow),
-                CMD_ONLINE => (ctx.on_action)(TrayAction::SetPresenceMode(PresenceMode::Online)),
-                CMD_OFFLINE => (ctx.on_action)(TrayAction::SetPresenceMode(PresenceMode::Offline)),
-                CMD_MOBILE => (ctx.on_action)(TrayAction::SetPresenceMode(PresenceMode::Mobile)),
                 CMD_QUIT => {
                     // Remove the tray icon cleanly BEFORE invoking Quit so Windows Explorer
                     // never keeps a ghost notification icon.
