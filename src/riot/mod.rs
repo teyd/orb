@@ -3821,7 +3821,7 @@ async fn load_player_history_on_demand(
 
     for (idx, item) in history.iter().enumerate() {
         if let Some(zstd_blob) = compressed_hits.get(&item.match_id)
-            && let Ok(raw_bytes) = zstd::stream::decode_all(zstd_blob.as_slice())
+            && let Ok(raw_bytes) = rune_zstd::decompress(zstd_blob.as_slice())
             && let Some(summary) = parse_match_summary(&raw_bytes, &puuid)
             && summary.match_id == item.match_id
         {

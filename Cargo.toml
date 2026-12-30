@@ -9,6 +9,8 @@ description = "Native Windows Valorant companion application built with Rune"
 default = []
 # Enable Rune headless CLI tooling (`--snap`, `--scene`, `--tree`) in release/dev builds for visual tests.
 tooling = ["rune/tooling"]
+# Opt-in live Rune performance monitor (`rune-perf-monitor`) for local profiling.
+perf-monitor = ["dep:rune-perf-monitor"]
 
 [dependencies]
 # Rune UI ecosystem (pinned to anomalyco/rune dev)
@@ -20,6 +22,9 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09e
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab", default-features = false, features = ["sortable", "extra-widgets"] }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab", features = ["slim-web-icons"] }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab" }
+rune-zstd = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab" }
+rune-fs-watch = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab" }
+rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "fbd2fa8c73c98b1a9f09ede28b907eb611edebab", optional = true }
 
 # Async runtime & networking
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net", "fs"] }
@@ -29,9 +34,8 @@ futures-util = "0.3"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 http = "1"
 
-# Shared cross-account SQLite & compression
+# Shared cross-account SQLite
 rusqlite = { version = "0.35", features = ["bundled"] }
-zstd = "0.13"
 
 # Serialization, errors, logging, utilities
 serde = { version = "1", features = ["derive"] }

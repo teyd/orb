@@ -675,13 +675,10 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
     }
 }
 
-/// Zero-polling native Windows directory change watcher backed by `FindFirstChangeNotificationW`
-/// and `WaitForMultipleObjects(..., INFINITE)` (zero idle wakeups, unlike `notify`'s 100ms loop).
+/// Zero-polling native directory change watcher backed by `rune-fs-watch`
+/// (overlapped Win32 `ReadDirectoryChangesW` with immediate clean shutdown on Drop).
 pub struct DirWatcher {
-    #[cfg(windows)]
-    stop_event: usize,
-    #[cfg(windows)]
-    thread: Option<std::thread::JoinHandle<()>>,
+    _watcher: rune_fs_watch::Watcher,
 }
 
 impl DirWatcher {
@@ -689,105 +686,19 @@ impl DirWatcher {
         dir: &Path,
         on_change: impl Fn() + Send + 'static,
     ) -> Option<Self> {
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::Foundation::{
-                CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
-            };
-            use windows_sys::Win32::Storage::FileSystem::{
-                FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
-                FILE_NOTIFY_CHANGE_SIZE, FindCloseChangeNotification,
-                FindFirstChangeNotificationW, FindNextChangeNotification,
-            };
-            use windows_sys::Win32::System::Threading::{
-                CreateEventW, INFINITE, WaitForMultipleObjects,
-            };
-
-            if !dir.exists() {
-                return None;
-            }
-            let wide: Vec<u16> = dir
-                .as_os_str()
-                .to_string_lossy()
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
-
-            // SAFETY: Valid null-terminated directory path; handles are owned by the worker/Drop.
-            let change_handle = unsafe {
-                FindFirstChangeNotificationW(
-                    wide.as_ptr(),
-                    0,
-                    FILE_NOTIFY_CHANGE_FILE_NAME
-                        | FILE_NOTIFY_CHANGE_LAST_WRITE
-                        | FILE_NOTIFY_CHANGE_SIZE,
-                )
-            };
-            if change_handle.is_null() || change_handle == INVALID_HANDLE_VALUE {
-                return None;
-            }
-            let stop_event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
-            if stop_event.is_null() {
-                unsafe {
-                    FindCloseChangeNotification(change_handle);
-                }
-                return None;
-            }
-
-            let change_raw = change_handle as usize;
-            let stop_raw = stop_event as usize;
-            let thread = std::thread::Builder::new()
-                .name("orb-dir-watch".to_string())
-                .spawn(move || {
-                    let handles: [HANDLE; 2] = [stop_raw as HANDLE, change_raw as HANDLE];
-                    loop {
-                        let wait = unsafe {
-                            WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE)
-                        };
-                        if wait == WAIT_OBJECT_0 + 1 {
-                            on_change();
-                            if unsafe { FindNextChangeNotification(change_raw as HANDLE) } == 0 {
-                                break;
-                            }
-                        } else {
-                            break;
-                        }
-                    }
-                    unsafe {
-                        FindCloseChangeNotification(change_raw as HANDLE);
-                        CloseHandle(stop_raw as HANDLE);
-                    }
-                })
-                .ok()?;
-
-            Some(Self {
-                stop_event: stop_raw,
-                thread: Some(thread),
-            })
+        if !dir.exists() {
+            return None;
         }
-        #[cfg(not(windows))]
-        {
-            let _ = (dir, on_change);
-            None
-        }
-    }
-}
-
-impl Drop for DirWatcher {
-    fn drop(&mut self) {
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::Foundation::HANDLE;
-            use windows_sys::Win32::System::Threading::SetEvent;
-            if self.stop_event != 0 {
-                unsafe {
-                    SetEvent(self.stop_event as HANDLE);
-                }
+        let mut watcher = rune_fs_watch::Watcher::new(move |ev| {
+            if ev.is_ok() {
+                on_change();
             }
-            if let Some(handle) = self.thread.take() {
-                let _ = handle.join();
-            }
-        }
+        })
+        .ok()?;
+        watcher
+            .watch(dir, rune_fs_watch::RecursiveMode::NonRecursive)
+            .ok()?;
+        Some(Self { _watcher: watcher })
     }
 }
 

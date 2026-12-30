@@ -578,7 +578,7 @@ fn seed_database<S: StorageApi>(path: &Path, ds: &Dataset) -> S {
 
     {
         let raw_payload = build_match_payload();
-        let compressed = zstd::bulk::compress(&raw_payload, 3).expect("zstd compress");
+        let compressed = rune_zstd::compress(&raw_payload, 3);
         let mut ins_cache = tx
             .prepare(
                 "INSERT INTO match_cache (match_id, queue_id, started_at, payload_zstd, cached_at)
@@ -1591,7 +1591,7 @@ fn preflight_warmup<S: StorageApi>() {
 #[ignore = "Synthetic SQLite storage benchmark; run with --ignored --nocapture"]
 fn bench_storage_suite() {
     let payload = build_match_payload();
-    let compressed = zstd::bulk::compress(&payload, 3).expect("compress payload");
+    let compressed = rune_zstd::compress(&payload, 3);
     println!("=== ORB SQLITE STORAGE BENCHMARK ===");
     println!(
         "  synthetic match payload: {} B raw -> {} B zstd(3) ({:.1}% ratio)",

@@ -910,7 +910,7 @@ impl Storage {
         if exists.is_some() {
             return Ok(());
         }
-        let compressed = zstd::bulk::compress(raw_json, 3)?;
+        let compressed = rune_zstd::compress(raw_json, 3);
         self.conn
             .prepare_cached(
                 "
@@ -935,7 +935,8 @@ impl Storage {
         match blob {
             Some(bytes) => {
                 // Riot match-details JSON is typically 150 KiB - 1.5 MiB uncompressed.
-                let decoded = zstd::stream::decode_all(bytes.as_slice())?;
+                let decoded = rune_zstd::decompress(bytes.as_slice())
+                    .map_err(|e| std::io::Error::other(e.to_string()))?;
                 Ok(Some(decoded))
             }
             None => Ok(None),
@@ -972,7 +973,8 @@ impl Storage {
         let compressed = self.get_match_payloads_compressed_batch(match_ids)?;
         let mut out = HashMap::with_capacity(compressed.len());
         for (id, blob) in compressed {
-            let decoded = zstd::stream::decode_all(blob.as_slice())?;
+            let decoded = rune_zstd::decompress(blob.as_slice())
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
             out.insert(id, decoded);
         }
         Ok(out)
