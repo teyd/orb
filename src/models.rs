@@ -724,9 +724,19 @@ pub fn expand_template(
     Ok(out)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryView {
+    pub name: String,
+    pub rules: Vec<crate::filter::FilterRule>,
+    pub search: String,
+    pub sort: crate::filter::HistorySort,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub history_views: Vec<HistoryView>,
     pub account_manager_enabled: bool,
     pub autostart: bool,
     pub start_minimized: bool,
@@ -757,6 +767,7 @@ impl AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            history_views: Vec::new(),
             account_manager_enabled: true,
             autostart: false,
             start_minimized: false,

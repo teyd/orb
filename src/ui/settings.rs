@@ -394,6 +394,7 @@ fn view_appearance(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 s.settings.streamer_mode,
                 |s: &mut AppState| {
                     s.settings.streamer_mode = !s.settings.streamer_mode;
+                    s.invalidate_history_privacy();
                     if s.settings.streamer_mode {
                         s.search_edit = TextEdit::default();
                         if let Some(ins) = &mut s.inspector {

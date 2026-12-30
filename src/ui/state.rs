@@ -77,6 +77,12 @@ impl SettingsCategory {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryFilterFacet {
+    Player,
+    Server,
+    Rr,
+    Assists,
+    Deaths,
+    AnyAgent,
     Date,
     Map,
     Queue,
@@ -96,6 +102,12 @@ pub enum HistoryFilterFacet {
 impl HistoryFilterFacet {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Player => "Player",
+            Self::Server => "Server",
+            Self::Rr => "RR change",
+            Self::Assists => "Assists",
+            Self::Deaths => "Deaths",
+            Self::AnyAgent => "Any agent",
             Self::Date => "Date range",
             Self::Map => "Map",
             Self::Queue => "Queue",
@@ -116,6 +128,8 @@ impl HistoryFilterFacet {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryFilterStep {
+    Views,
+    Edit(usize, HistoryFilterFacet),
     Facets,
     PickValues(HistoryFilterFacet),
 }
@@ -243,6 +257,10 @@ pub struct AppState {
     pub recorded_matches: Vec<RecordedMatch>,
     pub history_filtered_matches: Option<Vec<RecordedMatch>>,
     pub history_stats: Option<crate::filter::HistoryAggregateStats>,
+    pub history_domains: crate::filter::HistoryDomains,
+    pub history_relax: Option<usize>,
+    pub history_failed: bool,
+    pub history_sort: crate::filter::HistorySort,
     pub history_rules: Vec<crate::filter::FilterRule>,
     pub history_query_gen: u64,
     pub history_insights_tab: bool,
@@ -421,6 +439,10 @@ impl AppState {
             recorded_matches: Vec::new(),
             history_filtered_matches: None,
             history_stats: None,
+            history_domains: Default::default(),
+            history_relax: None,
+            history_failed: false,
+            history_sort: Default::default(),
             history_rules: Vec::new(),
             history_query_gen: 0,
             history_insights_tab: false,
@@ -521,11 +543,12 @@ impl AppState {
     }
 
     pub fn active_history_query(&self) -> crate::filter::MatchFilterQuery {
-        let (inline_rules, quick_text) =
-            crate::filter::parse_query_bar(&self.history_search_edit.text, &self.catalog);
+        let (sort, text) = crate::filter::parse_history_sort(&self.history_search_edit.text);
+        let (inline_rules, quick_text) = crate::filter::parse_query_bar(&text, &self.catalog);
         let mut rules = self.history_rules.clone();
         rules.extend(inline_rules);
         crate::filter::MatchFilterQuery {
+            sort: sort.unwrap_or(self.history_sort),
             rules,
             quick_text,
             limit: 150,
@@ -534,6 +557,7 @@ impl AppState {
     }
 
     pub fn trigger_history_query(&mut self) {
+        self.history_relax = None;
         let query = self.active_history_query();
         if self.is_fixture_scene {
             let (stats, matched) = crate::filter::filter_matches_in_memory(
@@ -542,6 +566,19 @@ impl AppState {
                 &self.catalog,
                 self.settings.streamer_mode,
             );
+            if stats.total_matches == 0 && query.quick_text.is_empty() && query.rules.len() > 1 {
+                self.history_relax = crate::filter::relax_history_rule(&query, |q| {
+                    crate::filter::filter_matches_in_memory(
+                        &self.recorded_matches,
+                        q,
+                        &self.catalog,
+                        self.settings.streamer_mode,
+                    )
+                    .0
+                    .total_matches
+                        > 0
+                });
+            }
             self.history_stats = Some(stats);
             self.history_filtered_matches = Some(matched.into_iter().cloned().collect());
             if self.history_insights_tab {
@@ -817,12 +854,10 @@ impl AppState {
     }
 
     pub fn commit_history_search_bar(&mut self) {
-        let (parsed_rules, leftover) =
-            crate::filter::parse_query_bar(&self.history_search_edit.text, &self.catalog);
-        if !parsed_rules.is_empty() {
-            self.history_rules.extend(parsed_rules);
-            self.history_search_edit = TextEdit::new(leftover);
-        }
+        let query = self.active_history_query();
+        self.history_sort = query.sort;
+        self.history_rules = query.rules;
+        self.history_search_edit = TextEdit::new(query.quick_text);
         self.trigger_history_query();
     }
 
@@ -876,6 +911,28 @@ impl AppState {
 
     pub fn toggle_or_add_history_rule(&mut self, rule: crate::filter::FilterRule) {
         use crate::filter::FilterRule;
+        if let Some(HistoryFilterStep::Edit(idx, _)) = self.history_popover {
+            if let Some(current) = self.history_rules.get_mut(idx) {
+                let mut replacement = rule;
+                match (&*current, &mut replacement) {
+                    (FilterRule::Map { op, .. }, FilterRule::Map { op: next, .. })
+                    | (FilterRule::Queue { op, .. }, FilterRule::Queue { op: next, .. })
+                    | (FilterRule::Server { op, .. }, FilterRule::Server { op: next, .. })
+                    | (FilterRule::Account { op, .. }, FilterRule::Account { op: next, .. })
+                    | (FilterRule::Agent { op, .. }, FilterRule::Agent { op: next, .. })
+                    | (FilterRule::Outcome { op, .. }, FilterRule::Outcome { op: next, .. })
+                    | (FilterRule::Party { op, .. }, FilterRule::Party { op: next, .. }) => {
+                        *next = *op
+                    }
+                    _ => {}
+                }
+                *current = replacement;
+            }
+            self.history_popover = None;
+            self.history_popover_search = TextEdit::default();
+            self.trigger_history_query();
+            return;
+        }
         let mut is_multi_select = true;
         match rule {
             FilterRule::Map {
@@ -1104,7 +1161,53 @@ impl AppState {
         }
     }
 
+    pub fn invalidate_history_privacy(&mut self) {
+        self.history_filtered_matches = None;
+        self.history_stats = None;
+        self.history_insights = None;
+        self.history_insights_gen = self.history_insights_gen.wrapping_add(1);
+        self.trigger_history_query();
+    }
+
+    pub fn save_history_view(&mut self) {
+        let name = self.history_popover_search.text.trim();
+        if name.is_empty()
+            || self
+                .settings
+                .history_views
+                .iter()
+                .any(|v| v.name.eq_ignore_ascii_case(name))
+        {
+            return;
+        }
+        let query = self.active_history_query();
+        self.settings
+            .history_views
+            .push(crate::models::HistoryView {
+                name: name.to_string(),
+                rules: query.rules,
+                search: query.quick_text,
+                sort: query.sort,
+            });
+        self.history_popover_search = TextEdit::default();
+        self.persist_settings();
+    }
+
+    pub fn apply_history_view(&mut self, idx: usize) {
+        let Some(view) = self.settings.history_views.get(idx) else {
+            return;
+        };
+        self.history_sort = view.sort;
+        self.history_rules = view.rules.clone();
+        self.history_search_edit = TextEdit::new(view.search.clone());
+        self.history_popover = None;
+        self.history_popover_search = TextEdit::default();
+        self.insights_drill_return = None;
+        self.trigger_history_query();
+    }
+
     pub fn clear_history_filters(&mut self) {
+        self.history_sort = Default::default();
         self.history_rules.clear();
         self.history_search_edit = TextEdit::default();
         self.history_account_filter = None;
@@ -2756,7 +2859,7 @@ impl AppState {
                         self.saved_accounts = accts;
                     }
                 }
-                RiotEvent::StaticCatalogUpdated {catalog,..} => {
+                RiotEvent::StaticCatalogUpdated { catalog, .. } => {
                     self.catalog = catalog;
                     self.hydrate_visible_icons();
                 }
@@ -2779,7 +2882,10 @@ impl AppState {
                 RiotEvent::RecordedMatchesUpdated(list) => {
                     if !self.is_fixture_scene {
                         self.recorded_matches = list;
-                        if !self.history_rules.is_empty()
+                        if self.history_filtered_matches.is_some()
+                            || self.history_insights_tab
+                            || self.history_sort != Default::default()
+                            || !self.history_rules.is_empty()
                             || !self.history_search_edit.text.trim().is_empty()
                         {
                             self.trigger_history_query();
@@ -2804,12 +2910,21 @@ impl AppState {
                         self.record_live_match_snapshot();
                     }
                 }
+                RiotEvent::HistoryDomains(domains) => self.history_domains = domains,
+                RiotEvent::MatchHistoryFailed { generation } => {
+                    if generation == self.history_query_gen {
+                        self.history_failed = true;
+                    }
+                }
                 RiotEvent::MatchHistoryQueried {
+                    relax,
                     generation,
                     stats,
                     matches,
                 } => {
                     if generation == self.history_query_gen {
+                        self.history_relax = relax;
+                        self.history_failed = false;
                         self.history_stats = Some(stats);
                         self.history_filtered_matches = Some(matches);
                     }
@@ -2943,7 +3058,12 @@ impl AppState {
                     if self.settings != new_settings {
                         let account_change = self.settings.account_manager_enabled
                             != new_settings.account_manager_enabled;
+                        let privacy_changed =
+                            self.settings.streamer_mode != new_settings.streamer_mode;
                         self.settings = new_settings;
+                        if privacy_changed {
+                            self.invalidate_history_privacy();
+                        }
                         if account_change {
                             self.apply_account_manager();
                         }
@@ -3158,6 +3278,14 @@ pub static SCENES: &[SceneEntry] = &[
         s.blocklist_status = FriendsStatus::Loaded;
         s.block_input = TextEdit::new("Sample Player#EUW");
         s.block_pending = true;
+    }),
+    ("sync_failure", |s| {
+        scene_friends(s);
+        let friend = s.friends.first().unwrap().clone();
+        s.open_whisper(&friend);
+        let w = s.active_whisper.as_mut().unwrap();
+        w.read_failed = true;
+        w.draft = TextEdit::new("Ready for another game?");
     }),
     ("blocklist_unavailable", |s| {
         init_fixture_base(s);
@@ -4936,19 +5064,78 @@ mod whisper_tests {
         assert_eq!(w.send_error.as_deref(), Some("HTTP 503"));
         assert_eq!(w.draft.text, "On my way!");
         let cid = w.cid.clone();
-        evs.lock().unwrap().push(RiotEvent::WhisperLoadFailed { cid: cid.clone() });
+        evs.lock()
+            .unwrap()
+            .push(RiotEvent::WhisperLoadFailed { cid: cid.clone() });
         s.drain_riot_events();
         let w = s.active_whisper.as_ref().unwrap();
         assert!(w.read_failed);
         assert_eq!(w.messages.len(), 1);
         assert_eq!(w.draft.text, "On my way!");
         assert_eq!(w.send_error.as_deref(), Some("HTTP 503"));
-        evs.lock().unwrap().push(RiotEvent::WhisperLoaded { cid, messages: vec![] });
+        evs.lock().unwrap().push(RiotEvent::WhisperLoaded {
+            cid,
+            messages: vec![],
+        });
         s.drain_riot_events();
         let w = s.active_whisper.as_ref().unwrap();
         assert!(!w.read_failed);
         assert_eq!(w.messages.len(), 1);
         assert_eq!(w.send_error.as_deref(), Some("HTTP 503"));
+    }
+
+    #[test]
+    fn views_round_trip_sort_rules_and_text_and_edits_preserve_exclusions() {
+        use crate::filter::{DateFilter, FilterRule, HistorySort, SetOp};
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        s.is_fixture_scene = true;
+        s.history_search_edit = TextEdit::new("best kd");
+        s.history_rules = vec![
+            FilterRule::Date(DateFilter::LastDays(7)),
+            FilterRule::Queue {
+                queue_ids: vec!["competitive".into()],
+                labels: vec!["Competitive".into()],
+                op: SetOp::IsNoneOf,
+            },
+        ];
+        s.history_popover_search = TextEdit::new("Practice");
+        s.save_history_view();
+        let data = toml::to_string(&s.settings).unwrap();
+        s.settings = toml::from_str(&data).unwrap();
+        s.clear_history_filters();
+        s.apply_history_view(0);
+        assert_eq!(s.history_sort, HistorySort::Kd);
+        assert_eq!(s.history_rules.len(), 2);
+        s.history_popover = Some(HistoryFilterStep::Edit(1, HistoryFilterFacet::Queue));
+        s.toggle_or_add_history_rule(FilterRule::Queue {
+            queue_ids: vec!["unrated".into()],
+            labels: vec!["Unrated".into()],
+            op: SetOp::IsAnyOf,
+        });
+        assert!(
+            matches!(&s.history_rules[1],FilterRule::Queue{op:SetOp::IsNoneOf,queue_ids,..} if queue_ids==&["unrated"])
+        );
+        assert_eq!(s.history_rules.len(), 2);
+    }
+
+    #[test]
+    fn empty_query_suggests_only_a_proven_removal() {
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        s.is_fixture_scene = true;
+        scene_match_history(&mut s);
+        s.history_search_edit = TextEdit::new("ranked wins");
+        s.commit_history_search_bar();
+        assert!(!s.history_filtered_matches.as_ref().unwrap().is_empty());
+        s.add_history_rule(crate::filter::FilterRule::Numeric {
+            metric: crate::filter::NumericMetric::Kills,
+            op: crate::filter::CmpOp::Gte(999.),
+        });
+        assert!(s.history_filtered_matches.as_ref().unwrap().is_empty());
+        let index = s.history_relax.unwrap();
+        assert_eq!(index, s.history_rules.len() - 1);
+        s.remove_history_rule(index);
+        assert!(!s.history_filtered_matches.as_ref().unwrap().is_empty());
+        assert_eq!(s.history_relax, None);
     }
 
     #[test]

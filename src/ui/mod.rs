@@ -795,7 +795,10 @@ fn navigate_to(s: &mut AppState, target: Route) {
         return;
     }
     match target {
-        Route::MatchHistory => s.hydrate_visible_icons(),
+        Route::MatchHistory => {
+            s.hydrate_visible_icons();
+            s.trigger_history_query();
+        }
         Route::Shop => {
             s.request_shop(false);
             s.hydrate_visible_icons();

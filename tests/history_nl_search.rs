@@ -254,6 +254,7 @@ fn natural_language_query_executes_against_sqlite_storage() {
                 quick_text,
                 limit: 50,
                 offset: 0,
+                ..Default::default()
             },
             true,
             1_760_001_000,
@@ -270,6 +271,7 @@ fn natural_language_query_executes_against_sqlite_storage() {
                 quick_text: quick2,
                 limit: 50,
                 offset: 0,
+                ..Default::default()
             },
             true,
             1_760_001_000,

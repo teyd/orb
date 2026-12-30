@@ -3,8 +3,8 @@ use std::borrow::Cow;
 use chrono::{DateTime, Local, Utc};
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, col, el, icon, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
-    Placement, Popover, ScrollBar, SegmentedControl, TextInput,
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover,
+    ScrollBar, SegmentedControl, TextInput,
 };
 use rune_theme_opencode::icons as oc_icons;
 
@@ -31,7 +31,11 @@ pub fn view_match_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 
 pub fn selected_recorded_match(s: &AppState) -> Option<&RecordedMatch> {
     let key = s.selected_recorded_match.as_deref()?;
-    s.recorded_matches.iter().find(|r| match_key(r) == key)
+    s.history_filtered_matches
+        .iter()
+        .flatten()
+        .chain(&s.recorded_matches)
+        .find(|r| match_key(r) == key)
 }
 
 pub fn match_key(rec: &RecordedMatch) -> String {
@@ -58,8 +62,9 @@ pub fn outcome_accent_color(outcome: MatchOutcome, finalized: bool, k: &Kit) -> 
 }
 
 fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
-    let has_active_filters =
-        !s.history_rules.is_empty() || !s.history_search_edit.text.trim().is_empty();
+    let has_active_filters = s.history_sort != Default::default()
+        || !s.history_rules.is_empty()
+        || !s.history_search_edit.text.trim().is_empty();
 
     let (stats, filtered): (HistoryAggregateStats, Vec<&RecordedMatch>) =
         if let Some(cached) = &s.history_filtered_matches {
@@ -93,7 +98,10 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .build(k)
                 .key("add-filter-btn"),
         )
-        .open(s.history_popover.is_some())
+        .open(matches!(
+            s.history_popover,
+            Some(HistoryFilterStep::Facets | HistoryFilterStep::PickValues(_))
+        ))
         .build_trigger(k);
 
     let mut right_summary = row().gap(10.0).center_y().child(
@@ -155,9 +163,22 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     ),
                 )
                 .child(
-                    Badge::new("English only")
-                        .variant(BadgeVariant::Subtle)
-                        .build(k),
+                    Popover::new("history-views")
+                        .trigger(
+                            Button::new("Views")
+                                .variant(ButtonVariant::Neutral)
+                                .help("Sort matches and manage saved views")
+                                .on_press(|s: &mut AppState| {
+                                    s.history_popover = (s.history_popover
+                                        != Some(HistoryFilterStep::Views))
+                                    .then_some(HistoryFilterStep::Views);
+                                    s.history_popover_search = TextEdit::default();
+                                })
+                                .build(k)
+                                .key("history-views-btn"),
+                        )
+                        .open(s.history_popover == Some(HistoryFilterStep::Views))
+                        .build_trigger(k),
                 )
                 .child(add_filter_btn),
         )
@@ -182,7 +203,15 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .key("back-to-insights"),
         );
     } else {
-        summary_strip = summary_strip.child(el());
+        summary_strip = summary_strip.child(
+            if s.history_sort != Default::default() && !s.history_insights_tab {
+                text(s.history_sort.label())
+                    .font(ui_style(k, 12.))
+                    .color(k.c.text_muted)
+            } else {
+                el()
+            },
+        );
     }
     summary_strip = summary_strip.child(right_summary);
 
@@ -251,6 +280,7 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     .color(k.c.text_muted),
             )
     } else if filtered.is_empty() {
+        let relax = s.history_relax.filter(|i| *i < s.history_rules.len());
         row()
             .fill(k.c.layer_01)
             .border(0.5, k.c.border_muted)
@@ -259,15 +289,32 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             .justify_between()
             .center_y()
             .child(
-                text("No matches match these filters.")
-                    .font(ui_style(k, 13.0))
-                    .color(k.c.text_muted),
+                text(if relax.is_some() {
+                    "No matches meet all filters. Removing this condition restores results.".into()
+                } else {
+                    empty_reason(s)
+                })
+                .wrap()
+                .min_w(0.)
+                .shrink()
+                .font(ui_style(k, 13.0))
+                .color(k.c.text_muted),
             )
             .child(
-                Button::new("Clear filters")
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(|s: &mut AppState| s.clear_history_filters())
-                    .build(k),
+                Button::new(
+                    relax
+                        .map(|idx| format!("Remove {}", s.history_rules[idx].field_label()))
+                        .unwrap_or_else(|| "Clear filters".into()),
+                )
+                .variant(ButtonVariant::Ghost)
+                .on_press(move |s: &mut AppState| {
+                    if let Some(idx) = relax {
+                        s.remove_history_rule(idx)
+                    } else {
+                        s.clear_history_filters()
+                    }
+                })
+                .build(k),
             )
     } else {
         let now_ts = Utc::now().timestamp();
@@ -278,7 +325,12 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             .clip_soft(0.0);
         for (idx, rec) in filtered.iter().enumerate() {
             if idx > 0 {
-                card = card.child(el().h(0.5).mx(10.0).fill(k.c.border_muted));
+                card = card.child(
+                    el().key(format!("history-separator-{idx}"))
+                        .h(0.5)
+                        .mx(10.0)
+                        .fill(k.c.border_muted),
+                );
             }
             card = card.child(recorded_match_row(s, rec, now_ts, k));
         }
@@ -300,14 +352,23 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         return root.child(view_history_insights(s, has_active_filters, k, m));
     }
 
-    let mut scroll_inner = col().gap(m.group_gap).child(summary_strip);
+    if s.history_failed {
+        root = root.child(super::friends::recovery(
+            k,
+            "Couldn’t update match history.",
+            AppState::trigger_history_query,
+        ));
+    }
+    let mut scroll_inner = col()
+        .gap(m.group_gap)
+        .child(summary_strip.key("history-summary"));
     if let Some(sugs) = suggestions_row {
-        scroll_inner = scroll_inner.child(sugs);
+        scroll_inner = scroll_inner.child(sugs.key("history-suggestions"));
     }
     if let Some(chips) = chips_row {
-        scroll_inner = scroll_inner.child(chips);
+        scroll_inner = scroll_inner.child(chips.key("history-chips"));
     }
-    scroll_inner = scroll_inner.child(list_body);
+    scroll_inner = scroll_inner.child(list_body.key("history-results"));
 
     root.child(
         col()
@@ -872,7 +933,172 @@ fn drill_into_insights_rule(s: &mut AppState, target: FilterRule) {
     s.trigger_history_query();
 }
 
+fn views_menu(s: &AppState, k: &Kit) -> El {
+    let name = s.history_popover_search.text.trim();
+    let exists = s
+        .settings
+        .history_views
+        .iter()
+        .any(|v| v.name.eq_ignore_ascii_case(name));
+    let mut list = col().padding(6.).gap(3.).child(
+        Button::new(if exists {
+            "Name already in use"
+        } else {
+            "Save current view"
+        })
+        .disabled(exists || name.is_empty())
+        .variant(ButtonVariant::Neutral)
+        .on_press(|s: &mut AppState| s.save_history_view())
+        .build(k)
+        .key("save-history-view"),
+    );
+    if !s.settings.history_views.is_empty() {
+        list = list.child(
+            text("Saved views")
+                .font(ui_medium_style(k, 12.))
+                .color(k.c.text_muted),
+        );
+    }
+    for (idx, view) in s.settings.history_views.iter().enumerate() {
+        list = list.child(
+            row()
+                .gap(4.)
+                .center_y()
+                .child(
+                    el().grow(1.).min_w(0.).child(
+                        Button::new(view.name.clone())
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(move |s: &mut AppState| s.apply_history_view(idx))
+                            .build(k)
+                            .key(format!("load-view-{idx}")),
+                    ),
+                )
+                .child(
+                    IconButton::new(&oc_icons::CLOSE)
+                        .variant(IconButtonVariant::GhostMuted)
+                        .label(format!("Delete view {}", view.name))
+                        .on_press(move |s: &mut AppState| {
+                            if idx < s.settings.history_views.len() {
+                                s.settings.history_views.remove(idx);
+                                s.persist_settings();
+                            }
+                        })
+                        .build(k),
+                ),
+        );
+    }
+    list = list.child(
+        text("Sort matches")
+            .font(ui_medium_style(k, 12.))
+            .color(k.c.text_muted),
+    );
+    for sort in crate::filter::HistorySort::ALL {
+        let btn = Button::new(sort.label())
+            .variant(ButtonVariant::Ghost)
+            .on_press(move |s: &mut AppState| {
+                let query = s.active_history_query();
+                s.history_rules = query.rules;
+                s.history_search_edit = TextEdit::new(query.quick_text);
+                s.history_sort = sort;
+                s.history_popover = None;
+                s.history_popover_search = TextEdit::default();
+                s.trigger_history_query();
+            });
+        let btn = if sort == s.history_sort {
+            btn.icon(&oc_icons::CHECK)
+        } else {
+            btn
+        };
+        list = list.child(btn.build(k).key(format!("sort-{sort:?}")));
+    }
+    list
+}
+
+fn empty_reason(s: &AppState) -> String {
+    let query = s.active_history_query();
+    if !query.quick_text.is_empty() {
+        return if s.settings.streamer_mode {
+            "No results. Check the spelling or remove the search text. Hidden player names are excluded.".into()
+        } else {
+            "No results. Check the spelling or remove the search text.".into()
+        };
+    }
+    if let Some(rule) = query
+        .rules
+        .iter()
+        .find(|r| matches!(r, FilterRule::Date(_)))
+    {
+        return format!(
+            "No matches in this date range ({}). Try a wider range.",
+            rule.value_summary()
+        );
+    }
+    if let Some(rule) = query.rules.last() {
+        return format!(
+            "No matches with all filters applied. Try removing {} ({}).",
+            rule.field_label(),
+            rule.value_summary()
+        );
+    }
+    "No matches found.".into()
+}
+
+fn rule_facet(rule: &FilterRule) -> Option<HistoryFilterFacet> {
+    use HistoryFilterFacet as F;
+    Some(match rule {
+        FilterRule::Date(_) => F::Date,
+        FilterRule::Map { .. } => F::Map,
+        FilterRule::Queue { .. } => F::Queue,
+        FilterRule::Server { .. } => F::Server,
+        FilterRule::Player { .. } => F::Player,
+        FilterRule::Outcome { .. } => F::Outcome,
+        FilterRule::Account { .. } => F::Account,
+        FilterRule::Agent { relation, .. } => match relation {
+            AgentRelation::Me => F::MyAgent,
+            AgentRelation::Ally => F::AllyAgent,
+            AgentRelation::Enemy => F::EnemyAgent,
+            AgentRelation::Any => F::AnyAgent,
+        },
+        FilterRule::Dodge(_) => F::Dodge,
+        FilterRule::Party { .. } => F::Party,
+        FilterRule::Numeric { metric, .. } => match metric {
+            NumericMetric::Kd => F::Kd,
+            NumericMetric::Kills => F::Kills,
+            NumericMetric::Deaths => F::Deaths,
+            NumericMetric::Assists => F::Assists,
+            NumericMetric::Rr => F::Rr,
+            NumericMetric::ScoreDiff => F::ScoreDiff,
+        },
+        FilterRule::Overtime(_) => F::Overtime,
+        FilterRule::DecidedTeamOnly => return None,
+    })
+}
+
 fn filter_chip(idx: usize, rule: &FilterRule, k: &Kit) -> El {
+    let facet = rule_facet(rule);
+    let mut value = el()
+        .px(8.)
+        .h_full()
+        .center_y()
+        .key(format!("history-value-{idx}"));
+    if let Some(facet) = facet {
+        value = value
+            .hover(k.c.hover)
+            .focusable(true)
+            .help("Edit filter value")
+            .on_press(move |s: &mut AppState| {
+                s.history_popover = Some(HistoryFilterStep::Edit(idx, facet));
+                s.history_popover_search = TextEdit::default();
+            })
+            .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
+                if ev.key != Key::Enter {
+                    return false;
+                }
+                s.history_popover = Some(HistoryFilterStep::Edit(idx, facet));
+                s.history_popover_search = TextEdit::default();
+                true
+            });
+    }
     row()
         .key(format!("filter-chip-{idx}"))
         .h(26.0)
@@ -905,7 +1131,7 @@ fn filter_chip(idx: usize, rule: &FilterRule, k: &Kit) -> El {
         )
         .child(el().w(0.5).h_full().fill(k.c.border_muted))
         .child(
-            el().px(8.0).h_full().center_y().child(
+            value.child(
                 text(rule.value_summary())
                     .max_w(200.0)
                     .truncate()
@@ -937,6 +1163,7 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
     let mut first_option: Option<FilterRule> = None;
 
     let body = match step {
+        HistoryFilterStep::Views => views_menu(s, k),
         HistoryFilterStep::Facets => {
             let groups: &[(&str, &[HistoryFilterFacet])] = &[
                 (
@@ -947,11 +1174,14 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                         HistoryFilterFacet::Queue,
                         HistoryFilterFacet::Outcome,
                         HistoryFilterFacet::Account,
+                        HistoryFilterFacet::Server,
                     ],
                 ),
                 (
                     "Agents & Players",
                     &[
+                        HistoryFilterFacet::Player,
+                        HistoryFilterFacet::AnyAgent,
                         HistoryFilterFacet::MyAgent,
                         HistoryFilterFacet::AllyAgent,
                         HistoryFilterFacet::EnemyAgent,
@@ -964,6 +1194,9 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                     &[
                         HistoryFilterFacet::Kd,
                         HistoryFilterFacet::Kills,
+                        HistoryFilterFacet::Deaths,
+                        HistoryFilterFacet::Assists,
+                        HistoryFilterFacet::Rr,
                         HistoryFilterFacet::ScoreDiff,
                         HistoryFilterFacet::Overtime,
                     ],
@@ -1032,18 +1265,19 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
             }
             list
         }
-        HistoryFilterStep::PickValues(facet) => {
-            let is_multi = matches!(
-                facet,
-                HistoryFilterFacet::Map
-                    | HistoryFilterFacet::Queue
-                    | HistoryFilterFacet::Outcome
-                    | HistoryFilterFacet::Account
-                    | HistoryFilterFacet::MyAgent
-                    | HistoryFilterFacet::AllyAgent
-                    | HistoryFilterFacet::EnemyAgent
-                    | HistoryFilterFacet::Party
-            );
+        HistoryFilterStep::PickValues(facet) | HistoryFilterStep::Edit(_, facet) => {
+            let is_multi = !matches!(step, HistoryFilterStep::Edit(..))
+                && matches!(
+                    facet,
+                    HistoryFilterFacet::Map
+                        | HistoryFilterFacet::Queue
+                        | HistoryFilterFacet::Outcome
+                        | HistoryFilterFacet::Account
+                        | HistoryFilterFacet::MyAgent
+                        | HistoryFilterFacet::AllyAgent
+                        | HistoryFilterFacet::EnemyAgent
+                        | HistoryFilterFacet::Party
+                );
             let mut list = col().gap(2.0).padding(6.0);
             let back_btn = row()
                 .h(28.0)
@@ -1078,13 +1312,39 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
             list = list.child(step_header);
             list = list.child(el().h(0.5).my(4.0).fill(k.c.border_muted));
 
-            let options: Vec<(String, FilterRule)> = build_facet_options(s, facet, &q);
+            let mut options = build_facet_options(s, facet, &q);
+            if let Some(metric) = match facet {
+                HistoryFilterFacet::Kd => Some(NumericMetric::Kd),
+                HistoryFilterFacet::Kills => Some(NumericMetric::Kills),
+                HistoryFilterFacet::Deaths => Some(NumericMetric::Deaths),
+                HistoryFilterFacet::Assists => Some(NumericMetric::Assists),
+                HistoryFilterFacet::Rr => Some(NumericMetric::Rr),
+                HistoryFilterFacet::ScoreDiff => Some(NumericMetric::ScoreDiff),
+                _ => None,
+            } && let Ok(v) = q.parse::<f64>()
+                && v.is_finite()
+                && (metric == NumericMetric::Kd || v.fract() == 0.)
+            {
+                options = [CmpOp::Gte(v), CmpOp::Lte(v)]
+                    .into_iter()
+                    .map(|op| {
+                        (
+                            format!("{} {} {v}", metric.label(), op.op_label()),
+                            FilterRule::Numeric { metric, op },
+                        )
+                    })
+                    .collect();
+            }
             if options.is_empty() {
                 list = list.child(
                     el().px(8.0).py(6.0).child(
-                        text("No matching options.")
-                            .font(ui_style(k, 12.0))
-                            .color(k.c.text_faint),
+                        text(if facet == HistoryFilterFacet::Player {
+                            "Type a player name or Riot ID."
+                        } else {
+                            "No matching options."
+                        })
+                        .font(ui_style(k, 12.0))
+                        .color(k.c.text_faint),
                     ),
                 );
             } else {
@@ -1134,11 +1394,23 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
         .child(
             el().px(8.0).py(6.0).min_w(0.0).child(
                 TextInput::new(&s.history_popover_search)
-                    .label("Search filters")
+                    .label(if step == HistoryFilterStep::Views {
+                        "View name"
+                    } else {
+                        "Search filters"
+                    })
                     .width(None)
-                    .placeholder("Search…")
+                    .placeholder(if step == HistoryFilterStep::Views {
+                        "Name this view…"
+                    } else {
+                        "Search…"
+                    })
                     .on_edit(|s: &mut AppState| &mut s.history_popover_search)
                     .on_submit(move |s: &mut AppState, _| {
+                        if step == HistoryFilterStep::Views {
+                            s.save_history_view();
+                            return;
+                        }
                         if let Some(facet) = first_facet {
                             if facet == HistoryFilterFacet::Overtime {
                                 s.add_history_rule(FilterRule::Overtime(true));
@@ -1164,8 +1436,13 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                 .scroll_bar(k),
         );
 
-    Popover::new("history-add-filter")
-        .anchor_key("add-filter-btn")
+    let (id, anchor) = match step {
+        HistoryFilterStep::Views => ("history-views", "history-views-btn".to_string()),
+        HistoryFilterStep::Edit(idx, _) => ("history-edit", format!("history-value-{idx}")),
+        _ => ("history-add-filter", "add-filter-btn".to_string()),
+    };
+    Popover::new(id)
+        .anchor_key(anchor)
         .boundary("orb-panel")
         .placement(Placement::BottomStart)
         .padding(0.0)
@@ -1196,28 +1473,42 @@ fn build_facet_options(
         .filter(|(l, _)| matches_q(l))
         .map(|(l, df)| (l.to_string(), FilterRule::Date(df)))
         .collect(),
-        HistoryFilterFacet::Queue => [
-            ("Competitive", "competitive"),
-            ("Unrated", "unrated"),
-            ("Swiftplay", "swiftplay"),
-            ("Spike Rush", "spikerush"),
-            ("Deathmatch", "deathmatch"),
-            ("Team Deathmatch", "hurm"),
-            ("Premier", "premier"),
-        ]
-        .into_iter()
-        .filter(|(l, _)| matches_q(l))
-        .map(|(l, id)| {
-            (
-                l.to_string(),
-                FilterRule::Queue {
-                    op: SetOp::IsAnyOf,
-                    queue_ids: vec![id.to_string()],
-                    labels: vec![l.to_string()],
-                },
-            )
-        })
-        .collect(),
+        HistoryFilterFacet::Queue => {
+            let known = [
+                ("Competitive", "competitive"),
+                ("Unrated", "unrated"),
+                ("Swiftplay", "swiftplay"),
+                ("Spike Rush", "spikerush"),
+                ("Deathmatch", "deathmatch"),
+                ("Team Deathmatch", "hurm"),
+                ("Premier", "premier"),
+            ];
+            let extra: std::collections::BTreeSet<_> = s
+                .history_domains
+                .queues
+                .iter()
+                .chain(s.recorded_matches.iter().map(|m| &m.queue_id))
+                .map(String::as_str)
+                .filter(|id| {
+                    !id.is_empty() && !known.iter().any(|(_, v)| v.eq_ignore_ascii_case(id))
+                })
+                .collect();
+            known
+                .into_iter()
+                .chain(extra.into_iter().map(|id| (id, id)))
+                .filter(|(l, _)| matches_q(l))
+                .map(|(l, id)| {
+                    (
+                        l.to_string(),
+                        FilterRule::Queue {
+                            op: SetOp::IsAnyOf,
+                            queue_ids: vec![id.to_string()],
+                            labels: vec![l.to_string()],
+                        },
+                    )
+                })
+                .collect()
+        }
         HistoryFilterFacet::Outcome => [
             ("Win", MatchOutcome::Win),
             ("Loss", MatchOutcome::Loss),
@@ -1243,14 +1534,18 @@ fn build_facet_options(
                 .iter()
                 .map(|(url, a)| (a.display_name.clone(), url.clone()))
                 .collect();
-            if maps.is_empty() {
-                for rec in &s.recorded_matches {
-                    let name = s
-                        .resolve_map_name(&rec.map_id)
-                        .unwrap_or_else(|| rec.map_id.clone());
-                    if !maps.iter().any(|(n, _)| n == &name) {
-                        maps.push((name, rec.map_id.clone()));
-                    }
+            for id in s
+                .history_domains
+                .maps
+                .iter()
+                .chain(s.recorded_matches.iter().map(|m| &m.map_id))
+            {
+                if id.is_empty() {
+                    continue;
+                }
+                let name = s.resolve_map_name(id).unwrap_or_else(|| id.clone());
+                if !maps.iter().any(|(n, _)| n == &name) {
+                    maps.push((name, id.clone()));
                 }
             }
             maps.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1269,7 +1564,13 @@ fn build_facet_options(
                 .collect()
         }
         HistoryFilterFacet::Account => {
-            let mut accs: Vec<String> = Vec::new();
+            let mut accs: Vec<String> = s
+                .history_domains
+                .accounts
+                .iter()
+                .filter(|v| !v.is_empty())
+                .cloned()
+                .collect();
             for rec in &s.recorded_matches {
                 if !rec.self_riot_id.is_empty() && !accs.contains(&rec.self_riot_id) {
                     accs.push(rec.self_riot_id.clone());
@@ -1294,10 +1595,12 @@ fn build_facet_options(
                 })
                 .collect()
         }
-        HistoryFilterFacet::MyAgent
+        HistoryFilterFacet::AnyAgent
+        | HistoryFilterFacet::MyAgent
         | HistoryFilterFacet::AllyAgent
         | HistoryFilterFacet::EnemyAgent => {
             let rel = match facet {
+                HistoryFilterFacet::AnyAgent => AgentRelation::Any,
                 HistoryFilterFacet::MyAgent => AgentRelation::Me,
                 HistoryFilterFacet::AllyAgent => AgentRelation::Ally,
                 _ => AgentRelation::Enemy,
@@ -1405,10 +1708,78 @@ fn build_facet_options(
             )
         })
         .collect(),
-        HistoryFilterFacet::Overtime => vec![(
-            "Overtime (26+ rounds)".to_string(),
-            FilterRule::Overtime(true),
-        )],
+        HistoryFilterFacet::Player => {
+            use crate::filter::PlayerRelation;
+            let name = s.history_popover_search.text.trim();
+            if name.is_empty() {
+                return vec![];
+            }
+            [
+                PlayerRelation::Any,
+                PlayerRelation::WithAlly,
+                PlayerRelation::AgainstEnemy,
+            ]
+            .into_iter()
+            .map(|relation| {
+                (
+                    format!("{} · {name}", relation.label()),
+                    FilterRule::Player {
+                        relation,
+                        query: name.into(),
+                    },
+                )
+            })
+            .collect()
+        }
+        HistoryFilterFacet::Server => {
+            let mut servers: std::collections::BTreeSet<_> = s
+                .recorded_matches
+                .iter()
+                .map(|m| m.server_label.clone())
+                .chain(s.history_domains.servers.iter().cloned())
+                .filter(|v| !v.is_empty() && matches_q(v))
+                .collect();
+            if !q.is_empty() && !servers.iter().any(|v| v.eq_ignore_ascii_case(q)) {
+                servers.insert(q.into());
+            }
+            servers
+                .into_iter()
+                .map(|server| {
+                    (
+                        server.clone(),
+                        FilterRule::Server {
+                            op: SetOp::IsAnyOf,
+                            servers: vec![server],
+                        },
+                    )
+                })
+                .collect()
+        }
+        HistoryFilterFacet::Deaths | HistoryFilterFacet::Assists | HistoryFilterFacet::Rr => {
+            let metric = match facet {
+                HistoryFilterFacet::Deaths => NumericMetric::Deaths,
+                HistoryFilterFacet::Assists => NumericMetric::Assists,
+                _ => NumericMetric::Rr,
+            };
+            [5., 10., 15., 20.]
+                .into_iter()
+                .flat_map(|v| [CmpOp::Gte(v), CmpOp::Lte(v)])
+                .map(|op| {
+                    (
+                        format!("{} {} {}", metric.label(), op.op_label(), op.value()),
+                        FilterRule::Numeric { metric, op },
+                    )
+                })
+                .filter(|(label, _)| matches_q(label))
+                .collect()
+        }
+        HistoryFilterFacet::Overtime => vec![
+            (
+                "Overtime (26+ rounds)".to_string(),
+                FilterRule::Overtime(true),
+            ),
+            ("No overtime".to_string(), FilterRule::Overtime(false)),
+        ],
     }
 }
 

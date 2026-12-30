@@ -371,7 +371,12 @@ pub enum RiotEvent {
         match_id: String,
         parties: HashMap<String, String>,
     },
+    HistoryDomains(crate::filter::HistoryDomains),
+    MatchHistoryFailed {
+        generation: u64,
+    },
     MatchHistoryQueried {
+        relax: Option<usize>,
         generation: u64,
         stats: crate::filter::HistoryAggregateStats,
         matches: Vec<RecordedMatch>,
@@ -510,6 +515,9 @@ pub fn spawn_riot_service(
                 return;
             };
 
+            if let Some(domains) = storage.lock().ok().and_then(|db| db.history_domains().ok()) {
+                push_event(&event_queue_bg, &waker, RiotEvent::HistoryDomains(domains));
+            }
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -1147,6 +1155,8 @@ async fn run_service_loop(
     let mut party_read: Option<tokio::task::AbortHandle> = None;
     let mut penalties_read: Option<tokio::task::AbortHandle> = None;
     let mut session_tasks = tokio::task::JoinSet::<()>::new();
+    let newest_history = Arc::new(AtomicU64::new(0));
+    let newest_insights = Arc::new(AtomicU64::new(0));
     let mut session_gen: u64 = 0;
     let mut has_connected_before = false;
     let mut active_local: Option<LocalRiotClient> = None;
@@ -2135,50 +2145,47 @@ async fn run_service_loop(
                         let st = Arc::clone(&storage);
                         let ev = Arc::clone(&events);
                         let wk = waker.clone();
+                        let latest = Arc::clone(&newest_history);
+                        latest.store(generation, Ordering::Release);
                         tokio::task::spawn_blocking(move || {
-                            if let Ok(db) = st.lock()
-                                && let Ok((stats, matches)) =
-                                    db.query_match_history(&query, streamer_mode, Utc::now().timestamp())
-                            {
-                                push_event(
-                                    &ev,
-                                    &wk,
-                                    RiotEvent::MatchHistoryQueried {
-                                        generation,
-                                        stats,
-                                        matches,
-                                    },
-                                );
+                            let current = || latest.load(Ordering::Acquire) == generation;
+                            if !current() { return; }
+                            let now = Utc::now().timestamp();
+                            let response = st.lock().ok().and_then(|db| {
+                                if !current() { return None; }
+                                let (stats, matches) = db.query_match_history(&query, streamer_mode, now).ok()?;
+                                let relax = if stats.total_matches == 0 && query.quick_text.is_empty() && query.rules.len() > 1 {
+                                    crate::filter::relax_history_rule(&query, |candidate| {
+                                        current() && db.has_history_match(candidate, streamer_mode, now).unwrap_or(false)
+                                    })
+                                } else {
+                                    None
+                                };
+                                Some(RiotEvent::MatchHistoryQueried { generation, stats, matches, relax })
+                            });
+                            if current() {
+                                push_event(&ev, &wk, response.unwrap_or(RiotEvent::MatchHistoryFailed { generation }));
                             }
                         });
                     }
-                    RiotCommand::QueryHistoryInsights {
-                        generation,
-                        query,
-                        streamer_mode,
-                    } => {
+                    RiotCommand::QueryHistoryInsights { generation, query, streamer_mode } => {
                         let st = Arc::clone(&storage);
                         let ev = Arc::clone(&events);
                         let wk = waker.clone();
+                        let latest = Arc::clone(&newest_insights);
+                        latest.store(generation, Ordering::Release);
                         tokio::task::spawn_blocking(move || {
-                            let res = st
-                                .lock()
-                                .ok()
-                                .and_then(|db| db.query_history_insights(&query, streamer_mode, Utc::now().timestamp()).ok());
-                            match res {
-                                Some(insights) => push_event(
-                                    &ev,
-                                    &wk,
-                                    RiotEvent::HistoryInsightsQueried {
-                                        generation,
-                                        insights,
-                                    },
-                                ),
-                                None => push_event(
-                                    &ev,
-                                    &wk,
-                                    RiotEvent::HistoryInsightsFailed { generation },
-                                ),
+                            let current = || latest.load(Ordering::Acquire) == generation;
+                            if !current() { return; }
+                            let result = st.lock().ok().filter(|_| current()).and_then(|db| {
+                                db.query_history_insights(&query, streamer_mode, Utc::now().timestamp()).ok()
+                            });
+                            if current() {
+                                let event = match result {
+                                    Some(insights) => RiotEvent::HistoryInsightsQueried { generation, insights },
+                                    None => RiotEvent::HistoryInsightsFailed { generation },
+                                };
+                                push_event(&ev, &wk, event);
                             }
                         });
                     }

@@ -370,6 +370,7 @@ fn sqlite_5k_matches_50k_players_scale_benchmark() {
                 quick_text: String::new(),
                 limit: 150,
                 offset: 0,
+                ..Default::default()
             },
         ),
         (
@@ -395,6 +396,7 @@ fn sqlite_5k_matches_50k_players_scale_benchmark() {
                 quick_text: String::new(),
                 limit: 150,
                 offset: 0,
+                ..Default::default()
             },
         ),
         (
@@ -416,6 +418,7 @@ fn sqlite_5k_matches_50k_players_scale_benchmark() {
                 quick_text: String::new(),
                 limit: 150,
                 offset: 0,
+                ..Default::default()
             },
         ),
         (
@@ -429,6 +432,7 @@ fn sqlite_5k_matches_50k_players_scale_benchmark() {
                 quick_text: String::new(),
                 limit: 150,
                 offset: 0,
+                ..Default::default()
             },
         ),
         (
@@ -445,6 +449,7 @@ fn sqlite_5k_matches_50k_players_scale_benchmark() {
                 quick_text: String::new(),
                 limit: 150,
                 offset: 0,
+                ..Default::default()
             },
         ),
         (
@@ -455,6 +460,7 @@ fn sqlite_5k_matches_50k_players_scale_benchmark() {
                 quick_text: "Player00123".into(),
                 limit: 150,
                 offset: 0,
+                ..Default::default()
             },
         ),
         (
@@ -468,6 +474,7 @@ fn sqlite_5k_matches_50k_players_scale_benchmark() {
                 quick_text: String::new(),
                 limit: 150,
                 offset: 0,
+                ..Default::default()
             },
         ),
     ];

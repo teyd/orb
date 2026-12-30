@@ -1225,6 +1225,24 @@ impl Storage {
         Ok(())
     }
 
+    pub(crate) fn has_history_match(
+        &self,
+        query: &crate::filter::MatchFilterQuery,
+        streamer_mode: bool,
+        now: i64,
+    ) -> Result<bool> {
+        let filter = crate::filter::compile_match_filter(query, streamer_mode, now);
+        let sql = format!(
+            "SELECT EXISTS(SELECT 1 FROM recorded_matches m WHERE {})",
+            filter.where_sql
+        );
+        Ok(self
+            .conn
+            .query_row(&sql, params_from_iter(filter.params.iter()), |row| {
+                row.get(0)
+            })?)
+    }
+
     /// Execute a structured complex filter query over 100% of `recorded_matches` in SQLite,
     /// returning exact aggregate stats across all matching rows plus the paginated match slice.
     pub fn query_match_history(
@@ -1262,6 +1280,7 @@ impl Storage {
 
         let limit_idx = compiled.params.len() + 1;
         let offset_idx = compiled.params.len() + 2;
+        let order_by = crate::filter::compile_history_order_by(query.sort);
         let rows_sql = format!(
             "SELECT m.match_id, m.self_puuid, m.self_riot_id, m.map_id, m.queue_id, m.server_label,
                     m.is_ffa, m.self_team, m.self_agent_id, m.outcome, m.ally_rounds, m.enemy_rounds,
@@ -1269,7 +1288,7 @@ impl Storage {
                     m.finalized, m.roster_json
              FROM recorded_matches m
              WHERE {}
-             ORDER BY m.started_at DESC, m.match_id ASC, m.self_puuid ASC
+             ORDER BY {order_by}
              LIMIT ?{limit_idx} OFFSET ?{offset_idx}",
             compiled.where_sql
         );
@@ -1337,10 +1356,9 @@ impl Storage {
         let eligible_where = format!(
             "({}) AND m.finalized = 1 AND m.is_ffa = 0 AND m.outcome IN ('Win', 'Loss') \
              AND m.self_team IN ('Blue', 'Red') \
-             AND NOT EXISTS ( \
-                SELECT 1 FROM recorded_match_players rs \
-                WHERE rs.match_id = m.match_id AND rs.self_puuid = m.self_puuid \
-                  AND rs.is_self = 1 AND rs.role != 'Player' \
+             AND (m.match_id,m.self_puuid) NOT IN (
+                SELECT rs.match_id,rs.self_puuid FROM recorded_match_players rs
+                WHERE rs.is_self = 1 AND rs.role != 'Player'
              )",
             compiled.where_sql
         );
@@ -1487,7 +1505,7 @@ impl Storage {
         });
 
         // 3. Teammates ("Played together") — privacy projected BEFORE grouping.
-        // `rmp.player_puuid` is already stored lowercased; `LEFT JOIN` avoids per-row correlated subqueries.
+        // Keep the self lookup outside the teammate loop. SQLite preserves CROSS JOIN order.
         let mut mate_stmt = self.conn.prepare(&format!(
             "SELECT
                 rmp.player_puuid,
@@ -1497,14 +1515,13 @@ impl Storage {
                 m.started_at,
                 m.self_kills,
                 m.self_deaths,
-                rmp.party_id,
-                rs.party_id,
+                (rmp.party_id != '' AND rmp.party_id = coalesce(rs.party_id,'')),
                 m.self_party_size
              FROM recorded_matches m
-             JOIN recorded_match_players rmp
-               ON rmp.match_id = m.match_id AND rmp.self_puuid = m.self_puuid
              LEFT JOIN recorded_match_players rs
                ON rs.match_id = m.match_id AND rs.self_puuid = m.self_puuid AND rs.is_self = 1
+             CROSS JOIN recorded_match_players rmp
+               ON rmp.match_id = m.match_id AND rmp.self_puuid = m.self_puuid
              WHERE {eligible_where}
                AND rmp.is_ally = 1 AND rmp.is_self = 0 AND rmp.role = 'Player'
                AND rmp.player_puuid != '' AND rmp.team = m.self_team"
@@ -1533,9 +1550,8 @@ impl Storage {
                 let started_at: i64 = r.get(4)?;
                 let sk: Option<i64> = r.get(5)?;
                 let sd: Option<i64> = r.get(6)?;
-                let ally_pid: String = r.get(7)?;
-                let self_pid: Option<String> = r.get(8)?;
-                let party_sz: Option<i64> = r.get(9)?;
+                let same_party: bool = r.get(7)?;
+                let party_sz: Option<i64> = r.get(8)?;
 
                 let masked_now = riot_id.trim().is_empty() || incognito != Some(0);
                 let entry = by_puuid.entry(puuid).or_insert_with(|| MateAcc {
@@ -1567,7 +1583,7 @@ impl Storage {
                     entry.kd_sum += k as f64 / d.max(1) as f64;
                     entry.kd_count += 1;
                 }
-                if !ally_pid.is_empty() && self_pid.as_deref() == Some(ally_pid.as_str()) {
+                if same_party {
                     if party_sz == Some(2) {
                         entry.duo_games += 1;
                     } else if party_sz.is_some_and(|sz| sz > 2) {
@@ -1619,6 +1635,23 @@ impl Storage {
             agents,
             teammates,
         })
+    }
+
+    /// Facets use the entire database, including matches outside the recent roster cache.
+    pub fn history_domains(&self) -> Result<crate::filter::HistoryDomains> {
+        let mut domains = crate::filter::HistoryDomains::default();
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT DISTINCT trim(server_label), self_riot_id, map_id, queue_id FROM recorded_matches"
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            domains.servers.insert(row.get(0)?);
+            domains.accounts.insert(row.get(1)?);
+            domains.maps.insert(row.get(2)?);
+            domains.queues.insert(row.get(3)?);
+        }
+        domains.servers.remove("");
+        Ok(domains)
     }
 
     pub fn list_recorded_matches(&self, limit: usize) -> Result<Vec<RecordedMatch>> {

@@ -388,6 +388,7 @@ fn history_query_replay() {
             .query_match_history(&query, streamer_mode, 1_735_500_000)
             .unwrap();
         responses.push(RiotEvent::MatchHistoryQueried {
+            relax: None,
             generation,
             stats,
             matches,
