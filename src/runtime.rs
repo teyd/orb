@@ -18,12 +18,12 @@ fn resolve(args: &[String], profile: Option<&str>, tooling: bool) -> Result<Mode
         .iter()
         .map(String::as_str)
         .take_while(|arg| *arg != "--");
-    // Orb owns only the Windows updater switches. Treat all other switches as tooling
-    // even on release builds where Rune's public flag table is empty.
-    let applying = args.clone().next() == Some("--apply-update");
-    let sandbox = args.filter(|arg| arg.starts_with('-')).any(|arg| {
-        !applying
-            || !matches!(
+    // Let Rune handle setup, uninstall and update handoffs only outside isolated profiles.
+    let command = args.clone().next();
+    let sandbox = args
+        .filter(|arg| arg.starts_with('-'))
+        .any(|arg| !match command {
+            Some("--apply-update") => matches!(
                 arg,
                 "--apply-update"
                     | "--wait"
@@ -36,8 +36,19 @@ fn resolve(args: &[String], profile: Option<&str>, tooling: bool) -> Result<Mode
                     | "--cwd"
                     | "--quiet"
                     | "--relaunch"
-            )
-    });
+            ),
+            Some("--uninstall") => matches!(arg, "--uninstall" | "--quiet" | "--root"),
+            Some("--uninstall-cleanup") => {
+                matches!(arg, "--uninstall-cleanup" | "--quiet" | "--root" | "--wait")
+            }
+            Some(
+                "--install-windows" | "--quiet" | "--no-launch" | "--root" | "--desktop-shortcut",
+            ) => matches!(
+                arg,
+                "--install-windows" | "--quiet" | "--no-launch" | "--root" | "--desktop-shortcut"
+            ),
+            _ => false,
+        });
     let mode = match (sandbox, profile) {
         (false, None) => Mode::Stable,
         (false, Some("bench")) => Mode::Bench,
@@ -186,6 +197,27 @@ mod tests {
             );
             assert!(resolve(&args, None, false).is_err());
         }
+    }
+
+    #[test]
+    fn windows_setup_and_cleanup_are_available_only_to_stable() {
+        for args in [
+            vec!["--quiet", "--no-launch", "--root", "dir"],
+            vec!["--uninstall", "--quiet"],
+            vec![
+                "--uninstall-cleanup",
+                "--wait",
+                "123",
+                "--root",
+                "dir",
+                "--quiet",
+            ],
+        ] {
+            let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert_eq!(resolve(&args, None, false), Ok(Mode::Stable));
+            assert_ne!(resolve(&args, Some("live"), true), Ok(Mode::Stable));
+        }
+        assert!(resolve(&["--uninstall".into(), "--snap".into()], None, false).is_err());
     }
 
     #[test]

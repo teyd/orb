@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/teyd/orb/releases/latest">Download for Windows x64</a></strong>
+  <strong><a href="https://github.com/teyd/orb/releases/latest/download/Orb-Setup.exe">Download for Windows x64</a></strong>
   · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
@@ -17,7 +17,7 @@
 
 ## Get started
 
-1. Download the Windows x64 ZIP under **Assets** and extract it on Windows 10 or 11.
+1. Run **Orb-Setup.exe** on Windows 10 or 11.
 2. Open Orb and start VALORANT. Orb connects through your local Riot Client.
 3. In **Live Match**, scout ranks, parties, and Act stats or open players on your tracker.
 

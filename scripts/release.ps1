@@ -37,10 +37,10 @@ try {
     $work = (New-Item -ItemType Directory "target/pack-$([guid]::NewGuid())").FullName
     $bundle = "orb-$version-windows-x64.tar.zst"
     $tarPath = Join-Path $dist $bundle
-    $zipPath = Join-Path $dist "Orb-$version-win-x64.zip"
+    $setupPath = Join-Path $dist 'Orb-Setup.exe'
     & $tar --zstd -cf $tarPath -C $exe.DirectoryName orb.exe
     if ($LASTEXITCODE) { throw 'Cannot create update bundle.' }
-    Compress-Archive -LiteralPath $exe.FullName -DestinationPath $zipPath -Force
+    Invoke-OrbCargo run --locked --profile ci-test --example windows_setup '--' $exe.FullName $tarPath $setupPath "$work/setup"
 
     $manifestPath = Join-Path $dist 'latest.json'
     $url = "https://github.com/$repo/releases/download/v$version/$bundle"
@@ -65,16 +65,12 @@ try {
     if (($magic -join ',') -ne '40,181,47,253') { throw 'Update bundle is not Zstandard.' }
     & $tar -xf $tarPath -C $work
     if ($LASTEXITCODE) { throw 'Cannot extract update bundle.' }
-    Expand-Archive -LiteralPath $zipPath -DestinationPath "$work/zip"
-    foreach ($path in "$work/orb.exe","$work/zip/orb.exe") {
-        if ((Get-FileHash $path).Hash -ne (Get-FileHash $exe.FullName).Hash) {
-            throw "Archive content mismatch at $path"
-        }
-        Remove-Item -LiteralPath $path
+    if ((Get-FileHash "$work/orb.exe").Hash -ne (Get-FileHash $exe.FullName).Hash) {
+        throw 'Update bundle content mismatch.'
     }
-    [IO.Directory]::Delete("$work/zip")
+    Remove-Item -LiteralPath "$work/orb.exe"
     [IO.Directory]::Delete($work)
-    Write-Host "Verified Orb $version, portable ZIP, update bundle and latest.json in $dist"
+    Write-Host "Verified Orb $version, Orb-Setup.exe, update bundle and latest.json in $dist"
 } finally {
     Pop-Location
 }

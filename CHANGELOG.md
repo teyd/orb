@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Install Orb with the native Rune Windows setup executable. Future releases ship the installer and automatic update files without a separate portable ZIP.
+
 - Choose whether Players, Shop, Friends and Blocklist appear in Orb. Turning them off preserves saved matches and Riot account data.
 - Remove the unused Match History Depth setting. Recorded matches remain available in Match History.
 - Run Orb Dev alongside Orb with separate settings, storage, logs and tray identity. Use sample scenes offline or inspect a signed-in Riot session in read-only mode.
