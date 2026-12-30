@@ -101,6 +101,7 @@ pub fn build_ai_agent_prompt(config_path: &str) -> String {
          - `auto_updates`: bool (Velopack automatic updates)\n\
          - `twitch_live_enabled`: bool (default false, opt in to Twitch live detection)\n\
          - `streamer_mode`: bool (default true; masks Incognito players across UI, search, copy, and external links)\n\
+         - `presence_mode`: \"online\" | \"offline\" | \"mobile\" (default \"online\"; Riot chat status via local Deceive-style XMPP proxy)\n\
          - `window_material`: \"SolidDark\" | \"Mica\" (Windows 11 Mica shell backdrop)\n\
          - `ui_font`: \"Inter\" | \"Segoe UI\" | \"Calibri\" (default Inter)\n\
          - `ui_density`: \"Compact\" | \"Comfortable\"\n\

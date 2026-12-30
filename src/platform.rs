@@ -540,10 +540,13 @@ fn close_riot_client_completely() -> Result<(), String> {
     Err("Riot Client is still running. Close it and try again.".to_string())
 }
 
-/// Launch `RiotClientServices.exe` cleanly with zero console window flash.
-pub fn launch_riot_client() -> Result<(), String> {
+/// Launch `RiotClientServices.exe` cleanly with optional extra arguments and zero console flash.
+pub fn launch_riot_client_with_args(extra_args: &[&str]) -> Result<(), String> {
     let exe = resolve_riot_client_exe();
     let mut cmd = Command::new(&exe);
+    if !extra_args.is_empty() {
+        cmd.args(extra_args);
+    }
     if let Some(dir) = exe.parent() {
         cmd.current_dir(dir);
     }
@@ -561,8 +564,23 @@ pub fn launch_riot_client() -> Result<(), String> {
     Ok(())
 }
 
+/// Launch `RiotClientServices.exe` cleanly with zero console window flash.
+pub fn launch_riot_client() -> Result<(), String> {
+    launch_riot_client_with_args(&[])
+}
+
+/// Close Riot Client cleanly and relaunch it with extra CLI arguments (e.g., `--client-config-url=...`).
+/// Refuses to run while VALORANT is active.
+pub fn relaunch_riot_client_with_args(extra_args: &[&str]) -> Result<(), String> {
+    if is_valorant_running() {
+        return Err("Close VALORANT before relaunching Riot Client.".to_string());
+    }
+    close_riot_client_completely()?;
+    launch_riot_client_with_args(extra_args)
+}
+
 /// Switch accounts and open Riot Client. Refuses to run if VALORANT is currently active.
-pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8]) -> Result<(), String> {
+pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8], extra_args: &[&str]) -> Result<(), String> {
     if is_valorant_running() {
         return Err("Close VALORANT before switching accounts.".to_string());
     }
@@ -583,13 +601,13 @@ pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8]) -> Result<(), Strin
         let _ = std::fs::remove_file(&tmp);
     }
 
-    launch_riot_client()
+    launch_riot_client_with_args(extra_args)
 }
 
 /// Close Riot Client natively, clear only the local `RiotGamesPrivateSettings.yaml` (never
 /// clicking Sign Out so the previous account's server-side session stays valid), and open Riot
 /// Client at the sign-in screen to add another account.
-pub fn prepare_clean_riot_login() -> Result<(), String> {
+pub fn prepare_clean_riot_login(extra_args: &[&str]) -> Result<(), String> {
     if is_valorant_running() {
         return Err("Close VALORANT before adding another account.".to_string());
     }
@@ -602,7 +620,7 @@ pub fn prepare_clean_riot_login() -> Result<(), String> {
             .map_err(|e| format!("Failed to clear local Riot Client session: {e}"))?;
     }
 
-    launch_riot_client()
+    launch_riot_client_with_args(extra_args)
 }
 
 /// Configure Windows sign-in autostart via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.

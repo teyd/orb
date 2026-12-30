@@ -1,7 +1,7 @@
 use rune::{Color, El, ScrollSpec, col, el, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, TextInput};
 
-use crate::models::{FriendEntry, FriendStatus, GamePhase};
+use crate::models::{FriendEntry, FriendStatus, GamePhase, PresenceMode};
 use crate::riot::RiotCommand;
 use crate::ui::state::{AppState, FriendsStatus};
 use crate::ui::theme::{
@@ -121,6 +121,7 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .scroll(ScrollSpec::default())
         .padding(m.page_inset)
         .gap(m.group_gap)
+        .child(presence_status_card(s, k, m))
         .child(
             row()
                 .justify_between()
@@ -290,4 +291,86 @@ fn friend_rows_card(items: &[&FriendEntry], s: &AppState, k: &Kit, m: DensityMet
     }
 
     card
+}
+
+fn presence_status_card(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
+    let cur = s.settings.presence_mode;
+    let proxied = s.presence_proxy_sessions > 0;
+    let valorant_active = matches!(
+        s.phase,
+        GamePhase::Menu | GamePhase::InQueue { .. } | GamePhase::PreGame | GamePhase::InGame | GamePhase::PostGame
+    );
+
+    let mode_btn = |mode: PresenceMode| {
+        let active = cur == mode;
+        Button::new(mode.label())
+            .variant(if active {
+                ButtonVariant::Contrast
+            } else {
+                ButtonVariant::Ghost
+            })
+            .on_press(move |s: &mut AppState| s.set_presence_mode(mode))
+            .build(k)
+    };
+
+    let status_pill = if proxied {
+        let label = match cur {
+            PresenceMode::Online => "Proxy active · Online",
+            PresenceMode::Offline => "Invisible active",
+            PresenceMode::Mobile => "Mobile active",
+        };
+        Badge::new(label)
+            .variant(if cur == PresenceMode::Online {
+                BadgeVariant::Subtle
+            } else {
+                BadgeVariant::Success
+            })
+            .build(k)
+    } else if cur != PresenceMode::Online {
+        let mut btn = Button::new(format!("Relaunch Riot Client ({})", cur.label()))
+            .variant(ButtonVariant::Neutral)
+            .disabled(valorant_active)
+            .on_press(|s: &mut AppState| {
+                if let Some(tx) = &s.cmd_tx {
+                    let _ = tx.send(RiotCommand::RelaunchRiotProxied);
+                }
+            });
+        if valorant_active {
+            btn = btn.help("Close VALORANT before relaunching Riot Client in Invisible Mode.");
+        }
+        btn.build(k)
+    } else {
+        text("Appear offline or mobile without leaving party chat.")
+            .font(ui_style(k, 12.0))
+            .color(k.c.text_faint)
+    };
+
+    row()
+        .fill(k.c.layer_01)
+        .border(0.5, k.c.border_muted)
+        .radius(k.radius.lg)
+        .px(m.cell_inset + 4.0)
+        .py(10.0)
+        .justify_between()
+        .center_y()
+        .gap(12.0)
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text("Chat status")
+                        .font(ui_medium_style(k, 13.0))
+                        .color(k.c.text_base),
+                )
+                .child(
+                    row()
+                        .gap(4.0)
+                        .center_y()
+                        .child(mode_btn(PresenceMode::Online))
+                        .child(mode_btn(PresenceMode::Offline))
+                        .child(mode_btn(PresenceMode::Mobile)),
+                ),
+        )
+        .child(status_pill)
 }

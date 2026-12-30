@@ -662,6 +662,26 @@ pub fn expand_template(
     Ok(out)
 }
 
+/// Riot Client chat presence mode (Deceive-style local XMPP proxy).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceMode {
+    #[default]
+    Online,
+    Offline,
+    Mobile,
+}
+
+impl PresenceMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Online => "Online",
+            Self::Offline => "Invisible",
+            Self::Mobile => "Mobile",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -671,6 +691,7 @@ pub struct AppSettings {
     pub auto_updates: bool,
     pub diagnostic_logging: Option<bool>,
     pub streamer_mode: bool,
+    pub presence_mode: PresenceMode,
     pub window_material: WindowMaterial,
     pub ui_density: UiDensity,
     pub ui_font: UiFont,
@@ -697,6 +718,7 @@ impl Default for AppSettings {
             auto_updates: true,
             diagnostic_logging: None,
             streamer_mode: true, // Default ON per user requirement
+            presence_mode: PresenceMode::Online,
             window_material: WindowMaterial::SolidDark,
             ui_density: UiDensity::Compact,
             ui_font: UiFont::default(),

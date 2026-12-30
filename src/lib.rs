@@ -6,6 +6,7 @@ pub mod models;
 pub mod platform;
 pub mod riot;
 pub mod storage;
+pub mod tray;
 pub mod ui;
 pub mod updater;
 

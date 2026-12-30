@@ -191,6 +191,9 @@ pub struct AppState {
     pub copy_manifest: crate::ui::theme::CopyFeedback,
     pub config_path_display: String,
     pub db_path_display: String,
+    pub presence_proxy_sessions: usize,
+    pub presence_proxy_port: Option<u16>,
+    pub tray_handle: Option<crate::tray::TrayHandle>,
     pub notified_match_keys: HashSet<String>,
     pub is_fixture_scene: bool,
 }
@@ -314,6 +317,9 @@ impl AppState {
             copy_manifest: crate::ui::theme::CopyFeedback::new(),
             config_path_display,
             db_path_display,
+            presence_proxy_sessions: 0,
+            presence_proxy_port: None,
+            tray_handle: None,
             notified_match_keys: HashSet::new(),
             is_fixture_scene: false,
         }
@@ -334,9 +340,64 @@ impl AppState {
                 self.settings.rename_history_enabled,
                 self.settings.account_manager_enabled,
                 self.settings.auto_updates,
+                self.settings.presence_mode,
             );
+            let cmd_tx_tray = tx.clone();
+            let tray = crate::tray::spawn_system_tray(self.settings.presence_mode, move |action| {
+                match action {
+                    crate::tray::TrayAction::OpenWindow => {
+                        #[cfg(windows)]
+                        {
+                            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                                FindWindowW, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+                            };
+                            let title: Vec<u16> = "Orb\0".encode_utf16().collect();
+                            let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+                            if !hwnd.is_null() {
+                                unsafe {
+                                    ShowWindow(hwnd, SW_SHOW);
+                                    ShowWindow(hwnd, SW_RESTORE);
+                                    SetForegroundWindow(hwnd);
+                                }
+                            }
+                        }
+                    }
+                    crate::tray::TrayAction::SetPresenceMode(mode) => {
+                        let _ = cmd_tx_tray.send(RiotCommand::SetPresenceMode(mode));
+                    }
+                    crate::tray::TrayAction::Quit => {
+                        std::process::exit(0);
+                    }
+                }
+            });
+            if self.settings.start_minimized {
+                tray.hide_main_window();
+            }
+            self.tray_handle = Some(tray);
             self.cmd_tx = Some(tx);
             self.events = Some(events);
+        }
+    }
+
+    pub fn set_presence_mode(&mut self, mode: crate::models::PresenceMode) {
+        if self.settings.presence_mode == mode {
+            return;
+        }
+        self.settings.presence_mode = mode;
+        self.persist_settings();
+        if let Some(tray) = &self.tray_handle {
+            tray.set_mode(mode);
+        }
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::SetPresenceMode(mode));
+        }
+        if self.presence_proxy_sessions > 0 {
+            self.toast_message = Some(format!("Chat status set to {}", mode.label()));
+        } else if mode != crate::models::PresenceMode::Online {
+            self.toast_message = Some(format!(
+                "{} selected — relaunch Riot Client from Friends to activate",
+                mode.label()
+            ));
         }
     }
 
@@ -1486,6 +1547,21 @@ impl AppState {
                                 p.party_id = Some(pid.clone());
                             }
                         }
+                    }
+                }
+                RiotEvent::PresenceProxyStatus {
+                    active_sessions,
+                    config_port,
+                    mode,
+                } => {
+                    self.presence_proxy_sessions = active_sessions;
+                    self.presence_proxy_port = config_port;
+                    if self.settings.presence_mode != mode {
+                        self.settings.presence_mode = mode;
+                        self.persist_settings();
+                    }
+                    if let Some(tray) = &self.tray_handle {
+                        tray.set_mode(mode);
                     }
                 }
                 RiotEvent::ConfigReloaded(new_settings) => {
