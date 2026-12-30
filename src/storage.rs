@@ -1212,6 +1212,7 @@ mod tests {
             kills: None,
             deaths: None,
             assists: None,
+            party_id: None,
         }
     }
 
@@ -1239,6 +1240,7 @@ mod tests {
             kills: None,
             deaths: None,
             assists: None,
+            party_id: None,
         };
         rec.players.push(player.clone());
         db.upsert_recorded_match(&rec).unwrap();

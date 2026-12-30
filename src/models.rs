@@ -33,7 +33,7 @@ impl GamePhase {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum TeamSide {
     Blue,
     Red,
@@ -925,6 +925,45 @@ pub struct RecordedMatchPlayer {
     pub kills: Option<u32>,
     pub deaths: Option<u32>,
     pub assists: Option<u32>,
+    #[serde(default)]
+    pub party_id: Option<String>,
+}
+
+/// Group players who share a non-empty `party_id` (size >= 2) into deterministic
+/// 1-based party numbers `(group_number, party_size)` keyed by lowercase PUUID.
+pub fn compute_party_groups<'a>(
+    players: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+) -> std::collections::HashMap<String, (u8, usize)> {
+    let entries: Vec<(String, String)> = players
+        .into_iter()
+        .filter_map(|(puuid, pid)| {
+            let pid = pid?.trim();
+            if pid.is_empty() {
+                None
+            } else {
+                Some((puuid.to_ascii_lowercase(), pid.to_ascii_lowercase()))
+            }
+        })
+        .collect();
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (_, pid) in &entries {
+        *counts.entry(pid.as_str()).or_insert(0) += 1;
+    }
+    let mut party_index: std::collections::HashMap<&str, u8> = std::collections::HashMap::new();
+    let mut next_idx: u8 = 1;
+    let mut out = std::collections::HashMap::new();
+    for (puuid, pid) in &entries {
+        let size = counts.get(pid.as_str()).copied().unwrap_or(0);
+        if size >= 2 {
+            let idx = *party_index.entry(pid.as_str()).or_insert_with(|| {
+                let assigned = next_idx;
+                next_idx = next_idx.saturating_add(1);
+                assigned
+            });
+            out.insert(puuid.clone(), (idx, size));
+        }
+    }
+    out
 }
 
 /// A match observed while Orb was running, persisted cross-account in `data.db`.

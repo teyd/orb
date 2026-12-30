@@ -44,6 +44,7 @@ pub struct RosterPlayer {
     pub peak_rank: Option<RankInfo>,
     pub mmr_loading: bool,
     pub record: Option<PlayerRecord>,
+    pub party_id: Option<String>,
 }
 
 /// Snapshot of the current match (Pre-Game or In-Game).
@@ -143,6 +144,11 @@ pub enum RiotEvent {
     },
     RateLimitNotice(Option<u64>),
     LocalDirectoriesChanged,
+    RecordedMatchesUpdated(Vec<RecordedMatch>),
+    PartiesUpdated {
+        match_id: String,
+        parties: HashMap<String, String>,
+    },
     ConfigReloaded(AppSettings),
     UpdateStatus(crate::updater::UpdateState),
     StatusMessage(String),
@@ -730,9 +736,12 @@ async fn run_service_loop(
                                     if !pg.queue_id.is_empty() {
                                         last_queue_id = pg.queue_id.clone();
                                     }
-                                    let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &mmr_cache, &storage);
+                                    let local_parties = fetch_local_party_map(&local).await;
+                                    let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &mmr_cache, &storage, &local_parties);
                                     let match_id = snap.match_id.clone();
                                     let roster = snap.players.iter().map(|p| (p.puuid.clone(), p.incognito)).collect();
+                                    let team_roster: Vec<(String, TeamSide)> = snap.players.iter().map(|p| (p.puuid.clone(), p.team)).collect();
+                                    let is_ffa = snap.is_ffa;
                                     push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
                                     enrich_players(
                                         &mut session_tasks,
@@ -742,6 +751,9 @@ async fn run_service_loop(
                                         seasons.clone(),
                                         match_id,
                                         roster,
+                                        team_roster,
+                                        local_parties,
+                                        is_ffa,
                                         track_renames,
                                         mmr_cache.clone(),
                                         rate_limiter.clone(),
@@ -755,9 +767,12 @@ async fn run_service_loop(
                             if let Ok(mid) = remote.get_coregame_match_id(&auth).await {
                                 last_core_match_id = Some(mid.clone());
                                 if let Ok(cg) = remote.get_coregame_match(&auth, &mid).await {
-                                    let snap = build_coregame_snapshot(&cg, &auth.self_puuid, &last_queue_id, &mmr_cache, &storage);
+                                    let local_parties = fetch_local_party_map(&local).await;
+                                    let snap = build_coregame_snapshot(&cg, &auth.self_puuid, &last_queue_id, &mmr_cache, &storage, &local_parties);
                                     let match_id = snap.match_id.clone();
                                     let roster = snap.players.iter().map(|p| (p.puuid.clone(), p.incognito)).collect();
+                                    let team_roster: Vec<(String, TeamSide)> = snap.players.iter().map(|p| (p.puuid.clone(), p.team)).collect();
+                                    let is_ffa = snap.is_ffa;
                                     push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
                                     enrich_players(
                                         &mut session_tasks,
@@ -767,6 +782,9 @@ async fn run_service_loop(
                                         seasons.clone(),
                                         match_id,
                                         roster,
+                                        team_roster,
+                                        local_parties,
+                                        is_ffa,
                                         track_renames,
                                         mmr_cache.clone(),
                                         rate_limiter.clone(),
@@ -785,6 +803,16 @@ async fn run_service_loop(
                     if active_pregame_id.is_some() {
                         pregame_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(1800));
                     }
+                    // Finalize any older unfinalized recorded matches in the background.
+                    spawn_finalize_pending_matches(
+                        &mut session_tasks,
+                        Arc::clone(&remote),
+                        Arc::clone(&storage),
+                        active_auth.clone().unwrap(),
+                        rate_limiter.clone(),
+                        Arc::clone(&events),
+                        waker.clone(),
+                    );
                     // Spawn local WS listener that notifies us on phase/RMS changes.
                     let ws_lf = lockfile.clone();
                     let ws_events = Arc::clone(&events);
@@ -1415,7 +1443,11 @@ async fn run_service_loop(
                         if !pg.queue_id.is_empty() {
                             last_queue_id = pg.queue_id.clone();
                         }
-                        let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &mmr_cache, &storage);
+                        let local_parties = match &active_local {
+                            Some(l) => fetch_local_party_map(l).await,
+                            None => HashMap::new(),
+                        };
+                        let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &mmr_cache, &storage, &local_parties);
                         push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
                     } else {
                         active_pregame_id = None;
@@ -1465,9 +1497,12 @@ async fn run_service_loop(
                                             if !pg.queue_id.is_empty() {
                                                 last_queue_id = pg.queue_id.clone();
                                             }
-                                            let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &mmr_cache, &storage);
+                                            let local_parties = fetch_local_party_map(local).await;
+                                            let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &mmr_cache, &storage, &local_parties);
                                             let match_id = snap.match_id.clone();
                                             let roster = snap.players.iter().map(|p| (p.puuid.clone(), p.incognito)).collect();
+                                            let team_roster: Vec<(String, TeamSide)> = snap.players.iter().map(|p| (p.puuid.clone(), p.team)).collect();
+                                            let is_ffa = snap.is_ffa;
                                             push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
                                             enrich_players(
                                                 &mut session_tasks,
@@ -1477,6 +1512,9 @@ async fn run_service_loop(
                                                 seasons.clone(),
                                                 match_id,
                                                 roster,
+                                                team_roster,
+                                                local_parties,
+                                                is_ffa,
                                                 track_renames,
                                                 mmr_cache.clone(),
                                                 rate_limiter.clone(),
@@ -1499,9 +1537,12 @@ async fn run_service_loop(
                                     if let Ok(mid) = remote.get_coregame_match_id(auth).await {
                                         last_core_match_id = Some(mid.clone());
                                         if let Ok(cg) = remote.get_coregame_match(auth, &mid).await {
-                                            let snap = build_coregame_snapshot(&cg, &auth.self_puuid, &last_queue_id, &mmr_cache, &storage);
+                                            let local_parties = fetch_local_party_map(local).await;
+                                            let snap = build_coregame_snapshot(&cg, &auth.self_puuid, &last_queue_id, &mmr_cache, &storage, &local_parties);
                                             let match_id = snap.match_id.clone();
                                             let roster = snap.players.iter().map(|p| (p.puuid.clone(), p.incognito)).collect();
+                                            let team_roster: Vec<(String, TeamSide)> = snap.players.iter().map(|p| (p.puuid.clone(), p.team)).collect();
+                                            let is_ffa = snap.is_ffa;
                                             push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
                                             enrich_players(
                                                 &mut session_tasks,
@@ -1511,6 +1552,9 @@ async fn run_service_loop(
                                                 seasons.clone(),
                                                 match_id,
                                                 roster,
+                                                team_roster,
+                                                local_parties,
+                                                is_ffa,
                                                 track_renames,
                                                 mmr_cache.clone(),
                                                 rate_limiter.clone(),
@@ -1540,10 +1584,24 @@ async fn run_service_loop(
                                         let cache_c = mmr_cache.clone();
                                         session_tasks.spawn(async move {
                                             tokio::time::sleep(Duration::from_secs(3)).await;
-                                            if let Ok(raw) = r.get_match_details_raw(&a, &last_mid).await
-                                                && let Ok(db) = s.lock()
+                                            let raw_opt = match r.get_match_details_raw(&a, &last_mid).await {
+                                                Ok(raw) => Some(raw),
+                                                Err(RiotApiError::NotFound) => {
+                                                    tokio::time::sleep(Duration::from_secs(10)).await;
+                                                    r.get_match_details_raw(&a, &last_mid).await.ok()
+                                                }
+                                                Err(_) => None,
+                                            };
+                                            if let Some(raw) = raw_opt
+                                                && let Ok(mut db) = s.lock()
                                             {
-                                                let _ = db.put_match_payload(&last_mid, "", Utc::now().timestamp(), &raw, Utc::now().timestamp());
+                                                let now = Utc::now().timestamp();
+                                                let _ = db.put_match_payload(&last_mid, "", now, &raw, now);
+                                                if finalize_recorded_match_in_db(&mut db, &last_mid, &a.self_puuid, &raw) {
+                                                    if let Ok(list) = db.list_recorded_matches(200) {
+                                                        push_event(&ev, &wk, RiotEvent::RecordedMatchesUpdated(list));
+                                                    }
+                                                }
                                             }
                                             if let Ok(ranks) = r.get_player_ranks(&a, &a.self_puuid, &seas).await {
                                                 cache_c.insert(
@@ -1798,6 +1856,7 @@ fn build_pregame_snapshot(
     self_puuid: &str,
     mmr_cache: &MmrTtlCache,
     storage: &Arc<Mutex<Storage>>,
+    local_parties: &HashMap<String, String>,
 ) -> LiveMatchSnapshot {
     let db = storage.lock().ok();
     let mut players = Vec::new();
@@ -1840,6 +1899,7 @@ fn build_pregame_snapshot(
                 peak_rank: pk,
                 mmr_loading: !is_fresh,
                 record: rec,
+                party_id: local_parties.get(&p.subject.to_ascii_lowercase()).cloned(),
             });
         }
     }
@@ -1865,6 +1925,7 @@ fn build_coregame_snapshot(
     queue_id: &str,
     mmr_cache: &MmrTtlCache,
     storage: &Arc<Mutex<Storage>>,
+    local_parties: &HashMap<String, String>,
 ) -> LiveMatchSnapshot {
     let db = storage.lock().ok();
     let is_custom = cg.provisioning_flow.eq_ignore_ascii_case("CustomGame");
@@ -1938,6 +1999,7 @@ fn build_coregame_snapshot(
                 peak_rank: pk,
                 mmr_loading: !is_fresh,
                 record: rec,
+                party_id: local_parties.get(&p.subject.to_ascii_lowercase()).cloned(),
             }
         })
         .collect();
@@ -2117,6 +2179,9 @@ fn enrich_players(
     seasons: SeasonMetadata,
     match_id: String,
     roster: Vec<(String, Option<bool>)>,
+    team_roster: Vec<(String, TeamSide)>,
+    local_parties: HashMap<String, String>,
+    is_ffa: bool,
     track_renames: bool,
     mmr_cache: MmrTtlCache,
     rate_limiter: SharedRateLimiter,
@@ -2177,6 +2242,7 @@ fn enrich_players(
         };
 
         let mmr_fut = {
+            let match_id = match_id.clone();
             let remote = Arc::clone(&remote);
             let auth = auth.clone();
             let seasons = seasons.clone();
@@ -2292,7 +2358,285 @@ fn enrich_players(
         // `Unknown` before MMR fetching begins.
         names_fut.await;
         mmr_fut.await;
+
+        // Lightweight 1-last-match party heuristic for non-FFA matches (runs after MMR so
+        // ranks always appear first, paced via the shared rate limiter + match_cache).
+        if !is_ffa && team_roster.len() >= 2 {
+            let inferred = infer_live_parties(
+                &remote,
+                &storage,
+                &auth,
+                &team_roster,
+                &local_parties,
+                &rate_limiter,
+            )
+            .await;
+            if !inferred.is_empty() {
+                push_event(
+                    &events,
+                    &waker,
+                    RiotEvent::PartiesUpdated {
+                        match_id,
+                        parties: inferred,
+                    },
+                );
+            }
+        }
     });
+}
+
+async fn fetch_local_party_map(local: &LocalRiotClient) -> HashMap<String, String> {
+    let Ok(resp) = local.fetch_presences().await else {
+        return HashMap::new();
+    };
+    let mut map = HashMap::new();
+    for pr in resp.presences {
+        if pr.product == "valorant"
+            && let Some(parsed) = pr.private.as_deref().and_then(parse_valorant_private_presence)
+            && let Some(pid) = parsed.party_id
+        {
+            let trimmed = pid.trim();
+            if !trimmed.is_empty() {
+                map.insert(pr.puuid.to_ascii_lowercase(), trimmed.to_string());
+            }
+        }
+    }
+    map
+}
+
+fn apply_finalized_details(rec: &mut RecordedMatch, raw_json: &[u8]) -> bool {
+    let Some(details) = api::parse_recorded_match_details(raw_json, &rec.self_puuid) else {
+        return false;
+    };
+    if !rec.is_ffa {
+        rec.outcome = details.outcome;
+        rec.ally_rounds = details.ally_rounds;
+        rec.enemy_rounds = details.enemy_rounds;
+    }
+    let detail_by_puuid: HashMap<String, &api::FinalizedPlayerDetail> = details
+        .players
+        .iter()
+        .map(|p| (p.subject.to_ascii_lowercase(), p))
+        .collect();
+    for p in &mut rec.players {
+        if let Some(d) = detail_by_puuid.get(&p.puuid.to_ascii_lowercase()) {
+            p.kills = d.kills;
+            p.deaths = d.deaths;
+            p.assists = d.assists;
+            if d.party_id.is_some() {
+                p.party_id = d.party_id.clone();
+            }
+            if p.is_self {
+                rec.self_kills = d.kills;
+                rec.self_deaths = d.deaths;
+                rec.self_assists = d.assists;
+            }
+        }
+    }
+    if rec.self_kills.is_none()
+        && let Some(self_d) = detail_by_puuid.get(&rec.self_puuid.to_ascii_lowercase())
+    {
+        rec.self_kills = self_d.kills;
+        rec.self_deaths = self_d.deaths;
+        rec.self_assists = self_d.assists;
+    }
+    rec.finalized = true;
+    true
+}
+
+fn finalize_recorded_match_in_db(
+    db: &mut Storage,
+    match_id: &str,
+    self_puuid: &str,
+    raw_json: &[u8],
+) -> bool {
+    let Ok(mut matches) = db.list_recorded_matches(200) else {
+        return false;
+    };
+    let Some(rec) = matches
+        .iter_mut()
+        .find(|m| m.match_id == match_id && m.self_puuid.eq_ignore_ascii_case(self_puuid))
+    else {
+        return false;
+    };
+    if !apply_finalized_details(rec, raw_json) {
+        return false;
+    }
+    db.upsert_recorded_match(rec).is_ok()
+}
+
+fn spawn_finalize_pending_matches(
+    session_tasks: &mut tokio::task::JoinSet<()>,
+    remote: Arc<RemoteRiotClient>,
+    storage: Arc<Mutex<Storage>>,
+    auth: RiotSessionAuth,
+    rate_limiter: SharedRateLimiter,
+    events: Arc<Mutex<Vec<RiotEvent>>>,
+    waker: rune::Waker,
+) {
+    session_tasks.spawn(async move {
+        let now = Utc::now().timestamp();
+        let pending: Vec<RecordedMatch> = storage
+            .lock()
+            .ok()
+            .and_then(|db| db.list_recorded_matches(50).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|m| {
+                !m.finalized
+                    && m.self_puuid.eq_ignore_ascii_case(&auth.self_puuid)
+                    && now.saturating_sub(m.started_at) >= 120
+            })
+            .take(8)
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        let mut updated_any = false;
+        for mut rec in pending {
+            let cached = storage
+                .lock()
+                .ok()
+                .and_then(|db| db.get_match_payload(&rec.match_id).ok().flatten());
+            let raw = if let Some(bytes) = cached {
+                Some(bytes)
+            } else {
+                rate_limiter.wait_until_clear().await;
+                rate_limiter.pace_request(PD_MIN_REQUEST_GAP_MS).await;
+                match remote.get_match_details_raw(&auth, &rec.match_id).await {
+                    Ok(bytes) => {
+                        if let Ok(db) = storage.lock() {
+                            let ts = Utc::now().timestamp();
+                            let _ = db.put_match_payload(&rec.match_id, &rec.queue_id, rec.started_at, &bytes, ts);
+                        }
+                        Some(bytes)
+                    }
+                    Err(RiotApiError::RateLimited(secs)) => {
+                        rate_limiter.record_429(secs);
+                        break;
+                    }
+                    Err(_) => None,
+                }
+            };
+            if let Some(bytes) = raw
+                && apply_finalized_details(&mut rec, &bytes)
+                && let Ok(mut db) = storage.lock()
+                && db.upsert_recorded_match(&rec).is_ok()
+            {
+                updated_any = true;
+            }
+        }
+        if updated_any
+            && let Ok(db) = storage.lock()
+            && let Ok(list) = db.list_recorded_matches(200)
+        {
+            push_event(&events, &waker, RiotEvent::RecordedMatchesUpdated(list));
+        }
+    });
+}
+
+async fn infer_live_parties(
+    remote: &RemoteRiotClient,
+    storage: &Arc<Mutex<Storage>>,
+    auth: &RiotSessionAuth,
+    team_roster: &[(String, TeamSide)],
+    known_parties: &HashMap<String, String>,
+    rate_limiter: &SharedRateLimiter,
+) -> HashMap<String, String> {
+    let mut team_by_puuid: HashMap<String, TeamSide> = HashMap::new();
+    for (p, t) in team_roster {
+        team_by_puuid.insert(p.to_ascii_lowercase(), *t);
+    }
+    let mut result = known_parties.clone();
+    let mut checked_matches: HashSet<String> = HashSet::new();
+    let now = Utc::now().timestamp();
+
+    // Probe up to 6 players who don't yet have a known party_id.
+    let candidates: Vec<String> = team_roster
+        .iter()
+        .map(|(p, _)| p.clone())
+        .filter(|p| !result.contains_key(&p.to_ascii_lowercase()))
+        .take(6)
+        .collect();
+
+    for puuid in candidates {
+        if result.contains_key(&puuid.to_ascii_lowercase()) {
+            continue;
+        }
+        if rate_limiter.remaining_secs().is_some() {
+            break;
+        }
+        let Ok(hist) = remote.get_match_history(auth, &puuid, 0, rate_limiter).await else {
+            continue;
+        };
+        let Some(latest) = hist.first() else {
+            continue;
+        };
+        // Only treat matches from the last 2 hours as a current-session party signal.
+        let started_secs = latest.game_start_time / 1000;
+        if started_secs > 0 && now.saturating_sub(started_secs) > 7_200 {
+            continue;
+        }
+        if !checked_matches.insert(latest.match_id.clone()) {
+            continue;
+        }
+        let cached = storage
+            .lock()
+            .ok()
+            .and_then(|db| db.get_match_payload(&latest.match_id).ok().flatten());
+        let raw = if let Some(bytes) = cached {
+            bytes
+        } else {
+            if rate_limiter.remaining_secs().is_some() {
+                break;
+            }
+            rate_limiter.pace_request(PD_MIN_REQUEST_GAP_MS).await;
+            match remote.get_match_details_raw(auth, &latest.match_id).await {
+                Ok(bytes) => {
+                    if let Ok(db) = storage.lock() {
+                        let _ = db.put_match_payload(
+                            &latest.match_id,
+                            &latest.queue_id,
+                            started_secs,
+                            &bytes,
+                            now,
+                        );
+                    }
+                    bytes
+                }
+                Err(RiotApiError::RateLimited(secs)) => {
+                    rate_limiter.record_429(secs);
+                    break;
+                }
+                Err(_) => continue,
+            }
+        };
+
+        let Some(details) = api::parse_recorded_match_details(&raw, &puuid) else {
+            continue;
+        };
+        // Group players from that previous match by (party_id, current_team) and only keep
+        // groups of size >= 2 who are ALSO on the same team in the live match.
+        let mut buckets: HashMap<(String, TeamSide), Vec<String>> = HashMap::new();
+        for dp in details.players {
+            let dp_key = dp.subject.to_ascii_lowercase();
+            let Some(&cur_team) = team_by_puuid.get(&dp_key) else {
+                continue;
+            };
+            if let Some(pid) = dp.party_id {
+                buckets.entry((pid, cur_team)).or_default().push(dp_key);
+            }
+        }
+        for ((pid, _), members) in buckets {
+            if members.len() >= 2 {
+                for m in members {
+                    result.entry(m).or_insert_with(|| pid.clone());
+                }
+            }
+        }
+    }
+
+    result
 }
 
 // Keep the retry policy independent of HTTP so tests can inject deterministic responses.

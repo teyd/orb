@@ -2,12 +2,15 @@ use rune::{Color, El, ScrollSpec, SurfaceFit, col, el, icon, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, IconButton, IconButtonVariant, Kit};
 use rune_theme_opencode::icons as oc_icons;
 
-use crate::models::{GamePhase, MatchOutcome, MatchSummary, ParticipantRole, ProjectedIdentity, TeamSide};
+use crate::models::{
+    GamePhase, MatchOutcome, MatchSummary, ParticipantRole, ProjectedIdentity, TeamSide,
+    compute_party_groups,
+};
 use crate::riot::{RiotCommand, RosterPlayer};
 use crate::ui::state::{AppState, Route};
 use crate::ui::theme::{
     DensityMetrics, ICON_FLAG, ICON_LIVE, agent_portrait, agent_portrait_pregame, blue_team,
-    disconnected_state_block, rank_icon, red_team, split_action_pill, tabular_style,
+    disconnected_state_block, party_badge, rank_icon, red_team, split_action_pill, tabular_style,
     ui_medium_style, ui_style,
 };
 
@@ -461,11 +464,17 @@ fn view_pregame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         ))
         .child(roster_header_row(k, m));
 
+    let party_groups = compute_party_groups(
+        lm.players
+            .iter()
+            .map(|p| (p.puuid.as_str(), p.party_id.as_deref())),
+    );
     for (idx, player) in lm.players.iter().enumerate() {
         if idx > 0 {
             table = table.child(row_divider(k, m.cell_inset));
         }
-        table = table.child(roster_player_row(s, player, true, k, m));
+        let party = party_groups.get(&player.puuid.to_ascii_lowercase()).copied();
+        table = table.child(roster_player_row(s, player, true, party, k, m));
     }
 
     col()
@@ -489,6 +498,11 @@ fn view_ingame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .iter()
         .filter(|p| p.role == ParticipantRole::Player)
         .collect();
+    let party_groups = compute_party_groups(
+        active_players
+            .iter()
+            .map(|p| (p.puuid.as_str(), p.party_id.as_deref())),
+    );
     let coaches_and_obs: Vec<&RosterPlayer> = lm
         .players
         .iter()
@@ -523,7 +537,8 @@ fn view_ingame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             if idx > 0 {
                 container = container.child(row_divider(k, m.cell_inset));
             }
-            container = container.child(roster_player_row(s, p, false, k, m));
+            let party = party_groups.get(&p.puuid.to_ascii_lowercase()).copied();
+            container = container.child(roster_player_row(s, p, false, party, k, m));
         }
     } else {
         let ally_side = lm.self_team;
@@ -589,7 +604,8 @@ fn view_ingame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             if idx > 0 {
                 container = container.child(row_divider(k, m.cell_inset));
             }
-            container = container.child(roster_player_row(s, p, false, k, m));
+            let party = party_groups.get(&p.puuid.to_ascii_lowercase()).copied();
+            container = container.child(roster_player_row(s, p, false, party, k, m));
         }
 
         if !second_list.is_empty() {
@@ -611,7 +627,8 @@ fn view_ingame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 if idx > 0 {
                     container = container.child(row_divider(k, m.cell_inset));
                 }
-                container = container.child(roster_player_row(s, p, false, k, m));
+                let party = party_groups.get(&p.puuid.to_ascii_lowercase()).copied();
+                container = container.child(roster_player_row(s, p, false, party, k, m));
             }
         }
     }
@@ -779,6 +796,7 @@ fn roster_player_row(
     s: &AppState,
     p: &RosterPlayer,
     is_pregame: bool,
+    party: Option<(u8, usize)>,
     k: &Kit,
     m: DensityMetrics,
 ) -> El {
@@ -851,6 +869,9 @@ fn roster_player_row(
                 .font(ui_style(k, 11.0))
                 .color(k.c.text_accent),
         );
+    }
+    if let Some((group, size)) = party {
+        markers = markers.child(party_badge(k, group, size));
     }
     if let Some(d) = dodge {
         let mut flag_el = row()

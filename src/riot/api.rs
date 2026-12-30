@@ -1062,6 +1062,146 @@ pub fn parse_match_summary(raw_json: &[u8], target_puuid: &str) -> Option<MatchS
     })
 }
 
+/// Per-player stats and party membership extracted from `/match-details/v1/matches/{matchID}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinalizedPlayerDetail {
+    pub subject: String,
+    pub team_id: String,
+    pub character_id: String,
+    pub party_id: Option<String>,
+    pub kills: Option<u32>,
+    pub deaths: Option<u32>,
+    pub assists: Option<u32>,
+}
+
+/// Match-wide finalization data for updating a locally recorded match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinalizedMatchDetails {
+    pub match_id: String,
+    pub started_at: i64,
+    pub outcome: MatchOutcome,
+    pub ally_rounds: Option<u32>,
+    pub enemy_rounds: Option<u32>,
+    pub players: Vec<FinalizedPlayerDetail>,
+}
+
+/// Zero-copy parser extracting outcome, round score, per-player K/D/A, and `partyId`
+/// from `/match-details/v1/matches/{matchID}`.
+pub fn parse_recorded_match_details(
+    raw_json: &[u8],
+    self_puuid: &str,
+) -> Option<FinalizedMatchDetails> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawMatch<'a> {
+        #[serde(borrow)]
+        match_info: RawMatchInfo<'a>,
+        #[serde(borrow, default)]
+        players: Vec<RawPlayer<'a>>,
+        #[serde(borrow, default)]
+        teams: Option<Vec<RawTeam<'a>>>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawMatchInfo<'a> {
+        match_id: &'a str,
+        #[serde(default)]
+        game_start_millis: i64,
+        #[serde(default)]
+        completion_state: &'a str,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawPlayer<'a> {
+        subject: &'a str,
+        #[serde(default)]
+        team_id: &'a str,
+        #[serde(default)]
+        character_id: &'a str,
+        #[serde(default)]
+        party_id: &'a str,
+        stats: Option<RawStats>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawStats {
+        #[serde(default)]
+        kills: u32,
+        #[serde(default)]
+        deaths: u32,
+        #[serde(default)]
+        assists: u32,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawTeam<'a> {
+        team_id: &'a str,
+        #[serde(default)]
+        won: bool,
+        rounds_won: Option<u32>,
+    }
+
+    let parsed: RawMatch<'_> = serde_json::from_slice(raw_json).ok()?;
+    let self_team_id = parsed
+        .players
+        .iter()
+        .find(|p| p.subject.eq_ignore_ascii_case(self_puuid))
+        .map(|p| p.team_id)
+        .unwrap_or("");
+
+    let mut outcome = MatchOutcome::Unknown;
+    let mut ally_rounds = None;
+    let mut enemy_rounds = None;
+    if let Some(teams) = &parsed.teams
+        && teams.len() == 2
+        && !self_team_id.is_empty()
+    {
+        let mut ally_won = None;
+        let mut enemy_won = None;
+        for t in teams {
+            if t.team_id == self_team_id {
+                ally_won = Some(t.won);
+                ally_rounds = t.rounds_won;
+            } else {
+                enemy_won = Some(t.won);
+                enemy_rounds = t.rounds_won;
+            }
+        }
+        if parsed.match_info.completion_state == "VoteDraw"
+            || (ally_won == Some(false) && enemy_won == Some(false))
+        {
+            outcome = MatchOutcome::Draw;
+        } else if ally_won == Some(true) {
+            outcome = MatchOutcome::Win;
+        } else if enemy_won == Some(true) {
+            outcome = MatchOutcome::Loss;
+        }
+    }
+
+    let players = parsed
+        .players
+        .into_iter()
+        .map(|p| FinalizedPlayerDetail {
+            subject: p.subject.to_string(),
+            team_id: p.team_id.to_string(),
+            character_id: p.character_id.to_string(),
+            party_id: (!p.party_id.trim().is_empty()).then(|| p.party_id.trim().to_string()),
+            kills: p.stats.as_ref().map(|s| s.kills),
+            deaths: p.stats.as_ref().map(|s| s.deaths),
+            assists: p.stats.as_ref().map(|s| s.assists),
+        })
+        .collect();
+
+    Some(FinalizedMatchDetails {
+        match_id: parsed.match_info.match_id.to_string(),
+        started_at: parsed.match_info.game_start_millis / 1000,
+        outcome,
+        ally_rounds,
+        enemy_rounds,
+        players,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1182,5 +1322,59 @@ mod tests {
         assert_eq!(summary.damage, Some(160));
         assert_eq!(summary.headshots, Some(1));
         assert_eq!(summary.bodyshots, Some(3));
+    }
+
+    #[test]
+    fn parses_recorded_match_details_with_party_ids_and_kda() {
+        let raw = serde_json::json!({
+            "matchInfo": {
+                "matchId": "m-party-1",
+                "gameStartMillis": 1700000000000_i64,
+                "completionState": "Completed"
+            },
+            "players": [
+                {
+                    "subject": "p-1",
+                    "teamId": "Blue",
+                    "characterId": "sova-id",
+                    "partyId": "party-a",
+                    "stats": { "kills": 20, "deaths": 11, "assists": 6 }
+                },
+                {
+                    "subject": "p-2",
+                    "teamId": "Blue",
+                    "characterId": "omen-id",
+                    "partyId": "party-a",
+                    "stats": { "kills": 14, "deaths": 12, "assists": 9 }
+                },
+                {
+                    "subject": "p-3",
+                    "teamId": "Red",
+                    "characterId": "jett-id",
+                    "partyId": "party-solo",
+                    "stats": { "kills": 16, "deaths": 15, "assists": 2 }
+                }
+            ],
+            "teams": [
+                { "teamId": "Blue", "won": true, "roundsWon": 13 },
+                { "teamId": "Red", "won": false, "roundsWon": 10 }
+            ]
+        });
+        let details = parse_recorded_match_details(raw.to_string().as_bytes(), "p-1").unwrap();
+        assert_eq!(details.outcome, MatchOutcome::Win);
+        assert_eq!(details.ally_rounds, Some(13));
+        assert_eq!(details.enemy_rounds, Some(10));
+        assert_eq!(details.players[0].party_id.as_deref(), Some("party-a"));
+        assert_eq!(details.players[0].kills, Some(20));
+
+        let groups = crate::models::compute_party_groups(
+            details
+                .players
+                .iter()
+                .map(|p| (p.subject.as_str(), p.party_id.as_deref())),
+        );
+        assert_eq!(groups.get("p-1"), Some(&(1, 2)));
+        assert_eq!(groups.get("p-2"), Some(&(1, 2)));
+        assert_eq!(groups.get("p-3"), None);
     }
 }

@@ -448,3 +448,25 @@ pub fn split_action_pill<S: 'static>(
     }
     pill
 }
+
+/// Compact colored pill identifying players queued together in a party (2+ stack).
+pub fn party_badge(k: &Kit, group: u8, size: usize) -> El {
+    let accent = match group {
+        1 => Color::srgb(0x58A6FF), // Sky blue
+        2 => Color::srgb(0xD2A8FF), // Soft purple
+        3 => Color::srgb(0xF0B429), // Warm amber
+        4 => Color::srgb(0x3FB950), // Mint green
+        _ => Color::srgb(0xFF7B72), // Coral
+    };
+    el().px(5.0)
+        .py(1.0)
+        .radius(4.0)
+        .fill(accent.alpha(0.16))
+        .border(0.5, accent.alpha(0.45))
+        .help(format!("Party {group} · {size} players queued together"))
+        .child(
+            text(format!("P{group}"))
+                .font(tabular_style(k, 10.0))
+                .color(accent),
+        )
+}

@@ -717,6 +717,7 @@ impl AppState {
                 kills: None,
                 deaths: None,
                 assists: None,
+                party_id: p.party_id.clone(),
             })
             .collect();
         let queue_resolved = if !lm.queue_id.is_empty() {
@@ -1471,6 +1472,22 @@ impl AppState {
                         let _ = db.fill_missing_roster_names(&mut self.recorded_matches);
                     }
                 }
+                RiotEvent::RecordedMatchesUpdated(list) => {
+                    if !self.is_fixture_scene {
+                        self.recorded_matches = list;
+                    }
+                }
+                RiotEvent::PartiesUpdated { match_id, parties } => {
+                    if let Some(lm) = &mut self.live_match
+                        && lm.match_id == match_id
+                    {
+                        for p in &mut lm.players {
+                            if let Some(pid) = parties.get(&p.puuid.to_ascii_lowercase()) {
+                                p.party_id = Some(pid.clone());
+                            }
+                        }
+                    }
+                }
                 RiotEvent::ConfigReloaded(new_settings) => {
                     if self.settings != new_settings {
                         let account_change = self.settings.account_manager_enabled != new_settings.account_manager_enabled;
@@ -1883,6 +1900,7 @@ fn make_fixture_player(
             previous_aliases,
             dodge: dodge_entry,
         }),
+        party_id: None,
     }
 }
 
@@ -1963,7 +1981,7 @@ fn scene_pregame(s: &mut AppState) {
 fn scene_ingame(s: &mut AppState) {
     scene_menu(s);
     s.phase = GamePhase::InGame;
-    let players = vec![
+    let mut players = vec![
         make_fixture_player("self-1", "Nova", "EUW", TeamSide::Red, true, "sova", SelectionState::Locked, 19, Some(54), 21, 173, false, false, Some(("River", "EUW")), None),
         make_fixture_player("p-2", "HiddenPro", "EUW", TeamSide::Red, false, "omen", SelectionState::Locked, 17, Some(81), 19, 128, true, true, None, None),
         make_fixture_player("p-3", "Finn", "ONE", TeamSide::Red, false, "sage", SelectionState::Locked, 18, Some(29), 20, 102, false, false, None, Some("Left early")),
@@ -1975,6 +1993,10 @@ fn scene_ingame(s: &mut AppState) {
         make_fixture_player("e-4", "Cove", "EU", TeamSide::Blue, false, "harbor", SelectionState::Locked, 17, Some(77), 17, 87, false, false, None, Some("Throws spike")),
         make_fixture_player("e-5", "Byte", "BOT", TeamSide::Blue, false, "kayo", SelectionState::Locked, 18, Some(25), 19, 142, false, false, None, None),
     ];
+    players[0].party_id = Some("party-alpha".into());
+    players[4].party_id = Some("party-alpha".into());
+    players[5].party_id = Some("party-beta".into());
+    players[7].party_id = Some("party-beta".into());
     s.live_match = Some(LiveMatchSnapshot {
         match_id: "cg-1".into(),
         map_id: "Ascent".into(),
@@ -2318,16 +2340,16 @@ fn scene_accounts(s: &mut AppState) {
 fn synthetic_recorded_matches() -> Vec<RecordedMatch> {
     let now = Utc::now().timestamp();
     let roster_ascent = vec![
-        RecordedMatchPlayer { puuid: "self-1".into(), riot_id: Some("Nova#EUW".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(173), team: TeamSide::Red, role: ParticipantRole::Player, is_self: true, character_id: "sova".into(), recorded_tier: Some(19), recorded_rr: Some(54), kills: Some(18), deaths: Some(12), assists: Some(7) },
-        RecordedMatchPlayer { puuid: "p-2".into(), riot_id: Some("HiddenPro#EUW".into()), incognito: Some(true), hide_account_level: Some(true), account_level: Some(128), team: TeamSide::Red, role: ParticipantRole::Player, is_self: false, character_id: "omen".into(), recorded_tier: Some(17), recorded_rr: Some(81), kills: Some(15), deaths: Some(14), assists: Some(9) },
-        RecordedMatchPlayer { puuid: "p-3".into(), riot_id: Some("Finn#ONE".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(102), team: TeamSide::Red, role: ParticipantRole::Player, is_self: false, character_id: "sage".into(), recorded_tier: Some(18), recorded_rr: Some(29), kills: Some(14), deaths: Some(13), assists: Some(11) },
-        RecordedMatchPlayer { puuid: "p-4".into(), riot_id: Some("Rain#EU".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(39), team: TeamSide::Red, role: ParticipantRole::Player, is_self: false, character_id: "raze".into(), recorded_tier: Some(0), recorded_rr: None, kills: Some(21), deaths: Some(15), assists: Some(4) },
-        RecordedMatchPlayer { puuid: "p-5".into(), riot_id: Some("Moss#FOX".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(81), team: TeamSide::Red, role: ParticipantRole::Player, is_self: false, character_id: "fade".into(), recorded_tier: Some(15), recorded_rr: Some(10), kills: Some(11), deaths: Some(14), assists: Some(8) },
-        RecordedMatchPlayer { puuid: "e-1".into(), riot_id: Some("Ash#AIR".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(94), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "jett".into(), recorded_tier: Some(19), recorded_rr: Some(62), kills: Some(19), deaths: Some(16), assists: Some(3) },
-        RecordedMatchPlayer { puuid: "e-2".into(), riot_id: Some("Mint#EU".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(126), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "cypher".into(), recorded_tier: Some(16), recorded_rr: Some(7), kills: Some(12), deaths: Some(16), assists: Some(5) },
-        RecordedMatchPlayer { puuid: "e-3".into(), riot_id: Some("Sky#RUN".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(211), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "neon".into(), recorded_tier: Some(20), recorded_rr: Some(32), kills: Some(17), deaths: Some(17), assists: Some(4) },
-        RecordedMatchPlayer { puuid: "e-4".into(), riot_id: Some("Cove#EU".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(87), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "harbor".into(), recorded_tier: Some(17), recorded_rr: Some(77), kills: Some(9), deaths: Some(16), assists: Some(6) },
-        RecordedMatchPlayer { puuid: "e-5".into(), riot_id: Some("Byte#BOT".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(142), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "kayo".into(), recorded_tier: Some(18), recorded_rr: Some(25), kills: Some(11), deaths: Some(15), assists: Some(8) },
+        RecordedMatchPlayer { puuid: "self-1".into(), riot_id: Some("Nova#EUW".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(173), team: TeamSide::Red, role: ParticipantRole::Player, is_self: true, character_id: "sova".into(), recorded_tier: Some(19), recorded_rr: Some(54), kills: Some(18), deaths: Some(12), assists: Some(7), party_id: Some("party-alpha".into()) },
+        RecordedMatchPlayer { puuid: "p-2".into(), riot_id: Some("HiddenPro#EUW".into()), incognito: Some(true), hide_account_level: Some(true), account_level: Some(128), team: TeamSide::Red, role: ParticipantRole::Player, is_self: false, character_id: "omen".into(), recorded_tier: Some(17), recorded_rr: Some(81), kills: Some(15), deaths: Some(14), assists: Some(9), party_id: None },
+        RecordedMatchPlayer { puuid: "p-3".into(), riot_id: Some("Finn#ONE".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(102), team: TeamSide::Red, role: ParticipantRole::Player, is_self: false, character_id: "sage".into(), recorded_tier: Some(18), recorded_rr: Some(29), kills: Some(14), deaths: Some(13), assists: Some(11), party_id: None },
+        RecordedMatchPlayer { puuid: "p-4".into(), riot_id: Some("Rain#EU".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(39), team: TeamSide::Red, role: ParticipantRole::Player, is_self: false, character_id: "raze".into(), recorded_tier: Some(0), recorded_rr: None, kills: Some(21), deaths: Some(15), assists: Some(4), party_id: None },
+        RecordedMatchPlayer { puuid: "p-5".into(), riot_id: Some("Moss#FOX".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(81), team: TeamSide::Red, role: ParticipantRole::Player, is_self: false, character_id: "fade".into(), recorded_tier: Some(15), recorded_rr: Some(10), kills: Some(11), deaths: Some(14), assists: Some(8), party_id: Some("party-alpha".into()) },
+        RecordedMatchPlayer { puuid: "e-1".into(), riot_id: Some("Ash#AIR".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(94), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "jett".into(), recorded_tier: Some(19), recorded_rr: Some(62), kills: Some(19), deaths: Some(16), assists: Some(3), party_id: Some("party-beta".into()) },
+        RecordedMatchPlayer { puuid: "e-2".into(), riot_id: Some("Mint#EU".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(126), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "cypher".into(), recorded_tier: Some(16), recorded_rr: Some(7), kills: Some(12), deaths: Some(16), assists: Some(5), party_id: None },
+        RecordedMatchPlayer { puuid: "e-3".into(), riot_id: Some("Sky#RUN".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(211), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "neon".into(), recorded_tier: Some(20), recorded_rr: Some(32), kills: Some(17), deaths: Some(17), assists: Some(4), party_id: Some("party-beta".into()) },
+        RecordedMatchPlayer { puuid: "e-4".into(), riot_id: Some("Cove#EU".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(87), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "harbor".into(), recorded_tier: Some(17), recorded_rr: Some(77), kills: Some(9), deaths: Some(16), assists: Some(6), party_id: None },
+        RecordedMatchPlayer { puuid: "e-5".into(), riot_id: Some("Byte#BOT".into()), incognito: Some(false), hide_account_level: Some(false), account_level: Some(142), team: TeamSide::Blue, role: ParticipantRole::Player, is_self: false, character_id: "kayo".into(), recorded_tier: Some(18), recorded_rr: Some(25), kills: Some(11), deaths: Some(15), assists: Some(8), party_id: None },
     ];
     vec![
         RecordedMatch {

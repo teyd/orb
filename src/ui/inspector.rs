@@ -219,7 +219,7 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: DensityMe
             .find(|p| !p.is_self && p.puuid.eq_ignore_ascii_case(&ins.puuid))
         {
             let relation = if m.is_ffa {
-                "FFA"
+                "DM"
             } else if m.self_team != TeamSide::Unknown && p.team == m.self_team {
                 "Ally"
             } else if m.self_team != TeamSide::Unknown && p.team != TeamSide::Unknown {
@@ -317,17 +317,19 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: DensityMe
                     .gap(8.0)
                     .center_y()
                     .child(
-                        TextInput::new(&ins.note_draft)
-                            .width(None)
-                            .placeholder("Add note (e.g. AFK, toxic)…")
-                            .on_edit(|s: &mut AppState| {
-                                &mut s
-                                    .inspector
-                                    .as_mut()
-                                    .expect("inspector active")
-                                    .note_draft
-                            })
-                            .build(k),
+                        el().grow(1.0).min_w(0.0).child(
+                            TextInput::new(&ins.note_draft)
+                                .width(None)
+                                .placeholder("Add note (e.g. AFK, toxic)…")
+                                .on_edit(|s: &mut AppState| {
+                                    &mut s
+                                        .inspector
+                                        .as_mut()
+                                        .expect("inspector active")
+                                        .note_draft
+                                })
+                                .build(k),
+                        ),
                     )
                     .child(
                         Button::new("Save")
@@ -392,20 +394,15 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: DensityMe
     }
 
     // 4. Local Recorded Encounters List
+    let seen_label = if encounters.len() == 1 {
+        "Seen in 1 match".to_string()
+    } else {
+        format!("Seen in {} matches", encounters.len())
+    };
     let mut enc_sec = col().gap(8.0).child(
-        row()
-            .justify_between()
-            .center_y()
-            .child(
-                text(format!("Seen in {} matches", encounters.len()))
-                    .font(ui_medium_style(k, 13.0))
-                    .color(k.c.text_base),
-            )
-            .child(
-                text("Local SQLite")
-                    .font(ui_style(k, 11.0))
-                    .color(k.c.text_faint),
-            ),
+        text(seen_label)
+            .font(ui_medium_style(k, 13.0))
+            .color(k.c.text_base),
     );
 
     if encounters.is_empty() {
@@ -436,7 +433,7 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: DensityMe
                 .unwrap_or_else(|| "Unknown".to_string());
             let score = match (rec.ally_rounds, rec.enemy_rounds) {
                 (Some(a), Some(e)) if !rec.is_ffa => format!("{a}–{e}"),
-                _ => "—".to_string(),
+                _ => String::new(),
             };
             let kda = match (p.kills, p.deaths, p.assists) {
                 (Some(k_), Some(d_), Some(a_)) => format!("{k_}/{d_}/{a_}"),
@@ -449,57 +446,60 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: DensityMe
             };
             let match_key = recorded_match_key(rec);
 
-            list = list.child(
-                row()
-                    .key(format!("enc-{match_key}"))
-                    .h(46.0)
-                    .px(10.0)
-                    .gap(8.0)
-                    .center_y()
-                    .hover(k.c.hover)
-                    .on_press(move |s: &mut AppState| {
-                        s.selected_recorded_match = Some(match_key.clone());
-                        s.route = Route::MatchHistory;
-                    })
-                    .child(outcome_mark(rec.outcome, k))
-                    .child(agent_portrait(k, s.agent_image(&p.character_id), 24.0))
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(1.0)
-                            .child(
-                                text(map_name)
-                                    .min_w(0.0)
-                                    .shrink()
-                                    .truncate()
-                                    .font(ui_medium_style(k, 12.5))
-                                    .color(k.c.text_base),
-                            )
-                            .child(
-                                text(format_date_short(rec.started_at))
-                                    .font(ui_style(k, 11.0))
-                                    .color(k.c.text_faint),
-                            ),
-                    )
-                    .child(Badge::new(*relation).variant(rel_variant).build(k))
-                    .child(
-                        col()
-                            .w(56.0)
-                            .items_end()
-                            .gap(1.0)
-                            .child(
-                                text(score)
-                                    .font(tabular_style(k, 12.0))
-                                    .color(k.c.text_base),
-                            )
-                            .child(
-                                text(kda)
-                                    .font(tabular_style(k, 10.5))
-                                    .color(k.c.text_faint),
-                            ),
-                    ),
-            );
+            let mut enc_row = row()
+                .key(format!("enc-{match_key}"))
+                .h(46.0)
+                .px(10.0)
+                .gap(8.0)
+                .center_y()
+                .hover(k.c.hover)
+                .on_press(move |s: &mut AppState| {
+                    s.selected_recorded_match = Some(match_key.clone());
+                    s.route = Route::MatchHistory;
+                })
+                .child(outcome_mark(rec.outcome, k))
+                .child(agent_portrait(k, s.agent_image(&p.character_id), 24.0))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text(map_name)
+                                .min_w(0.0)
+                                .shrink()
+                                .truncate()
+                                .font(ui_medium_style(k, 12.5))
+                                .color(k.c.text_base),
+                        )
+                        .child(
+                            text(format_date_short(rec.started_at))
+                                .font(ui_style(k, 11.0))
+                                .color(k.c.text_faint),
+                        ),
+                )
+                .child(Badge::new(*relation).variant(rel_variant).build(k));
+
+            if !score.is_empty() || !kda.is_empty() {
+                let mut right_col = col().w(56.0).items_end().gap(1.0);
+                if !score.is_empty() {
+                    right_col = right_col.child(
+                        text(score)
+                            .font(tabular_style(k, 12.0))
+                            .color(k.c.text_base),
+                    );
+                }
+                if !kda.is_empty() {
+                    right_col = right_col.child(
+                        text(kda)
+                            .font(tabular_style(k, 10.5))
+                            .color(k.c.text_faint),
+                    );
+                }
+                enc_row = enc_row.child(right_col);
+            }
+
+            list = list.child(enc_row);
         }
         enc_sec = enc_sec.child(list);
     }

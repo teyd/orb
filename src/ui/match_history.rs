@@ -5,11 +5,12 @@ use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{
     MatchOutcome, ParticipantRole, ProjectedIdentity, RecordedMatch, RecordedMatchPlayer, TeamSide,
+    compute_party_groups,
 };
 use crate::ui::state::AppState;
 use crate::ui::theme::{
-    DensityMetrics, agent_portrait, blue_team, rank_icon, red_team, selected_row_bg, tabular_style,
-    ui_medium_style, ui_style,
+    DensityMetrics, agent_portrait, blue_team, party_badge, rank_icon, red_team, selected_row_bg,
+    tabular_style, ui_medium_style, ui_style,
 };
 
 pub fn view_match_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
@@ -246,22 +247,20 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         )
 }
 
-fn recorded_outcome_mark(outcome: MatchOutcome, finalized: bool, k: &Kit) -> El {
+fn recorded_outcome_mark(outcome: MatchOutcome, finalized: bool, k: &Kit) -> Option<El> {
     use crate::ui::theme::{ICON_DRAW, ICON_LOSS, ICON_WIN};
-    use rune_kit::glyphs;
 
+    if !finalized {
+        return None;
+    }
     let tint = outcome_accent_color(outcome, finalized, k);
-    let (glyph, label) = if !finalized {
-        (&glyphs::CLOCK, "Pending")
-    } else {
-        match outcome {
-            MatchOutcome::Win => (&ICON_WIN, "Win"),
-            MatchOutcome::Loss => (&ICON_LOSS, "Loss"),
-            MatchOutcome::Draw => (&ICON_DRAW, "Draw"),
-            MatchOutcome::Unknown => (&glyphs::CLOCK, "Result unavailable"),
-        }
+    let (glyph, label) = match outcome {
+        MatchOutcome::Win => (&ICON_WIN, "Win"),
+        MatchOutcome::Loss => (&ICON_LOSS, "Loss"),
+        MatchOutcome::Draw => (&ICON_DRAW, "Draw"),
+        MatchOutcome::Unknown => return None,
     };
-    icon(glyph, 14.0).color(tint).role("img").label(label)
+    Some(icon(glyph, 14.0).color(tint).role("img").label(label))
 }
 
 /// Stats-first full-width Match History row:
@@ -280,7 +279,7 @@ fn recorded_match_row(s: &AppState, rec: &RecordedMatch, k: &Kit) -> El {
 
     let outcome_color = outcome_accent_color(rec.outcome, rec.finalized, k);
 
-    let score_str = if rec.is_ffa {
+    let score_str = if rec.is_ffa || !rec.finalized {
         String::new()
     } else {
         match (rec.ally_rounds, rec.enemy_rounds) {
@@ -301,6 +300,24 @@ fn recorded_match_row(s: &AppState, rec: &RecordedMatch, k: &Kit) -> El {
         rec.self_riot_id.clone()
     };
 
+    let mut score_cell = row().w(72.0).gap(6.0).center_y();
+    if let Some(mark) = recorded_outcome_mark(rec.outcome, rec.finalized, k) {
+        score_cell = score_cell.child(mark);
+    }
+    if !score_str.is_empty() {
+        score_cell = score_cell.child(
+            text(score_str)
+                .font(tabular_style(k, 13.0))
+                .color(outcome_color),
+        );
+    } else if rec.finalized && rec.is_ffa {
+        score_cell = score_cell.child(
+            text("DM")
+                .font(ui_style(k, 11.5))
+                .color(k.c.text_faint),
+        );
+    }
+
     let leading = row()
         .gap(8.0)
         .center_y()
@@ -320,18 +337,7 @@ fn recorded_match_row(s: &AppState, rec: &RecordedMatch, k: &Kit) -> El {
                     }),
             ),
         )
-        .child(
-            row()
-                .w(72.0)
-                .gap(6.0)
-                .center_y()
-                .child(recorded_outcome_mark(rec.outcome, rec.finalized, k))
-                .child(
-                    text(score_str)
-                        .font(tabular_style(k, 13.0))
-                        .color(outcome_color),
-                ),
-        )
+        .child(score_cell)
         .child(
             col()
                 .w(196.0)
@@ -387,6 +393,11 @@ fn view_match_detail(s: &AppState, rec: &RecordedMatch, k: &Kit, m: DensityMetri
         .iter()
         .filter(|p| p.role == ParticipantRole::Player)
         .collect();
+    let party_groups = compute_party_groups(
+        active_players
+            .iter()
+            .map(|p| (p.puuid.as_str(), p.party_id.as_deref())),
+    );
 
     let mut roster_card = col()
         .fill(k.c.layer_01)
@@ -408,7 +419,8 @@ fn view_match_detail(s: &AppState, rec: &RecordedMatch, k: &Kit, m: DensityMetri
             if idx > 0 {
                 roster_card = roster_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
             }
-            roster_card = roster_card.child(detail_player_row(s, p, k, m));
+            let party = party_groups.get(&p.puuid.to_ascii_lowercase()).copied();
+            roster_card = roster_card.child(detail_player_row(s, p, party, k, m));
         }
     } else {
         let ally_side = rec.self_team;
@@ -440,7 +452,8 @@ fn view_match_detail(s: &AppState, rec: &RecordedMatch, k: &Kit, m: DensityMetri
             if idx > 0 {
                 roster_card = roster_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
             }
-            roster_card = roster_card.child(detail_player_row(s, p, k, m));
+            let party = party_groups.get(&p.puuid.to_ascii_lowercase()).copied();
+            roster_card = roster_card.child(detail_player_row(s, p, party, k, m));
         }
 
         if !enemies.is_empty() {
@@ -457,7 +470,8 @@ fn view_match_detail(s: &AppState, rec: &RecordedMatch, k: &Kit, m: DensityMetri
                 if idx > 0 {
                     roster_card = roster_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
                 }
-                roster_card = roster_card.child(detail_player_row(s, p, k, m));
+                let party = party_groups.get(&p.puuid.to_ascii_lowercase()).copied();
+                roster_card = roster_card.child(detail_player_row(s, p, party, k, m));
             }
         }
     }
@@ -508,7 +522,13 @@ fn detail_columns_header(k: &Kit, m: DensityMetrics) -> El {
         .child(el().w(100.0).child(text("K/D/A").font(ui_style(k, 11.0)).color(k.c.text_faint)))
 }
 
-fn detail_player_row(s: &AppState, p: &RecordedMatchPlayer, k: &Kit, m: DensityMetrics) -> El {
+fn detail_player_row(
+    s: &AppState,
+    p: &RecordedMatchPlayer,
+    party: Option<(u8, usize)>,
+    k: &Kit,
+    m: DensityMetrics,
+) -> El {
     let selected = s
         .inspector
         .as_ref()
@@ -567,6 +587,9 @@ fn detail_player_row(s: &AppState, p: &RecordedMatchPlayer, k: &Kit, m: DensityM
     }
     if p.is_self {
         name_row = name_row.child(text("You").font(ui_style(k, 11.0)).color(k.c.text_accent));
+    }
+    if let Some((group, size)) = party {
+        name_row = name_row.child(party_badge(k, group, size));
     }
 
     let rank_cell = match p.recorded_tier {
