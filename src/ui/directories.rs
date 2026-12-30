@@ -79,10 +79,12 @@ pub fn view_dodge_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 )
                 .child(
                     TextInput::new(&s.search_edit)
+                        .label("Search dodge list")
                         .width(Some(260.0))
                         .placeholder("Search players or notes…")
                         .on_edit(|s: &mut AppState| &mut s.search_edit)
-                        .build(k),
+                        .build(k)
+                        .key("search-dodge"),
                 ),
         )
         .child(list)
@@ -177,10 +179,12 @@ pub fn view_players_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .child(filter_row)
                 .child(
                     TextInput::new(&s.search_edit)
+                        .label("Search players")
                         .width(Some(260.0))
                         .placeholder("Search current or previous Riot IDs…")
                         .on_edit(|s: &mut AppState| &mut s.search_edit)
-                        .build(k),
+                        .build(k)
+                        .key("search-players"),
                 ),
         )
         .child(list)

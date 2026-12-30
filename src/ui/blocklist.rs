@@ -76,10 +76,12 @@ pub fn view_blocklist(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .center_y()
                 .child(
                     TextInput::new(&s.block_search)
+                        .label("Filter blocked")
                         .width(Some(200.0))
                         .placeholder("Filter blocked…")
                         .on_edit(|s: &mut AppState| &mut s.block_search)
-                        .build(k),
+                        .build(k)
+                        .key("search-blocklist"),
                 )
                 .child(
                     Button::new("Refresh")

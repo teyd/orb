@@ -102,11 +102,26 @@ fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .radius(k.radius.lg)
         .clip_soft(0.0);
 
+    let mut current_in_list = false;
     for (idx, acct) in s.saved_accounts.iter().enumerate() {
         if idx > 0 {
             list = list.child(el().h(0.5).mx(12.0).fill(k.c.border_muted));
         }
+        let is_cur = !matches!(s.phase, GamePhase::WaitingForRiot)
+            && s.self_puuid
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(&acct.puuid));
         list = list.child(account_row(s, acct, k, m));
+        if is_cur {
+            current_in_list = true;
+            if let Some(strip) = crate::ui::theme::penalties_strip(s, k, None) {
+                list = list.child(el().px(12.0).pb(10.0).child(strip));
+            }
+        }
+    }
+
+    if !current_in_list && let Some(strip) = crate::ui::theme::penalties_strip(s, k, Some("Current account")) {
+        section = section.child(strip);
     }
 
     section.child(list)

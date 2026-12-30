@@ -119,12 +119,14 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .center_y()
                 .child(
                     TextInput::new(&s.history_search_edit)
+                        .label("Search match history")
                         .width(Some(360.0))
                         .placeholder("Search in English (e.g. ranked wins on Haven)…")
                         .on_edit(|s: &mut AppState| &mut s.history_search_edit)
                         .on_change(|s: &mut AppState, _| s.trigger_history_query())
                         .on_submit(|s: &mut AppState, _| s.commit_history_search_bar())
-                        .build(k),
+                        .build(k)
+                        .key("search-history"),
                 )
                 .child(
                     Badge::new("English only")
@@ -506,6 +508,7 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
         .child(
             el().px(8.0).py(6.0).min_w(0.0).child(
                 TextInput::new(&s.history_popover_search)
+                    .label("Search filters")
                     .width(None)
                     .placeholder("Search…")
                     .on_edit(|s: &mut AppState| &mut s.history_popover_search)
@@ -521,7 +524,8 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                             s.toggle_or_add_history_rule(rule.clone());
                         }
                     })
-                    .build(k),
+                    .build(k)
+                    .key("search-history-picker"),
             ),
         )
         .child(el().h(0.5).fill(k.c.border_muted))
@@ -833,23 +837,45 @@ fn recorded_match_row(s: &AppState, rec: &RecordedMatch, k: &Kit) -> El {
         rec.self_riot_id.clone()
     };
 
-    let mut score_cell = row().w(72.0).gap(6.0).center_y();
+    let mut score_top = row().gap(6.0).center_y();
     if let Some(mark) = recorded_outcome_mark(rec.outcome, rec.finalized, k) {
-        score_cell = score_cell.child(mark);
+        score_top = score_top.child(mark);
     }
     if !score_str.is_empty() {
-        score_cell = score_cell.child(
+        score_top = score_top.child(
             text(score_str)
                 .font(tabular_style(k, 13.0))
                 .color(outcome_color),
         );
     } else if rec.finalized && rec.is_ffa {
-        score_cell = score_cell.child(
+        score_top = score_top.child(
             text("DM")
                 .font(ui_style(k, 11.5))
                 .color(k.c.text_faint),
         );
     }
+
+    let rr_line = if rec.finalized
+        && !rec.is_ffa
+        && rec.queue_id.eq_ignore_ascii_case("competitive")
+        && matches!(
+            rec.outcome,
+            MatchOutcome::Win | MatchOutcome::Loss | MatchOutcome::Draw
+        )
+    {
+        rec.self_rr_delta.map(|rr| {
+            let (txt, col) = crate::ui::theme::format_rr_delta(rr, k);
+            text(txt).font(tabular_style(k, 11.5)).color(col)
+        })
+    } else {
+        None
+    };
+
+    let score_cell = if let Some(rr_el) = rr_line {
+        col().w(72.0).gap(1.0).child(score_top).child(rr_el)
+    } else {
+        el().w(72.0).center_y().child(score_top)
+    };
 
     let leading = row()
         .gap(8.0)

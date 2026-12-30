@@ -518,3 +518,152 @@ pub fn party_badge(k: &Kit, group: u8, size: usize) -> El {
                 .color(accent),
         )
 }
+
+/// Format a signed Competitive RR delta (`+19 RR`, `-14 RR`, `0 RR`) with semantic color.
+pub fn format_rr_delta(delta: i32, k: &Kit) -> (String, Color) {
+    if delta > 0 {
+        (format!("+{delta} RR"), k.c.success.fg)
+    } else if delta < 0 {
+        (format!("{delta} RR"), k.c.danger.fg)
+    } else {
+        ("0 RR".to_string(), k.c.text_muted)
+    }
+}
+
+/// Format remaining duration until `expires_at` (Unix seconds) at the spec's display precision.
+pub fn format_penalty_remaining(expires_at: Option<i64>, is_indefinite: bool, now_ts: i64) -> String {
+    if is_indefinite {
+        return "Indefinite".to_string();
+    }
+    let Some(exp) = expires_at else {
+        return "End time unavailable".to_string();
+    };
+    let rem = exp - now_ts;
+    if rem <= 0 {
+        return "Checking…".to_string();
+    }
+    if rem >= 86_400 {
+        let days = rem / 86_400;
+        let hours = ((rem % 86_400) + 3599) / 3600;
+        format!("{days}d {hours}h left")
+    } else if rem >= 3600 {
+        let hours = rem / 3600;
+        let mins = ((rem % 3600) + 59) / 60;
+        format!("{hours}h {mins:02}m left")
+    } else {
+        let mins = rem / 60;
+        let secs = rem % 60;
+        format!("{mins}m {secs:02}s left")
+    }
+}
+
+/// Calm warning strip for active account restrictions (`GET /restrictions/v3/penalties`).
+/// Returns `None` when clean (zero height, gap, or chrome).
+pub fn penalties_strip(s: &super::state::AppState, k: &Kit, prefix: Option<&str>) -> Option<El> {
+    if s.account_penalties.is_empty() {
+        return None;
+    }
+    let now_ts = chrono::Utc::now().timestamp();
+    let first = &s.account_penalties[0];
+    let title = match prefix {
+        Some(p) => format!("{p} · {}", first.label),
+        None => first.label.clone(),
+    };
+    let trailing = if s.penalties_unverified {
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(
+                text("Status unverified")
+                    .font(ui_style(k, 12.0))
+                    .color(k.c.warning.fg),
+            )
+            .child(
+                rune_kit::Button::new("Retry")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut super::state::AppState| s.request_penalties())
+                    .build(k),
+            )
+    } else {
+        let mut r = row().gap(8.0).center_y().child(
+            text(format_penalty_remaining(
+                first.expires_at,
+                first.is_indefinite,
+                now_ts,
+            ))
+            .font(tabular_style(k, 12.0))
+            .color(k.c.warning.fg),
+        );
+        if s.account_penalties.len() > 1 {
+            let extra = s.account_penalties.len() - 1;
+            let btn_label = if s.penalties_expanded {
+                "Less".to_string()
+            } else {
+                format!("+{extra} more")
+            };
+            r = r.child(
+                rune_kit::Button::new(btn_label)
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut super::state::AppState| {
+                        s.penalties_expanded = !s.penalties_expanded;
+                    })
+                    .build(k),
+            );
+        }
+        r
+    };
+
+    let mut box_el = col()
+        .key("account-penalties-strip")
+        .fill(k.c.warning.bg)
+        .border(0.5, k.c.warning.border)
+        .radius(k.radius.md)
+        .px(12.0)
+        .py(8.0)
+        .gap(6.0)
+        .child(
+            row()
+                .justify_between()
+                .center_y()
+                .gap(12.0)
+                .child(
+                    text(title)
+                        .min_w(0.0)
+                        .shrink()
+                        .truncate()
+                        .font(ui_medium_style(k, 12.5))
+                        .color(k.c.warning.fg),
+                )
+                .child(trailing),
+        );
+
+    if s.penalties_expanded && s.account_penalties.len() > 1 {
+        for p in &s.account_penalties[1..] {
+            box_el = box_el.child(
+                row()
+                    .justify_between()
+                    .center_y()
+                    .gap(12.0)
+                    .child(
+                        text(&p.label)
+                            .min_w(0.0)
+                            .shrink()
+                            .truncate()
+                            .font(ui_style(k, 12.0))
+                            .color(k.c.warning.fg),
+                    )
+                    .child(
+                        text(format_penalty_remaining(
+                            p.expires_at,
+                            p.is_indefinite,
+                            now_ts,
+                        ))
+                        .font(tabular_style(k, 12.0))
+                        .color(k.c.warning.fg),
+                    ),
+            );
+        }
+    }
+
+    Some(box_el)
+}

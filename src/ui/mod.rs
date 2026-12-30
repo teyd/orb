@@ -68,8 +68,38 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= s.copy_feedback.poll(now);
+    // Schedule next penalty countdown tick only while penalties are visible and non-indefinite.
+    if !s.account_penalties.is_empty()
+        && !s.penalties_unverified
+        && matches!(s.route, Route::LiveMatch | Route::Accounts)
+    {
+        let now_ts = chrono::Utc::now().timestamp();
+        let next_delay = s
+            .account_penalties
+            .iter()
+            .filter(|p| !p.is_indefinite)
+            .filter_map(|p| p.expires_at)
+            .map(|exp| {
+                let rem = exp - now_ts;
+                if rem <= 0 {
+                    0.0
+                } else if rem < 3600 {
+                    1.0
+                } else {
+                    60.0
+                }
+            })
+            .fold(f64::INFINITY, f64::min);
+        if next_delay == 0.0 && !s.is_fixture_scene {
+            s.request_penalties();
+        } else if next_delay.is_finite() {
+            tx.wake_at(now + next_delay);
+        }
+    }
     // Keep the open Whisper drawer synced with incoming messages even when only Riot Client is running.
     if s.route == Route::Friends
+        && !s.whisper_inspector_return
+        && !s.friend_requests_open
         && !s.is_fixture_scene
         && let Some(w) = &mut s.active_whisper
     {
@@ -138,6 +168,14 @@ fn handle_escape(s: &mut AppState) -> bool {
         ins.open_in_open = false;
         return true;
     }
+    if s.route == Route::Friends && s.whisper_inspector_return && s.inspector.is_some() {
+        s.back_to_whisper();
+        return true;
+    }
+    if s.route == Route::Friends && s.friend_requests_open {
+        s.friend_requests_open = false;
+        return true;
+    }
     if s.route == Route::Friends && s.active_whisper.is_some() {
         s.active_whisper = None;
         return true;
@@ -151,10 +189,70 @@ fn handle_escape(s: &mut AppState) -> bool {
         s.selected_recorded_match = None;
         return true;
     }
+    if s.route == Route::MatchHistory && s.insights_drill_return.is_some() && !s.history_insights_tab {
+        if let Some((prev_rules, prev_text)) = s.insights_drill_return.take() {
+            s.history_rules = prev_rules;
+            s.history_search_edit = rune::TextEdit::new(prev_text);
+            s.history_insights_tab = true;
+            s.trigger_history_query();
+            return true;
+        }
+    }
+    if s.route == Route::LiveMatch && s.party_join_open {
+        s.party_join_open = false;
+        s.party_join_confirm_leave = false;
+        return true;
+    }
+    if s.route == Route::LiveMatch && s.party_manage_open {
+        s.party_manage_open = false;
+        return true;
+    }
     false
 }
 
-pub fn on_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+fn handle_ctrl_f(s: &mut AppState, tx: &mut Tx) -> bool {
+    if s.route == Route::MatchHistory && s.history_popover.is_some() {
+        tx.focus_in_and_reveal("search-history-picker", "input", true);
+        tx.scroll_into_view("search-history-picker");
+        return true;
+    }
+    let key = match s.route {
+        Route::MatchHistory => {
+            if s.selected_recorded_match.is_some() {
+                s.batch_open_menu = None;
+                s.selected_recorded_match = None;
+                s.close_inspector();
+            }
+            "search-history"
+        }
+        Route::Friends => {
+            if matches!(s.phase, GamePhase::WaitingForRiot) {
+                return false;
+            }
+            if s.friend_requests_open {
+                s.friend_requests_open = false;
+            }
+            "search-friends"
+        }
+        Route::PlayersHistory => "search-players",
+        Route::DodgeList if s.settings.dodge_list_enabled => "search-dodge",
+        Route::Blocklist => {
+            if matches!(s.phase, GamePhase::WaitingForRiot) {
+                return false;
+            }
+            "search-blocklist"
+        }
+        _ => return false,
+    };
+    tx.focus_in_and_reveal(key, "input", true);
+    tx.scroll_into_view(key);
+    true
+}
+
+pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if matches_shortcut(ev, 'f') && !ev.mods.alt && !ev.mods.shift {
+        return handle_ctrl_f(s, tx);
+    }
     if matches_shortcut(ev, '1') {
         navigate_to(s, Route::LiveMatch);
         return true;
@@ -234,12 +332,18 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     };
 
     let mut panel_body = row().grow(1.0).min_h(0.0).child(main_route);
-    if s.route == Route::Friends
-        && let Some(w) = &s.active_whisper
-    {
-        panel_body = panel_body
-            .child(el().w(0.5).fill(k.c.border_muted))
-            .child(view_whisper_panel(w, &k, m));
+    if s.route == Route::Friends && !s.friend_requests_open {
+        if s.whisper_inspector_return
+            && let Some(ins) = &s.inspector
+        {
+            panel_body = panel_body
+                .child(el().w(0.5).fill(k.c.border_muted))
+                .child(view_inspector(s, ins, &k, m));
+        } else if let Some(w) = &s.active_whisper {
+            panel_body = panel_body
+                .child(el().w(0.5).fill(k.c.border_muted))
+                .child(view_whisper_panel(w, &k, m));
+        }
     } else if s.route != Route::LiveMatch
         && s.route != Route::Friends
         && let Some(ins) = &s.inspector
@@ -432,6 +536,18 @@ fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
                     .font(tabular_style(k, 14.0))
                     .color(k.c.text_base),
             );
+        }
+        if rec.finalized
+            && !rec.is_ffa
+            && rec.queue_id.eq_ignore_ascii_case("competitive")
+            && matches!(
+                rec.outcome,
+                MatchOutcome::Win | MatchOutcome::Loss | MatchOutcome::Draw
+            )
+            && let Some(rr) = rec.self_rr_delta
+        {
+            let (rr_txt, rr_col) = theme::format_rr_delta(rr, k);
+            right = right.child(text(rr_txt).font(tabular_style(k, 13.0)).color(rr_col));
         }
 
         if rec.finalized {

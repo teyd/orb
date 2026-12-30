@@ -104,14 +104,27 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: super::th
             super::external_links::Target::Profile(ins, riot_id.as_deref().unwrap_or_default()),
         ));
     }
-    header_actions = header_actions.child(
-        IconButton::new(&oc_icons::CLOSE)
-            .label("Close panel")
-            .help("Close (Esc)")
-            .variant(IconButtonVariant::GhostMuted)
-            .on_press(|s: &mut AppState| s.close_inspector())
-            .build(k),
-    );
+    if s.whisper_inspector_return && s.route == Route::Friends {
+        header_actions = header_actions.child(
+            Button::new("Back to Whisper")
+                .variant(ButtonVariant::Ghost)
+                .help("Return to whisper chat (Esc)")
+                .press_on_return(true)
+                .on_press(|s: &mut AppState| s.back_to_whisper())
+                .build(k)
+                .key("back-to-whisper"),
+        );
+    } else {
+        header_actions = header_actions.child(
+            IconButton::new(&oc_icons::CLOSE)
+                .label("Close panel")
+                .help("Close (Esc)")
+                .variant(IconButtonVariant::GhostMuted)
+                .press_on_return(true)
+                .on_press(|s: &mut AppState| s.close_inspector())
+                .build(k),
+        );
+    }
 
     let header = row()
         .h(46.0)
