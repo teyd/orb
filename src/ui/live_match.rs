@@ -122,7 +122,7 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     };
 
     let streak = if s.self_recent_matches.is_empty() {
-        text("Open profile to load recent games")
+        text("Play a match to track recent games")
             .font(ui_style(k, 12.0))
             .color(k.c.text_faint)
     } else {

@@ -942,11 +942,11 @@ fn views_menu(s: &AppState, k: &Kit) -> El {
         .any(|v| v.name.eq_ignore_ascii_case(name));
     let mut list = col().padding(6.).gap(3.).child(
         Button::new(if exists {
-            "Name already in use"
+            "Update existing view"
         } else {
             "Save current view"
         })
-        .disabled(exists || name.is_empty())
+        .disabled(name.is_empty())
         .variant(ButtonVariant::Neutral)
         .on_press(|s: &mut AppState| s.save_history_view())
         .build(k)
@@ -972,6 +972,13 @@ fn views_menu(s: &AppState, k: &Kit) -> El {
                             .build(k)
                             .key(format!("load-view-{idx}")),
                     ),
+                )
+                .child(
+                    IconButton::new(&oc_icons::CHECK)
+                        .variant(IconButtonVariant::GhostMuted)
+                        .label(format!("Update view {}", view.name))
+                        .on_press(move |s: &mut AppState| s.update_history_view(idx))
+                        .build(k),
                 )
                 .child(
                     IconButton::new(&oc_icons::CLOSE)
@@ -1266,18 +1273,18 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
             list
         }
         HistoryFilterStep::PickValues(facet) | HistoryFilterStep::Edit(_, facet) => {
-            let is_multi = !matches!(step, HistoryFilterStep::Edit(..))
-                && matches!(
-                    facet,
-                    HistoryFilterFacet::Map
-                        | HistoryFilterFacet::Queue
-                        | HistoryFilterFacet::Outcome
-                        | HistoryFilterFacet::Account
-                        | HistoryFilterFacet::MyAgent
-                        | HistoryFilterFacet::AllyAgent
-                        | HistoryFilterFacet::EnemyAgent
-                        | HistoryFilterFacet::Party
-                );
+            let is_multi = matches!(
+                facet,
+                HistoryFilterFacet::Map
+                    | HistoryFilterFacet::Queue
+                    | HistoryFilterFacet::Server
+                    | HistoryFilterFacet::Outcome
+                    | HistoryFilterFacet::Account
+                    | HistoryFilterFacet::MyAgent
+                    | HistoryFilterFacet::AllyAgent
+                    | HistoryFilterFacet::EnemyAgent
+                    | HistoryFilterFacet::Party
+            );
             let mut list = col().gap(2.0).padding(6.0);
             let back_btn = row()
                 .h(28.0)

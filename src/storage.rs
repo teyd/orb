@@ -1712,6 +1712,76 @@ impl Storage {
         Ok(out)
     }
 
+    /// Return all recorded matches (up to `limit`) in which `puuid` appeared as another player.
+    pub fn list_player_encounters(&self, puuid: &str, limit: usize) -> Result<Vec<RecordedMatch>> {
+        let key = puuid.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "
+            SELECT m.match_id, m.self_puuid, m.self_riot_id, m.map_id, m.queue_id, m.server_label,
+                   m.is_ffa, m.self_team, m.self_agent_id, m.outcome, m.ally_rounds, m.enemy_rounds,
+                   m.self_kills, m.self_deaths, m.self_assists, m.self_rr_delta, m.started_at, m.finalized,
+                   m.roster_json
+            FROM recorded_matches m
+            WHERE EXISTS (
+                SELECT 1 FROM recorded_match_players rmp
+                WHERE rmp.match_id = m.match_id
+                  AND rmp.self_puuid = m.self_puuid
+                  AND rmp.is_self = 0
+                  AND rmp.player_puuid = ?1
+            )
+            ORDER BY m.started_at DESC, m.match_id ASC, m.self_puuid ASC
+            LIMIT ?2
+            ",
+        )?;
+        let rows = stmt.query_map(params![key, limit as i64], |r| {
+            let team_s: String = r.get(7)?;
+            let outcome_s: String = r.get(9)?;
+            let roster_raw: String = r.get(18)?;
+            let players: Vec<RecordedMatchPlayer> =
+                serde_json::from_str(&roster_raw).unwrap_or_default();
+            Ok(RecordedMatch {
+                match_id: r.get(0)?,
+                self_puuid: r.get(1)?,
+                self_riot_id: r.get(2)?,
+                map_id: r.get(3)?,
+                queue_id: r.get(4)?,
+                server_label: r.get(5)?,
+                is_ffa: r.get::<_, i32>(6)? != 0,
+                self_team: match team_s.as_str() {
+                    "Blue" => TeamSide::Blue,
+                    "Red" => TeamSide::Red,
+                    _ => TeamSide::Unknown,
+                },
+                self_agent_id: r.get(8)?,
+                outcome: match outcome_s.as_str() {
+                    "Win" => MatchOutcome::Win,
+                    "Loss" => MatchOutcome::Loss,
+                    "Draw" => MatchOutcome::Draw,
+                    "Remake" => MatchOutcome::Remake,
+                    _ => MatchOutcome::Unknown,
+                },
+                ally_rounds: r.get::<_, Option<i64>>(10)?.map(|v| v as u32),
+                enemy_rounds: r.get::<_, Option<i64>>(11)?.map(|v| v as u32),
+                self_kills: r.get::<_, Option<i64>>(12)?.map(|v| v as u32),
+                self_deaths: r.get::<_, Option<i64>>(13)?.map(|v| v as u32),
+                self_assists: r.get::<_, Option<i64>>(14)?.map(|v| v as u32),
+                self_rr_delta: r.get::<_, Option<i64>>(15)?.map(|v| v as i32),
+                started_at: r.get(16)?,
+                finalized: r.get::<_, i32>(17)? != 0,
+                players,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        self.fill_missing_roster_names(&mut out)?;
+        Ok(out)
+    }
+
     // The UI's recent player directory is capped. Resolve older entries in one local query
     // without replacing the name captured at match time or changing privacy flags.
     pub(crate) fn fill_missing_roster_names(&self, matches: &mut [RecordedMatch]) -> Result<()> {

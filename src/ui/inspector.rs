@@ -165,7 +165,12 @@ pub fn view_inspector(
     let mut enemy_w = 0u32;
     let mut enemy_l = 0u32;
     let mut encounters = Vec::new();
-    for m in &s.recorded_matches {
+    let encounter_source: &[crate::models::RecordedMatch] = if !ins.encounters.is_empty() {
+        &ins.encounters
+    } else {
+        &s.recorded_matches
+    };
+    for m in encounter_source {
         if let Some(p) = m
             .players
             .iter()

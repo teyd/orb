@@ -158,6 +158,7 @@ pub struct InspectorState {
     pub rate_limited_secs: Option<u64>,
     pub note_draft: TextEdit,
     pub open_in_open: bool,
+    pub encounters: Vec<RecordedMatch>,
 }
 
 impl InspectorState {
@@ -186,6 +187,7 @@ impl InspectorState {
             rate_limited_secs: None,
             note_draft: TextEdit::new(note_text),
             open_in_open: false,
+            encounters: Vec::new(),
         }
     }
 }
@@ -912,24 +914,204 @@ impl AppState {
     pub fn toggle_or_add_history_rule(&mut self, rule: crate::filter::FilterRule) {
         use crate::filter::FilterRule;
         if let Some(HistoryFilterStep::Edit(idx, _)) = self.history_popover {
+            let mut keep_open = false;
+            let mut remove_empty = false;
             if let Some(current) = self.history_rules.get_mut(idx) {
-                let mut replacement = rule;
-                match (&*current, &mut replacement) {
-                    (FilterRule::Map { op, .. }, FilterRule::Map { op: next, .. })
-                    | (FilterRule::Queue { op, .. }, FilterRule::Queue { op: next, .. })
-                    | (FilterRule::Server { op, .. }, FilterRule::Server { op: next, .. })
-                    | (FilterRule::Account { op, .. }, FilterRule::Account { op: next, .. })
-                    | (FilterRule::Agent { op, .. }, FilterRule::Agent { op: next, .. })
-                    | (FilterRule::Outcome { op, .. }, FilterRule::Outcome { op: next, .. })
-                    | (FilterRule::Party { op, .. }, FilterRule::Party { op: next, .. }) => {
-                        *next = *op
+                match (current, rule) {
+                    (
+                        FilterRule::Map {
+                            map_ids, labels, ..
+                        },
+                        FilterRule::Map {
+                            map_ids: next_ids,
+                            labels: next_labels,
+                            ..
+                        },
+                    ) => {
+                        keep_open = true;
+                        if let (Some(id), Some(lbl)) =
+                            (next_ids.into_iter().next(), next_labels.into_iter().next())
+                        {
+                            if let Some(i) =
+                                map_ids.iter().position(|x| x.eq_ignore_ascii_case(&id))
+                            {
+                                map_ids.remove(i);
+                                if i < labels.len() {
+                                    labels.remove(i);
+                                }
+                            } else {
+                                map_ids.push(id);
+                                labels.push(lbl);
+                            }
+                            remove_empty = map_ids.is_empty();
+                        }
                     }
-                    _ => {}
+                    (
+                        FilterRule::Queue {
+                            queue_ids, labels, ..
+                        },
+                        FilterRule::Queue {
+                            queue_ids: next_ids,
+                            labels: next_labels,
+                            ..
+                        },
+                    ) => {
+                        keep_open = true;
+                        if let (Some(id), Some(lbl)) =
+                            (next_ids.into_iter().next(), next_labels.into_iter().next())
+                        {
+                            if let Some(i) =
+                                queue_ids.iter().position(|x| x.eq_ignore_ascii_case(&id))
+                            {
+                                queue_ids.remove(i);
+                                if i < labels.len() {
+                                    labels.remove(i);
+                                }
+                            } else {
+                                queue_ids.push(id);
+                                labels.push(lbl);
+                            }
+                            remove_empty = queue_ids.is_empty();
+                        }
+                    }
+                    (
+                        FilterRule::Server { servers, .. },
+                        FilterRule::Server {
+                            servers: next_servers,
+                            ..
+                        },
+                    ) => {
+                        keep_open = true;
+                        if let Some(srv) = next_servers.into_iter().next() {
+                            if let Some(i) =
+                                servers.iter().position(|x| x.eq_ignore_ascii_case(&srv))
+                            {
+                                servers.remove(i);
+                            } else {
+                                servers.push(srv);
+                            }
+                            remove_empty = servers.is_empty();
+                        }
+                    }
+                    (
+                        FilterRule::Account { accounts, .. },
+                        FilterRule::Account {
+                            accounts: next_accounts,
+                            ..
+                        },
+                    ) => {
+                        keep_open = true;
+                        if let Some(acc) = next_accounts.into_iter().next() {
+                            if let Some(i) =
+                                accounts.iter().position(|x| x.eq_ignore_ascii_case(&acc))
+                            {
+                                accounts.remove(i);
+                            } else {
+                                accounts.push(acc);
+                            }
+                            remove_empty = accounts.is_empty();
+                        }
+                    }
+                    (
+                        FilterRule::Agent {
+                            relation,
+                            agent_ids,
+                            labels,
+                            ..
+                        },
+                        FilterRule::Agent {
+                            relation: next_rel,
+                            agent_ids: next_ids,
+                            labels: next_labels,
+                            ..
+                        },
+                    ) if *relation == next_rel => {
+                        keep_open = true;
+                        if let (Some(id), Some(lbl)) =
+                            (next_ids.into_iter().next(), next_labels.into_iter().next())
+                        {
+                            if let Some(i) =
+                                agent_ids.iter().position(|x| x.eq_ignore_ascii_case(&id))
+                            {
+                                agent_ids.remove(i);
+                                if i < labels.len() {
+                                    labels.remove(i);
+                                }
+                            } else {
+                                agent_ids.push(id);
+                                labels.push(lbl);
+                            }
+                            remove_empty = agent_ids.is_empty();
+                        }
+                    }
+                    (
+                        FilterRule::Outcome { outcomes, .. },
+                        FilterRule::Outcome {
+                            outcomes: next_outcomes,
+                            ..
+                        },
+                    ) => {
+                        keep_open = true;
+                        if let Some(o) = next_outcomes.into_iter().next() {
+                            if let Some(i) = outcomes.iter().position(|x| *x == o) {
+                                outcomes.remove(i);
+                            } else {
+                                outcomes.push(o);
+                            }
+                            remove_empty = outcomes.is_empty();
+                        }
+                    }
+                    (
+                        FilterRule::Party { buckets, .. },
+                        FilterRule::Party {
+                            buckets: next_buckets,
+                            ..
+                        },
+                    ) => {
+                        keep_open = true;
+                        if let Some(b) = next_buckets.into_iter().next() {
+                            if let Some(i) = buckets.iter().position(|x| *x == b) {
+                                buckets.remove(i);
+                            } else {
+                                buckets.push(b);
+                            }
+                            remove_empty = buckets.is_empty();
+                        }
+                    }
+                    (current, mut replacement) => {
+                        match (&*current, &mut replacement) {
+                            (FilterRule::Map { op, .. }, FilterRule::Map { op: next, .. })
+                            | (FilterRule::Queue { op, .. }, FilterRule::Queue { op: next, .. })
+                            | (
+                                FilterRule::Server { op, .. },
+                                FilterRule::Server { op: next, .. },
+                            )
+                            | (
+                                FilterRule::Account { op, .. },
+                                FilterRule::Account { op: next, .. },
+                            )
+                            | (FilterRule::Agent { op, .. }, FilterRule::Agent { op: next, .. })
+                            | (
+                                FilterRule::Outcome { op, .. },
+                                FilterRule::Outcome { op: next, .. },
+                            )
+                            | (FilterRule::Party { op, .. }, FilterRule::Party { op: next, .. }) => {
+                                *next = *op;
+                            }
+                            _ => {}
+                        }
+                        *current = replacement;
+                    }
                 }
-                *current = replacement;
             }
-            self.history_popover = None;
-            self.history_popover_search = TextEdit::default();
+            if remove_empty && idx < self.history_rules.len() {
+                self.history_rules.remove(idx);
+                keep_open = false;
+            }
+            if !keep_open {
+                self.history_popover = None;
+                self.history_popover_search = TextEdit::default();
+            }
             self.trigger_history_query();
             return;
         }
@@ -1171,24 +1353,55 @@ impl AppState {
 
     pub fn save_history_view(&mut self) {
         let name = self.history_popover_search.text.trim();
-        if name.is_empty()
-            || self
-                .settings
-                .history_views
-                .iter()
-                .any(|v| v.name.eq_ignore_ascii_case(name))
-        {
+        if name.is_empty() {
             return;
         }
         let query = self.active_history_query();
-        self.settings
+        if let Some(existing) = self
+            .settings
             .history_views
-            .push(crate::models::HistoryView {
-                name: name.to_string(),
-                rules: query.rules,
-                search: query.quick_text,
-                sort: query.sort,
-            });
+            .iter_mut()
+            .find(|v| v.name.eq_ignore_ascii_case(name))
+        {
+            existing.name = name.to_string();
+            existing.rules = query.rules;
+            existing.search = query.quick_text;
+            existing.sort = query.sort;
+        } else {
+            self.settings
+                .history_views
+                .push(crate::models::HistoryView {
+                    name: name.to_string(),
+                    rules: query.rules,
+                    search: query.quick_text,
+                    sort: query.sort,
+                });
+        }
+        self.history_popover_search = TextEdit::default();
+        self.persist_settings();
+    }
+
+    pub fn update_history_view(&mut self, idx: usize) {
+        if idx >= self.settings.history_views.len() {
+            return;
+        }
+        let typed = self.history_popover_search.text.trim().to_string();
+        let query = self.active_history_query();
+        let conflict = !typed.is_empty()
+            && self
+                .settings
+                .history_views
+                .iter()
+                .enumerate()
+                .any(|(i, v)| i != idx && v.name.eq_ignore_ascii_case(&typed));
+        if let Some(view) = self.settings.history_views.get_mut(idx) {
+            if !typed.is_empty() && !conflict {
+                view.name = typed;
+            }
+            view.rules = query.rules;
+            view.search = query.quick_text;
+            view.sort = query.sort;
+        }
         self.history_popover_search = TextEdit::default();
         self.persist_settings();
     }
@@ -1844,11 +2057,16 @@ impl AppState {
             finalized: false,
             players,
         };
+        let mut refreshed = false;
         if let Some(st) = &self.storage
             && let Ok(mut db) = st.lock()
         {
             let _ = db.upsert_recorded_match(&rec);
             self.recorded_matches = db.list_recorded_matches(200).unwrap_or_default();
+            refreshed = true;
+        }
+        if refreshed {
+            self.refresh_self_recent_matches();
         }
     }
 
@@ -1864,12 +2082,75 @@ impl AppState {
         }
     }
 
+    /// Derive the Menu recent-match strip and last-match summary from local recorded matches.
+    pub fn refresh_self_recent_matches(&mut self) {
+        if self.is_fixture_scene {
+            return;
+        }
+        let self_puuid = self.self_puuid.as_deref();
+        self.self_recent_matches = self
+            .recorded_matches
+            .iter()
+            .filter(|m| {
+                m.finalized && self_puuid.is_none_or(|p| m.self_puuid.eq_ignore_ascii_case(p))
+            })
+            .take(10)
+            .map(|m| {
+                let agent_id = if !m.self_agent_id.is_empty() {
+                    m.self_agent_id.clone()
+                } else {
+                    m.players
+                        .iter()
+                        .find(|p| p.is_self)
+                        .map(|p| p.character_id.clone())
+                        .unwrap_or_default()
+                };
+                let rounds_played = match (m.ally_rounds, m.enemy_rounds) {
+                    (Some(a), Some(e)) => a + e,
+                    _ => 0,
+                };
+                MatchSummary {
+                    match_id: m.match_id.clone(),
+                    map_id: m.map_id.clone(),
+                    queue_id: m.queue_id.clone(),
+                    agent_id,
+                    started_at: m.started_at,
+                    outcome: m.outcome,
+                    surrendered: false,
+                    ally_rounds: m.ally_rounds,
+                    enemy_rounds: m.enemy_rounds,
+                    kills: m.self_kills.unwrap_or(0),
+                    deaths: m.self_deaths.unwrap_or(0),
+                    assists: m.self_assists.unwrap_or(0),
+                    score: 0,
+                    rounds_played,
+                    damage: None,
+                    headshots: None,
+                    bodyshots: None,
+                    legshots: None,
+                    combat: Default::default(),
+                    rr_delta: m.self_rr_delta,
+                }
+            })
+            .collect();
+    }
+
     pub fn open_inspector(&mut self, puuid: String) {
         self.next_inspector_gen = self.next_inspector_gen.wrapping_add(1);
         let generation = self.next_inspector_gen;
         let existing_dodge = self.find_player_record(&puuid).and_then(|r| r.dodge);
+        let encounters = if self.is_fixture_scene {
+            Vec::new()
+        } else if let Some(st) = &self.storage
+            && let Ok(db) = st.lock()
+        {
+            db.list_player_encounters(&puuid, 2000).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let mut ins = InspectorState::new(puuid, generation, existing_dodge.as_ref());
         ins.loading = false;
+        ins.encounters = encounters;
         self.inspector = Some(ins);
     }
 
@@ -2397,6 +2678,7 @@ impl AppState {
                     self.dodged_players = dodged_players;
                     self.all_players = all_players;
                     self.recorded_matches = recorded_matches;
+                    self.refresh_self_recent_matches();
                     if self.settings.account_manager_enabled {
                         self.saved_accounts = saved_accounts;
                     }
@@ -2455,6 +2737,7 @@ impl AppState {
                     self.phase = phase.clone();
                     if let Some(p) = self_puuid {
                         self.self_puuid = Some(p);
+                        self.refresh_self_recent_matches();
                     }
                     if let Some(id) = self_riot_id {
                         self.self_riot_id = Some(id);
@@ -2583,6 +2866,7 @@ impl AppState {
                     matches,
                     rate_limited_secs,
                 } => {
+                    let mut refreshed_recent = false;
                     if loaded == total
                         && !matches.is_empty()
                         && self
@@ -2610,7 +2894,11 @@ impl AppState {
                         if updated {
                             self.recorded_matches =
                                 db.list_recorded_matches(200).unwrap_or_default();
+                            refreshed_recent = true;
                         }
+                    }
+                    if refreshed_recent {
+                        self.refresh_self_recent_matches();
                     }
                     if let Some(ins) = &mut self.inspector
                         && ins.puuid.eq_ignore_ascii_case(&puuid)
@@ -2882,6 +3170,7 @@ impl AppState {
                 RiotEvent::RecordedMatchesUpdated(list) => {
                     if !self.is_fixture_scene {
                         self.recorded_matches = list;
+                        self.refresh_self_recent_matches();
                         if self.history_filtered_matches.is_some()
                             || self.history_insights_tab
                             || self.history_sort != Default::default()
@@ -5113,9 +5402,33 @@ mod whisper_tests {
             op: SetOp::IsAnyOf,
         });
         assert!(
-            matches!(&s.history_rules[1],FilterRule::Queue{op:SetOp::IsNoneOf,queue_ids,..} if queue_ids==&["unrated"])
+            matches!(&s.history_rules[1], FilterRule::Queue { op: SetOp::IsNoneOf, queue_ids, .. } if queue_ids == &["competitive", "unrated"])
+        );
+        s.toggle_or_add_history_rule(FilterRule::Queue {
+            queue_ids: vec!["competitive".into()],
+            labels: vec!["Competitive".into()],
+            op: SetOp::IsAnyOf,
+        });
+        assert!(
+            matches!(&s.history_rules[1], FilterRule::Queue { op: SetOp::IsNoneOf, queue_ids, .. } if queue_ids == &["unrated"])
         );
         assert_eq!(s.history_rules.len(), 2);
+
+        // In-place update & rename of an existing saved view
+        s.history_popover_search = TextEdit::new("Practice v2");
+        s.update_history_view(0);
+        assert_eq!(s.settings.history_views.len(), 1);
+        assert_eq!(s.settings.history_views[0].name, "Practice v2");
+    }
+
+    #[test]
+    fn refresh_self_recent_matches_populates_menu_from_recorded_matches() {
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        s.recorded_matches = synthetic_recorded_matches();
+        s.self_puuid = s.recorded_matches.first().map(|m| m.self_puuid.clone());
+        s.refresh_self_recent_matches();
+        assert!(!s.self_recent_matches.is_empty());
+        assert!(s.self_recent_matches.len() <= 10);
     }
 
     #[test]

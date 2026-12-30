@@ -2004,7 +2004,14 @@ pub fn compile_match_filter(
               OR lower(m.self_riot_id) LIKE {pat} ESCAPE '\\' \
               OR lower(m.server_label) LIKE {pat} ESCAPE '\\' \
               OR (m.match_id,m.self_puuid) IN (SELECT rmp.match_id,rmp.self_puuid FROM recorded_match_players rmp
-                         WHERE rmp.role = 'Player' {privacy_cond} AND rmp.riot_id LIKE {pat} ESCAPE '\\'))"
+                         WHERE rmp.role = 'Player' {privacy_cond}
+                           AND (rmp.riot_id LIKE {pat} ESCAPE '\\'
+                                OR lower(rmp.player_puuid) LIKE {pat} ESCAPE '\\'
+                                OR rmp.player_puuid IN (
+                                    SELECT h.puuid FROM riot_id_history h
+                                    WHERE lower(h.game_name || '#' || h.tag_line) LIKE {pat} ESCAPE '\\'
+                                       OR lower(h.game_name) LIKE {pat} ESCAPE '\\'
+                                ))))"
         ));
     }
 
@@ -2555,11 +2562,13 @@ fn matches_in_memory(
             || rec.players.iter().any(|p| {
                 p.role == ParticipantRole::Player
                     && !(streamer_mode && p.incognito != Some(false))
-                    && p.riot_id
+                    && (p
+                        .riot_id
                         .as_deref()
                         .unwrap_or("")
                         .to_ascii_lowercase()
                         .contains(&q)
+                        || p.puuid.to_ascii_lowercase().contains(&q))
             });
         if !hit {
             return false;
