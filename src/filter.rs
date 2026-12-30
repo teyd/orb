@@ -226,6 +226,7 @@ pub enum FilterRule {
         op: CmpOp,
     },
     Overtime(bool),
+    DecidedTeamOnly,
 }
 
 impl FilterRule {
@@ -242,6 +243,7 @@ impl FilterRule {
             Self::Party { .. } => "Party",
             Self::Numeric { metric, .. } => metric.label(),
             Self::Overtime(_) => "Overtime",
+            Self::DecidedTeamOnly => "Scope",
         }
     }
 
@@ -258,6 +260,7 @@ impl FilterRule {
             Self::Dodge(_) => "is",
             Self::Numeric { op, .. } => op.op_label(),
             Self::Overtime(yes) => if *yes { "is" } else { "is not" },
+            Self::DecidedTeamOnly => "is",
         }
     }
 
@@ -292,6 +295,7 @@ impl FilterRule {
                 NumericMetric::Kills | NumericMetric::ScoreDiff => format!("{}", op.value() as i64),
             },
             Self::Overtime(_) => "26+ rounds".to_string(),
+            Self::DecidedTeamOnly => "Decided team games".to_string(),
         }
     }
 
@@ -307,6 +311,7 @@ impl FilterRule {
             Self::Dodge(d) => *d = d.cycle(),
             Self::Numeric { op, .. } => *op = op.toggle(),
             Self::Overtime(yes) => *yes = !*yes,
+            Self::DecidedTeamOnly => {}
             Self::Date(d) => {
                 *d = match d {
                     DateFilter::LastDays(1) => DateFilter::LastDays(7),
@@ -1527,6 +1532,9 @@ pub fn compile_match_filter(
                     b.push("(m.is_ffa = 0 AND m.ally_rounds IS NOT NULL AND m.enemy_rounds IS NOT NULL AND (m.ally_rounds + m.enemy_rounds) < 26)");
                 }
             }
+            FilterRule::DecidedTeamOnly => {
+                b.push("(m.finalized = 1 AND m.is_ffa = 0 AND m.outcome IN ('Win', 'Loss') AND m.self_team IN ('Blue', 'Red') AND NOT EXISTS (SELECT 1 FROM recorded_match_players rs WHERE rs.match_id = m.match_id AND rs.self_puuid = m.self_puuid AND rs.is_self = 1 AND rs.role != 'Player'))");
+            }
             _ => {}
         }
     }
@@ -1584,6 +1592,199 @@ pub fn filter_matches_in_memory<'a>(
     }
 
     (stats, out)
+}
+
+/// In-memory equivalent of `Storage::query_history_insights` for headless fixture scenes.
+pub fn compute_insights_in_memory(
+    matches: &[RecordedMatch],
+    query: &MatchFilterQuery,
+    catalog: &StaticCatalog,
+    streamer_mode: bool,
+) -> crate::models::HistoryInsights {
+    use crate::models::{
+        AgentInsight, HistoryInsights, MapInsight, ParticipantRole, TeammateInsight,
+    };
+    use std::collections::HashMap;
+
+    let (_, filtered) = filter_matches_in_memory(matches, query, catalog, streamer_mode);
+    let eligible: Vec<&RecordedMatch> = filtered
+        .into_iter()
+        .filter(|m| {
+            let self_non_player = m
+                .players
+                .iter()
+                .any(|p| p.is_self && p.role != ParticipantRole::Player);
+            m.finalized
+                && !m.is_ffa
+                && matches!(m.outcome, MatchOutcome::Win | MatchOutcome::Loss)
+                && matches!(m.self_team, TeamSide::Blue | TeamSide::Red)
+                && !self_non_player
+        })
+        .collect();
+
+    if eligible.is_empty() {
+        return HistoryInsights::default();
+    }
+
+    let mut map_acc: HashMap<String, (usize, usize, usize, f64, usize)> = HashMap::new();
+    let mut agent_acc: HashMap<String, (usize, usize, usize, f64, usize, f64, usize, f64, usize, f64, usize)> =
+        HashMap::new();
+    struct MateAcc {
+        latest_ts: i64,
+        name: String,
+        any_masked: bool,
+        games: usize,
+        wins: usize,
+        losses: usize,
+        duo_games: usize,
+        party_games: usize,
+        kd_sum: f64,
+        kd_cnt: usize,
+    }
+    let mut mate_acc: HashMap<String, MateAcc> = HashMap::new();
+
+    for m in &eligible {
+        let is_win = m.outcome == MatchOutcome::Win;
+        let kd = match (m.self_kills, m.self_deaths) {
+            (Some(k), Some(d)) => Some(k as f64 / d.max(1) as f64),
+            _ => None,
+        };
+        if !m.map_id.is_empty() {
+            let e = map_acc.entry(m.map_id.clone()).or_default();
+            e.0 += 1;
+            if is_win { e.1 += 1; } else { e.2 += 1; }
+            if let Some(v) = kd { e.3 += v; e.4 += 1; }
+        }
+        if !m.self_agent_id.is_empty() {
+            let e = agent_acc.entry(m.self_agent_id.clone()).or_default();
+            e.0 += 1;
+            if is_win { e.1 += 1; } else { e.2 += 1; }
+            if let Some(k) = m.self_kills { e.3 += k as f64; e.4 += 1; }
+            if let Some(d) = m.self_deaths { e.5 += d as f64; e.6 += 1; }
+            if let Some(a) = m.self_assists { e.7 += a as f64; e.8 += 1; }
+            if let Some(v) = kd { e.9 += v; e.10 += 1; }
+        }
+        let self_pid = m.players.iter().find(|p| p.is_self).and_then(|p| p.party_id.as_deref());
+        let self_party_sz = self_pid.map(|pid| {
+            m.players
+                .iter()
+                .filter(|p| p.role == ParticipantRole::Player && p.party_id.as_deref() == Some(pid))
+                .count()
+        });
+        for p in &m.players {
+            if p.is_self || p.role != ParticipantRole::Player || p.team != m.self_team || p.puuid.is_empty() {
+                continue;
+            }
+            let key = p.puuid.to_ascii_lowercase();
+            let riot_id = p.riot_id.as_deref().unwrap_or("").trim();
+            let masked = riot_id.is_empty() || p.incognito != Some(false);
+            let e = mate_acc.entry(key).or_insert_with(|| MateAcc {
+                latest_ts: i64::MIN,
+                name: String::new(),
+                any_masked: false,
+                games: 0,
+                wins: 0,
+                losses: 0,
+                duo_games: 0,
+                party_games: 0,
+                kd_sum: 0.0,
+                kd_cnt: 0,
+            });
+            if masked {
+                e.any_masked = true;
+            }
+            if !riot_id.is_empty() && m.started_at >= e.latest_ts {
+                e.latest_ts = m.started_at;
+                e.name = riot_id.to_string();
+            }
+            e.games += 1;
+            if is_win { e.wins += 1; } else { e.losses += 1; }
+            if let Some(v) = kd { e.kd_sum += v; e.kd_cnt += 1; }
+            if let (Some(spid), Some(apid)) = (self_pid, p.party_id.as_deref())
+                && !spid.is_empty()
+                && spid == apid
+            {
+                if self_party_sz == Some(2) {
+                    e.duo_games += 1;
+                } else if self_party_sz.is_some_and(|sz| sz > 2) {
+                    e.party_games += 1;
+                }
+            }
+        }
+    }
+
+    let mut maps: Vec<MapInsight> = map_acc
+        .into_iter()
+        .map(|(map_id, (games, wins, losses, kd_sum, kd_cnt))| MapInsight {
+            map_id,
+            games,
+            wins,
+            losses,
+            avg_kd: (kd_cnt > 0).then(|| kd_sum / kd_cnt as f64),
+        })
+        .collect();
+    maps.sort_by(|a, b| {
+        (b.games >= 3)
+            .cmp(&(a.games >= 3))
+            .then_with(|| (b.wins as f64 / b.games.max(1) as f64).total_cmp(&(a.wins as f64 / a.games.max(1) as f64)))
+            .then_with(|| b.games.cmp(&a.games))
+            .then_with(|| a.map_id.cmp(&b.map_id))
+    });
+
+    let mut agents: Vec<AgentInsight> = agent_acc
+        .into_iter()
+        .map(|(agent_id, (games, wins, losses, ks, kc, ds, dc, as_, ac, kds, kdc))| AgentInsight {
+            agent_id,
+            games,
+            wins,
+            losses,
+            avg_kills: (kc > 0).then(|| ks / kc as f64),
+            avg_deaths: (dc > 0).then(|| ds / dc as f64),
+            avg_assists: (ac > 0).then(|| as_ / ac as f64),
+            avg_kd: (kdc > 0).then(|| kds / kdc as f64),
+        })
+        .collect();
+    agents.sort_by(|a, b| {
+        (b.games >= 3)
+            .cmp(&(a.games >= 3))
+            .then_with(|| b.games.cmp(&a.games))
+            .then_with(|| (b.wins as f64 / b.games.max(1) as f64).total_cmp(&(a.wins as f64 / a.games.max(1) as f64)))
+            .then_with(|| a.agent_id.cmp(&b.agent_id))
+    });
+
+    let mut teammates: Vec<TeammateInsight> = mate_acc
+        .into_iter()
+        .filter_map(|(puuid, acc)| {
+            if acc.name.is_empty() || (streamer_mode && acc.any_masked) {
+                return None;
+            }
+            Some(TeammateInsight {
+                puuid,
+                display_name: acc.name,
+                games: acc.games,
+                wins: acc.wins,
+                losses: acc.losses,
+                duo_games: acc.duo_games,
+                party_games: acc.party_games,
+                avg_kd: (acc.kd_cnt > 0).then(|| acc.kd_sum / acc.kd_cnt as f64),
+            })
+        })
+        .collect();
+    teammates.sort_by(|a, b| {
+        (b.games >= 3)
+            .cmp(&(a.games >= 3))
+            .then_with(|| b.games.cmp(&a.games))
+            .then_with(|| (b.wins as f64 / b.games.max(1) as f64).total_cmp(&(a.wins as f64 / a.games.max(1) as f64)))
+            .then_with(|| a.display_name.cmp(&b.display_name))
+            .then_with(|| a.puuid.cmp(&b.puuid))
+    });
+
+    HistoryInsights {
+        decided_games: eligible.len(),
+        maps,
+        agents,
+        teammates,
+    }
 }
 
 fn matches_in_memory(
@@ -1663,6 +1864,17 @@ fn matches_in_memory(
                 (false, Some(a), Some(e)) => (a + e >= 26) == *yes,
                 _ => false,
             },
+            FilterRule::DecidedTeamOnly => {
+                let self_is_non_player = rec
+                    .players
+                    .iter()
+                    .any(|p| p.is_self && p.role != crate::models::ParticipantRole::Player);
+                rec.finalized
+                    && !rec.is_ffa
+                    && matches!(rec.outcome, MatchOutcome::Win | MatchOutcome::Loss)
+                    && matches!(rec.self_team, TeamSide::Blue | TeamSide::Red)
+                    && !self_is_non_player
+            }
             FilterRule::Party { op, buckets } => {
                 let self_pid = rec.players.iter().find(|p| p.is_self).and_then(|p| p.party_id.as_deref());
                 let size = self_pid.map(|pid| rec.players.iter().filter(|p| p.party_id.as_deref() == Some(pid)).count());

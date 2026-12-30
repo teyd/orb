@@ -200,6 +200,7 @@ impl Storage {
                 self_kills      INTEGER,
                 self_deaths     INTEGER,
                 self_assists    INTEGER,
+                self_rr_delta   INTEGER,
                 started_at      INTEGER NOT NULL,
                 finalized       INTEGER NOT NULL DEFAULT 0,
                 roster_json     TEXT NOT NULL DEFAULT '[]',
@@ -264,6 +265,7 @@ impl Storage {
             .query_row("PRAGMA user_version", [], |row| row.get(0))?;
         Self::ensure_supported_schema_version(observed)?;
         if observed == SCHEMA_VERSION {
+            self.ensure_rr_delta_column()?;
             self.conn.execute_batch("PRAGMA journal_mode = WAL;")?;
             return Ok(());
         }
@@ -296,6 +298,22 @@ impl Storage {
         // Enabling it only after commit means a failed upgrade leaves journal mode untouched;
         // rejecting a newer schema above also happens before any write.
         self.conn.execute_batch("PRAGMA journal_mode = WAL;")?;
+        self.ensure_rr_delta_column()?;
+        Ok(())
+    }
+
+    /// Idempotently add the nullable `self_rr_delta` column to existing Schema v3 databases
+    /// without bumping `user_version`.
+    fn ensure_rr_delta_column(&self) -> Result<()> {
+        let mut stmt = self.conn.prepare("PRAGMA table_info(recorded_matches)")?;
+        let has_col = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .any(|name| name.eq_ignore_ascii_case("self_rr_delta"));
+        if !has_col {
+            self.conn
+                .execute("ALTER TABLE recorded_matches ADD COLUMN self_rr_delta INTEGER", [])?;
+        }
         Ok(())
     }
 
@@ -1045,10 +1063,10 @@ impl Storage {
                 INSERT INTO recorded_matches (
                     match_id, self_puuid, self_riot_id, map_id, queue_id, server_label,
                     is_ffa, self_team, self_agent_id, outcome, ally_rounds, enemy_rounds,
-                    self_kills, self_deaths, self_assists, started_at, finalized, roster_json,
-                    self_party_size
+                    self_kills, self_deaths, self_assists, self_rr_delta, started_at, finalized,
+                    roster_json, self_party_size
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
                 ON CONFLICT(match_id, self_puuid) DO UPDATE SET
                     self_riot_id    = CASE WHEN excluded.self_riot_id != '' THEN excluded.self_riot_id ELSE recorded_matches.self_riot_id END,
                     map_id          = CASE WHEN excluded.map_id != '' THEN excluded.map_id ELSE recorded_matches.map_id END,
@@ -1063,6 +1081,7 @@ impl Storage {
                     self_kills      = COALESCE(excluded.self_kills, recorded_matches.self_kills),
                     self_deaths     = COALESCE(excluded.self_deaths, recorded_matches.self_deaths),
                     self_assists    = COALESCE(excluded.self_assists, recorded_matches.self_assists),
+                    self_rr_delta   = COALESCE(excluded.self_rr_delta, recorded_matches.self_rr_delta),
                     finalized       = MAX(recorded_matches.finalized, excluded.finalized),
                     roster_json     = CASE WHEN excluded.roster_json != '[]' THEN excluded.roster_json ELSE recorded_matches.roster_json END,
                     self_party_size = COALESCE(excluded.self_party_size, recorded_matches.self_party_size)
@@ -1080,6 +1099,7 @@ impl Storage {
                    OR (excluded.self_kills IS NOT NULL AND excluded.self_kills IS NOT recorded_matches.self_kills)
                    OR (excluded.self_deaths IS NOT NULL AND excluded.self_deaths IS NOT recorded_matches.self_deaths)
                    OR (excluded.self_assists IS NOT NULL AND excluded.self_assists IS NOT recorded_matches.self_assists)
+                   OR (excluded.self_rr_delta IS NOT NULL AND excluded.self_rr_delta IS NOT recorded_matches.self_rr_delta)
                    OR excluded.finalized > recorded_matches.finalized
                    OR (excluded.roster_json != '[]' AND excluded.roster_json != recorded_matches.roster_json)
                    OR (excluded.self_party_size IS NOT NULL AND excluded.self_party_size IS NOT recorded_matches.self_party_size))
@@ -1101,6 +1121,7 @@ impl Storage {
                 rec.self_kills.map(|v| v as i64),
                 rec.self_deaths.map(|v| v as i64),
                 rec.self_assists.map(|v| v as i64),
+                rec.self_rr_delta.map(|v| v as i64),
                 rec.started_at,
                 i32::from(rec.finalized),
                 roster_json,
@@ -1226,7 +1247,8 @@ impl Storage {
         let rows_sql = format!(
             "SELECT m.match_id, m.self_puuid, m.self_riot_id, m.map_id, m.queue_id, m.server_label,
                     m.is_ffa, m.self_team, m.self_agent_id, m.outcome, m.ally_rounds, m.enemy_rounds,
-                    m.self_kills, m.self_deaths, m.self_assists, m.started_at, m.finalized, m.roster_json
+                    m.self_kills, m.self_deaths, m.self_assists, m.self_rr_delta, m.started_at,
+                    m.finalized, m.roster_json
              FROM recorded_matches m
              WHERE {}
              ORDER BY m.started_at DESC, m.match_id ASC, m.self_puuid ASC
@@ -1241,7 +1263,7 @@ impl Storage {
         let rows = stmt.query_map(params_from_iter(page_params.iter()), |r| {
             let team_s: String = r.get(7)?;
             let outcome_s: String = r.get(9)?;
-            let roster_raw: String = r.get(17)?;
+            let roster_raw: String = r.get(18)?;
             let players: Vec<RecordedMatchPlayer> =
                 serde_json::from_str(&roster_raw).unwrap_or_default();
             Ok(RecordedMatch {
@@ -1270,8 +1292,9 @@ impl Storage {
                 self_kills: r.get::<_, Option<i64>>(12)?.map(|v| v as u32),
                 self_deaths: r.get::<_, Option<i64>>(13)?.map(|v| v as u32),
                 self_assists: r.get::<_, Option<i64>>(14)?.map(|v| v as u32),
-                started_at: r.get(15)?,
-                finalized: r.get::<_, i32>(16)? != 0,
+                self_rr_delta: r.get::<_, Option<i64>>(15)?.map(|v| v as i32),
+                started_at: r.get(16)?,
+                finalized: r.get::<_, i32>(17)? != 0,
                 players,
             })
         })?;
@@ -1283,12 +1306,262 @@ impl Storage {
         Ok((stats, out))
     }
 
+    /// Execute a local SQLite aggregation over the active History filter predicate (before page
+    /// limits) to power the Maps, Agents, and Played Together Insights view.
+    pub fn query_history_insights(
+        &self,
+        query: &crate::filter::MatchFilterQuery,
+        streamer_mode: bool,
+        now_ts: i64,
+    ) -> Result<crate::models::HistoryInsights> {
+        use crate::models::{AgentInsight, HistoryInsights, MapInsight, TeammateInsight};
+        let compiled = crate::filter::compile_match_filter(query, streamer_mode, now_ts);
+        let eligible_where = format!(
+            "({}) AND m.finalized = 1 AND m.is_ffa = 0 AND m.outcome IN ('Win', 'Loss') \
+             AND m.self_team IN ('Blue', 'Red') \
+             AND NOT EXISTS ( \
+                SELECT 1 FROM recorded_match_players rs \
+                WHERE rs.match_id = m.match_id AND rs.self_puuid = m.self_puuid \
+                  AND rs.is_self = 1 AND rs.role != 'Player' \
+             )",
+            compiled.where_sql
+        );
+
+        let decided_games: usize = self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM recorded_matches m WHERE {eligible_where}"),
+            params_from_iter(compiled.params.iter()),
+            |r| Ok(r.get::<_, i64>(0)?.max(0) as usize),
+        )?;
+
+        if decided_games == 0 {
+            return Ok(HistoryInsights::default());
+        }
+
+        // 1. Maps breakdown
+        let mut map_stmt = self.conn.prepare(&format!(
+            "SELECT
+                m.map_id,
+                COUNT(*) AS games,
+                SUM(CASE WHEN m.outcome = 'Win' THEN 1 ELSE 0 END) AS wins,
+                SUM(CASE WHEN m.outcome = 'Loss' THEN 1 ELSE 0 END) AS losses,
+                AVG(CASE WHEN m.self_kills IS NOT NULL AND m.self_deaths IS NOT NULL
+                    THEN CAST(m.self_kills AS REAL) / MAX(1, m.self_deaths) END) AS avg_kd
+             FROM recorded_matches m
+             WHERE {eligible_where} AND m.map_id != ''
+             GROUP BY m.map_id"
+        ))?;
+        let mut maps: Vec<MapInsight> = map_stmt
+            .query_map(params_from_iter(compiled.params.iter()), |r| {
+                Ok(MapInsight {
+                    map_id: r.get(0)?,
+                    games: r.get::<_, i64>(1)?.max(0) as usize,
+                    wins: r.get::<_, i64>(2)?.max(0) as usize,
+                    losses: r.get::<_, i64>(3)?.max(0) as usize,
+                    avg_kd: r.get(4)?,
+                })
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        maps.sort_by(|a, b| {
+            let a_big = a.games >= 3;
+            let b_big = b.games >= 3;
+            b_big
+                .cmp(&a_big)
+                .then_with(|| {
+                    let awr = a.wins as f64 / a.games.max(1) as f64;
+                    let bwr = b.wins as f64 / b.games.max(1) as f64;
+                    bwr.total_cmp(&awr)
+                })
+                .then_with(|| b.games.cmp(&a.games))
+                .then_with(|| a.map_id.cmp(&b.map_id))
+        });
+
+        // 2. Agents breakdown
+        let mut agent_stmt = self.conn.prepare(&format!(
+            "SELECT
+                m.self_agent_id,
+                COUNT(*) AS games,
+                SUM(CASE WHEN m.outcome = 'Win' THEN 1 ELSE 0 END) AS wins,
+                SUM(CASE WHEN m.outcome = 'Loss' THEN 1 ELSE 0 END) AS losses,
+                AVG(CAST(m.self_kills AS REAL)) AS avg_k,
+                AVG(CAST(m.self_deaths AS REAL)) AS avg_d,
+                AVG(CAST(m.self_assists AS REAL)) AS avg_a,
+                AVG(CASE WHEN m.self_kills IS NOT NULL AND m.self_deaths IS NOT NULL
+                    THEN CAST(m.self_kills AS REAL) / MAX(1, m.self_deaths) END) AS avg_kd
+             FROM recorded_matches m
+             WHERE {eligible_where} AND m.self_agent_id != ''
+             GROUP BY m.self_agent_id"
+        ))?;
+        let mut agents: Vec<AgentInsight> = agent_stmt
+            .query_map(params_from_iter(compiled.params.iter()), |r| {
+                Ok(AgentInsight {
+                    agent_id: r.get(0)?,
+                    games: r.get::<_, i64>(1)?.max(0) as usize,
+                    wins: r.get::<_, i64>(2)?.max(0) as usize,
+                    losses: r.get::<_, i64>(3)?.max(0) as usize,
+                    avg_kills: r.get(4)?,
+                    avg_deaths: r.get(5)?,
+                    avg_assists: r.get(6)?,
+                    avg_kd: r.get(7)?,
+                })
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        agents.sort_by(|a, b| {
+            let a_big = a.games >= 3;
+            let b_big = b.games >= 3;
+            b_big
+                .cmp(&a_big)
+                .then_with(|| b.games.cmp(&a.games))
+                .then_with(|| {
+                    let awr = a.wins as f64 / a.games.max(1) as f64;
+                    let bwr = b.wins as f64 / b.games.max(1) as f64;
+                    bwr.total_cmp(&awr)
+                })
+                .then_with(|| a.agent_id.cmp(&b.agent_id))
+        });
+
+        // 3. Teammates ("Played together") — privacy projected BEFORE grouping.
+        let mut mate_stmt = self.conn.prepare(&format!(
+            "SELECT
+                lower(rmp.player_puuid),
+                rmp.riot_id,
+                rmp.incognito,
+                m.outcome,
+                m.started_at,
+                m.self_kills,
+                m.self_deaths,
+                rmp.party_id,
+                (SELECT rs.party_id FROM recorded_match_players rs
+                 WHERE rs.match_id = m.match_id AND rs.self_puuid = m.self_puuid AND rs.is_self = 1 LIMIT 1) AS self_party_id,
+                m.self_party_size
+             FROM recorded_matches m
+             JOIN recorded_match_players rmp
+               ON rmp.match_id = m.match_id AND rmp.self_puuid = m.self_puuid
+             WHERE {eligible_where}
+               AND rmp.is_ally = 1 AND rmp.is_self = 0 AND rmp.role = 'Player'
+               AND rmp.player_puuid != '' AND rmp.team = m.self_team"
+        ))?;
+
+        struct MateAcc {
+            latest_ts: i64,
+            display_name: String,
+            any_masked_or_unknown: bool,
+            games: usize,
+            wins: usize,
+            losses: usize,
+            duo_games: usize,
+            party_games: usize,
+            kd_sum: f64,
+            kd_count: usize,
+        }
+        let mut by_puuid: std::collections::HashMap<String, MateAcc> = std::collections::HashMap::new();
+        let mate_rows = mate_stmt.query_map(params_from_iter(compiled.params.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i32>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, Option<i64>>(5)?,
+                r.get::<_, Option<i64>>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, Option<String>>(8)?,
+                r.get::<_, Option<i64>>(9)?,
+            ))
+        })?;
+        for row in mate_rows.flatten() {
+            let (puuid, riot_id, incognito, outcome, started_at, sk, sd, ally_pid, self_pid, party_sz) = row;
+            let masked_now = riot_id.trim().is_empty() || incognito != Some(0);
+            let entry = by_puuid.entry(puuid).or_insert_with(|| MateAcc {
+                latest_ts: i64::MIN,
+                display_name: String::new(),
+                any_masked_or_unknown: false,
+                games: 0,
+                wins: 0,
+                losses: 0,
+                duo_games: 0,
+                party_games: 0,
+                kd_sum: 0.0,
+                kd_count: 0,
+            });
+            if masked_now {
+                entry.any_masked_or_unknown = true;
+            }
+            if !riot_id.trim().is_empty() && started_at >= entry.latest_ts {
+                entry.latest_ts = started_at;
+                entry.display_name = riot_id;
+            }
+            entry.games += 1;
+            if outcome == "Win" {
+                entry.wins += 1;
+            } else if outcome == "Loss" {
+                entry.losses += 1;
+            }
+            if let (Some(k), Some(d)) = (sk, sd) {
+                entry.kd_sum += k as f64 / d.max(1) as f64;
+                entry.kd_count += 1;
+            }
+            if !ally_pid.is_empty() && self_pid.as_deref() == Some(ally_pid.as_str()) {
+                if party_sz == Some(2) {
+                    entry.duo_games += 1;
+                } else if party_sz.is_some_and(|sz| sz > 2) {
+                    entry.party_games += 1;
+                }
+            }
+        }
+
+        let mut teammates: Vec<TeammateInsight> = by_puuid
+            .into_iter()
+            .filter_map(|(puuid, acc)| {
+                if acc.display_name.is_empty() {
+                    return None;
+                }
+                if streamer_mode && acc.any_masked_or_unknown {
+                    return None;
+                }
+                Some(TeammateInsight {
+                    puuid,
+                    display_name: acc.display_name,
+                    games: acc.games,
+                    wins: acc.wins,
+                    losses: acc.losses,
+                    duo_games: acc.duo_games,
+                    party_games: acc.party_games,
+                    avg_kd: (acc.kd_count > 0).then(|| acc.kd_sum / acc.kd_count as f64),
+                })
+            })
+            .collect();
+        teammates.sort_by(|a, b| {
+            let a_big = a.games >= 3;
+            let b_big = b.games >= 3;
+            b_big
+                .cmp(&a_big)
+                .then_with(|| b.games.cmp(&a.games))
+                .then_with(|| {
+                    let awr = a.wins as f64 / a.games.max(1) as f64;
+                    let bwr = b.wins as f64 / b.games.max(1) as f64;
+                    bwr.total_cmp(&awr)
+                })
+                .then_with(|| a.display_name.cmp(&b.display_name))
+                .then_with(|| a.puuid.cmp(&b.puuid))
+        });
+
+        Ok(HistoryInsights {
+            decided_games,
+            maps,
+            agents,
+            teammates,
+        })
+    }
+
     pub fn list_recorded_matches(&self, limit: usize) -> Result<Vec<RecordedMatch>> {
         let mut stmt = self.conn.prepare_cached(
             "
             SELECT match_id, self_puuid, self_riot_id, map_id, queue_id, server_label,
                    is_ffa, self_team, self_agent_id, outcome, ally_rounds, enemy_rounds,
-                   self_kills, self_deaths, self_assists, started_at, finalized, roster_json
+                   self_kills, self_deaths, self_assists, self_rr_delta, started_at, finalized,
+                   roster_json
             FROM recorded_matches
             ORDER BY started_at DESC, match_id ASC, self_puuid ASC
             LIMIT ?1
@@ -1297,7 +1570,7 @@ impl Storage {
         let rows = stmt.query_map(params![limit as i64], |r| {
             let team_s: String = r.get(7)?;
             let outcome_s: String = r.get(9)?;
-            let roster_raw: String = r.get(17)?;
+            let roster_raw: String = r.get(18)?;
             let players: Vec<RecordedMatchPlayer> =
                 serde_json::from_str(&roster_raw).unwrap_or_default();
             Ok(RecordedMatch {
@@ -1326,8 +1599,9 @@ impl Storage {
                 self_kills: r.get::<_, Option<i64>>(12)?.map(|v| v as u32),
                 self_deaths: r.get::<_, Option<i64>>(13)?.map(|v| v as u32),
                 self_assists: r.get::<_, Option<i64>>(14)?.map(|v| v as u32),
-                started_at: r.get(15)?,
-                finalized: r.get::<_, i32>(16)? != 0,
+                self_rr_delta: r.get::<_, Option<i64>>(15)?.map(|v| v as i32),
+                started_at: r.get(16)?,
+                finalized: r.get::<_, i32>(17)? != 0,
                 players,
             })
         })?;
@@ -1517,6 +1791,7 @@ mod tests {
             self_kills: None,
             self_deaths: None,
             self_assists: None,
+            self_rr_delta: None,
             started_at: 1_766_900_000,
             finalized: false,
             players: Vec::new(),

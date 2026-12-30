@@ -78,6 +78,7 @@ fn sample_match(
         self_kills: Some(kills),
         self_deaths: Some(12),
         self_assists: Some(5),
+        self_rr_delta: None,
         started_at: 1_760_000_000,
         finalized: true,
         players: vec![

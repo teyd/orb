@@ -1020,6 +1020,7 @@ fn base_recorded_match(ds: &Dataset) -> RecordedMatch {
         self_kills: Some(20),
         self_deaths: Some(14),
         self_assists: Some(6),
+        self_rr_delta: None,
         started_at: 1_800_000_000,
         finalized: true,
         players: build_recorded_match_players(ds, 0),

@@ -133,6 +133,7 @@ fn seed_unfinalized_match(storage: &mut Storage, match_id: &str, self_puuid: &st
         self_kills: None,
         self_deaths: None,
         self_assists: None,
+        self_rr_delta: None,
         started_at: 1_735_500_000,
         finalized: false,
         players: vec![RecordedMatchPlayer {

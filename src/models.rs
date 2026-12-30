@@ -1065,9 +1065,193 @@ pub struct RecordedMatch {
     pub self_kills: Option<u32>,
     pub self_deaths: Option<u32>,
     pub self_assists: Option<u32>,
+    #[serde(default)]
+    pub self_rr_delta: Option<i32>,
     pub started_at: i64,
     pub finalized: bool,
     pub players: Vec<RecordedMatchPlayer>,
+}
+
+/// Active account restriction or queue penalty from `GET /restrictions/v3/penalties`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountPenalty {
+    pub id: String,
+    pub reason: String,
+    pub label: String,
+    pub is_queue_restriction: bool,
+    pub is_indefinite: bool,
+    /// Unix epoch seconds when the restriction expires (`None` if indefinite or unavailable).
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FriendRequestDirection {
+    Incoming,
+    Outgoing,
+}
+
+/// Local Riot Client friend request from `/chat/v4/friendrequests`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FriendRequest {
+    pub pid: String,
+    pub puuid: String,
+    pub game_name: String,
+    pub tag_line: String,
+    pub direction: FriendRequestDirection,
+}
+
+impl FriendRequest {
+    pub fn riot_id(&self) -> String {
+        if self.tag_line.is_empty() {
+            self.game_name.clone()
+        } else {
+            format!("{}#{}", self.game_name, self.tag_line)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PartyAccessibility {
+    Open,
+    Closed,
+}
+
+impl PartyAccessibility {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::Closed => "Closed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartyMember {
+    pub puuid: String,
+    pub riot_id: Option<String>,
+    pub is_self: bool,
+    pub is_leader: bool,
+    pub is_ready: Option<bool>,
+    pub incognito: Option<bool>,
+}
+
+/// Live party snapshot from `/parties/v1/parties/{party_id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartyState {
+    pub party_id: String,
+    pub accessibility: Option<PartyAccessibility>,
+    pub queue_id: String,
+    pub max_size: Option<usize>,
+    pub invite_code: Option<String>,
+    pub can_manage: bool,
+    pub members: Vec<PartyMember>,
+}
+
+impl PartyState {
+    pub fn ready_count(&self) -> usize {
+        self.members.iter().filter(|m| m.is_ready == Some(true)).count()
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.max_size.is_some_and(|max| self.members.len() >= max)
+    }
+}
+
+/// Local SQLite aggregated map insight row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapInsight {
+    pub map_id: String,
+    pub games: usize,
+    pub wins: usize,
+    pub losses: usize,
+    pub avg_kd: Option<f64>,
+}
+
+impl MapInsight {
+    pub fn win_rate_frac(&self) -> f32 {
+        if self.games == 0 {
+            0.0
+        } else {
+            (self.wins as f64 / self.games as f64).clamp(0.0, 1.0) as f32
+        }
+    }
+
+    pub fn win_rate_pct(&self) -> u32 {
+        if self.games == 0 {
+            0
+        } else {
+            ((self.wins as f64 / self.games as f64) * 100.0).round() as u32
+        }
+    }
+}
+
+/// Local SQLite aggregated agent insight row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentInsight {
+    pub agent_id: String,
+    pub games: usize,
+    pub wins: usize,
+    pub losses: usize,
+    pub avg_kills: Option<f64>,
+    pub avg_deaths: Option<f64>,
+    pub avg_assists: Option<f64>,
+    pub avg_kd: Option<f64>,
+}
+
+impl AgentInsight {
+    pub fn win_rate_pct(&self) -> u32 {
+        if self.games == 0 {
+            0
+        } else {
+            ((self.wins as f64 / self.games as f64) * 100.0).round() as u32
+        }
+    }
+}
+
+/// Local SQLite aggregated teammate ("Played together") insight row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TeammateInsight {
+    pub puuid: String,
+    pub display_name: String,
+    pub games: usize,
+    pub wins: usize,
+    pub losses: usize,
+    pub duo_games: usize,
+    pub party_games: usize,
+    pub avg_kd: Option<f64>,
+}
+
+impl TeammateInsight {
+    pub fn win_rate_pct(&self) -> u32 {
+        if self.games == 0 {
+            0
+        } else {
+            ((self.wins as f64 / self.games as f64) * 100.0).round() as u32
+        }
+    }
+
+    pub fn context_label(&self) -> String {
+        if self.duo_games > 0 {
+            if self.duo_games == 1 {
+                "1 duo game".to_string()
+            } else {
+                format!("{} duo games", self.duo_games)
+            }
+        } else if self.party_games > 0 {
+            format!("{} in party", self.party_games)
+        } else {
+            "Ally".to_string()
+        }
+    }
+}
+
+/// Full local SQLite insights snapshot for the active Match History filter predicate.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HistoryInsights {
+    pub decided_games: usize,
+    pub maps: Vec<MapInsight>,
+    pub agents: Vec<AgentInsight>,
+    pub teammates: Vec<TeammateInsight>,
 }
 
 #[cfg(test)]
