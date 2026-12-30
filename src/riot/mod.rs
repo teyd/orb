@@ -322,6 +322,8 @@ pub enum RiotEvent {
     ShopLimited,
     ShopRetryReady,
     ShopRefreshReady,
+    ShopExpired,
+    SocialChanged,
     FriendsLoaded(Vec<FriendEntry>),
     FriendsFailed,
     FriendsStopped,
@@ -329,6 +331,12 @@ pub enum RiotEvent {
     WhisperLoaded {
         cid: String,
         messages: Vec<WhisperMessage>,
+    },
+    WhisperLoadFailed {
+        cid: String,
+    },
+    WhisperSent {
+        cid: String,
     },
     WhisperMessageReceived(WhisperMessage),
     WhisperSendFailed {
@@ -803,6 +811,282 @@ async fn execute_roster_block(
     }
 }
 
+const SHOP_EXPIRY_BUFFER_SECS: u64 = 2;
+const STATIC_SYNC_MIN_RETRY_GAP: Duration = Duration::from_secs(300);
+const STATIC_SYNC_RECONNECT_MAX_AGE: Duration = Duration::from_secs(30 * 60);
+
+const LOCAL_WS_TOPICS: &[&str] = &[
+    "OnJsonApiEvent_chat_v4_presences",
+    "OnJsonApiEvent_chat_v4_friends",
+    "OnJsonApiEvent_chat_v4_friendrequests",
+    "OnJsonApiEvent_chat_v4_blocked",
+    "OnJsonApiEvent_chat_v6_messages",
+    "OnJsonApiEvent_riot-messaging-service_v1_message",
+    "OnJsonApiEvent_rnet-lifecycle_v1_product-context-phase",
+];
+
+fn dev_sync_logging_enabled() -> bool {
+    cfg!(debug_assertions) || crate::runtime::is_dev()
+}
+
+fn replace_task(
+    slot: &mut Option<tokio::task::AbortHandle>,
+    handle: tokio::task::AbortHandle,
+    kind: &'static str,
+) {
+    if let Some(prev) = slot.replace(handle) {
+        prev.abort();
+        if dev_sync_logging_enabled() {
+            debug!(target: "orb::riot", kind, "sync: cancelled superseded read task");
+        }
+    }
+}
+
+fn next_shop_expiry_delay(shop: &ShopSnapshot) -> Option<Duration> {
+    let min_secs = [
+        Some(shop.daily_remaining_secs),
+        shop.featured_bundle.as_ref().map(|b| b.remaining_secs),
+        shop.night_market_remaining_secs,
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|&secs| secs > 0)
+    .min()?;
+    Some(Duration::from_secs(
+        (min_secs as u64).saturating_add(SHOP_EXPIRY_BUFFER_SECS),
+    ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StaticSyncReason {
+    Startup,
+    Manual,
+    IncompleteCatalog,
+    PatchDetected,
+    ReconnectStale,
+}
+
+impl StaticSyncReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Startup => "startup",
+            Self::Manual => "manual",
+            Self::IncompleteCatalog => "incomplete_catalog",
+            Self::PatchDetected => "patch_detected",
+            Self::ReconnectStale => "reconnect_stale",
+        }
+    }
+}
+
+fn silent_static_sync_reason(
+    catalog: &StaticCatalog,
+    client_version: Option<&str>,
+    is_reconnect: bool,
+    last_attempt: Option<Instant>,
+    last_success: Option<Instant>,
+    now: Instant,
+) -> Option<StaticSyncReason> {
+    if let Some(prev) = last_attempt
+        && now.saturating_duration_since(prev) < STATIC_SYNC_MIN_RETRY_GAP
+    {
+        return None;
+    }
+    if catalog.manifest_id.is_empty()
+        || catalog.agents.is_empty()
+        || catalog.tiers.is_empty()
+        || catalog.skin_levels.is_empty()
+    {
+        return Some(StaticSyncReason::IncompleteCatalog);
+    }
+    if let Some(ver) = client_version.map(str::trim).filter(|s| !s.is_empty())
+        && !catalog.riot_client_version.eq_ignore_ascii_case(ver)
+    {
+        return Some(StaticSyncReason::PatchDetected);
+    }
+    if is_reconnect
+        && last_success
+            .is_none_or(|ts| now.saturating_duration_since(ts) >= STATIC_SYNC_RECONNECT_MAX_AGE)
+    {
+        return Some(StaticSyncReason::ReconnectStale);
+    }
+    None
+}
+
+fn spawn_static_catalog_sync(
+    http: reqwest::Client,
+    existing: StaticCatalog,
+    reason: StaticSyncReason,
+    tx: mpsc::UnboundedSender<(
+        Result<(StaticCatalog, bool), static_data::StaticDataError>,
+        StaticSyncReason,
+    )>,
+) {
+    if dev_sync_logging_enabled() {
+        debug!(
+            target: "orb::riot",
+            reason = reason.as_str(),
+            manifest = %existing.manifest_id,
+            "sync: starting static catalog check"
+        );
+    }
+    tokio::spawn(async move {
+        let prev = (!existing.manifest_id.is_empty()).then_some(&existing);
+        let res = sync_static_catalog(&http, prev).await;
+        let _ = tx.send((res, reason));
+    });
+}
+
+async fn load_whisper_event(
+    client: Result<LocalRiotClient, local::LocalError>,
+    cid: String,
+    self_puuid: &str,
+) -> RiotEvent {
+    match client {
+        Ok(local) => match local.fetch_whisper_messages(&cid).await {
+            Ok(msgs) => {
+                let mapped = map_whisper_messages(msgs, self_puuid);
+                if dev_sync_logging_enabled() {
+                    debug!(
+                        target: "orb::riot",
+                        count = mapped.len(),
+                        "sync: whisper history loaded"
+                    );
+                }
+                RiotEvent::WhisperLoaded {
+                    cid,
+                    messages: mapped,
+                }
+            }
+            Err(err) => {
+                if dev_sync_logging_enabled() {
+                    debug!(
+                        target: "orb::riot",
+                        error = %err,
+                        "sync: whisper history load failed"
+                    );
+                }
+                RiotEvent::WhisperLoadFailed { cid }
+            }
+        },
+        Err(err) => {
+            if dev_sync_logging_enabled() {
+                debug!(
+                    target: "orb::riot",
+                    error = %err,
+                    "sync: whisper history unavailable (no local client)"
+                );
+            }
+            RiotEvent::WhisperLoadFailed { cid }
+        }
+    }
+}
+
+async fn send_whisper_event(
+    client: Result<LocalRiotClient, local::LocalError>,
+    cid: String,
+    body: String,
+) -> RiotEvent {
+    match client {
+        Ok(local) => match local.send_whisper_message(&cid, &body).await {
+            Ok(()) => {
+                if dev_sync_logging_enabled() {
+                    debug!(target: "orb::riot", "sync: whisper sent");
+                }
+                RiotEvent::WhisperSent { cid }
+            }
+            Err(err) => {
+                if dev_sync_logging_enabled() {
+                    debug!(
+                        target: "orb::riot",
+                        error = %err,
+                        "sync: whisper send failed"
+                    );
+                }
+                RiotEvent::WhisperSendFailed {
+                    cid,
+                    body,
+                    error: format!("Couldn’t send message ({err})"),
+                }
+            }
+        },
+        Err(_) => {
+            if dev_sync_logging_enabled() {
+                debug!(
+                    target: "orb::riot",
+                    "sync: whisper send failed (Riot Client chat unavailable)"
+                );
+            }
+            RiotEvent::WhisperSendFailed {
+                cid,
+                body,
+                error: "Riot Client chat is unavailable.".into(),
+            }
+        }
+    }
+}
+
+fn valid_ws_event_type(payload: &serde_json::Value) -> bool {
+    match payload.get("eventType").and_then(|v| v.as_str()) {
+        Some(t) => {
+            t.eq_ignore_ascii_case("Create")
+                || t.eq_ignore_ascii_case("Update")
+                || t.eq_ignore_ascii_case("Delete")
+        }
+        None => true,
+    }
+}
+
+fn has_nonempty_list_or_identity(data: &serde_json::Value, list_keys: &[&str]) -> bool {
+    for key in list_keys {
+        if let Some(arr) = data.get(*key).and_then(|v| v.as_array()) {
+            return !arr.is_empty();
+        }
+    }
+    data.get("puuid")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty())
+        || data
+            .get("pid")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn classify_ws_social_change(
+    topic: &str,
+    payload: &serde_json::Value,
+    self_puuid: &str,
+) -> Option<&'static str> {
+    if !valid_ws_event_type(payload) {
+        return None;
+    }
+    let data = payload.get("data")?;
+    match topic {
+        "OnJsonApiEvent_chat_v4_presences" => {
+            let presences = data.get("presences")?.as_array()?;
+            let has_nonself = presences.iter().any(|p| {
+                p.get("puuid")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .is_some_and(|puuid| {
+                        !puuid.is_empty() && !puuid.eq_ignore_ascii_case(self_puuid)
+                    })
+            });
+            has_nonself.then_some("presence")
+        }
+        "OnJsonApiEvent_chat_v4_friends" => {
+            has_nonempty_list_or_identity(data, &["friends"]).then_some("friends")
+        }
+        "OnJsonApiEvent_chat_v4_friendrequests" => {
+            has_nonempty_list_or_identity(data, &["requests"]).then_some("friend_requests")
+        }
+        "OnJsonApiEvent_chat_v4_blocked" => {
+            has_nonempty_list_or_identity(data, &["blocked", "blocked_players", "players"])
+                .then_some("blocklist")
+        }
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_service_loop(
     storage: Arc<Mutex<Storage>>,
@@ -853,7 +1137,16 @@ async fn run_service_loop(
     let _cfg_watcher = start_config_watcher(cfg_tx);
 
     let mut inspection: Option<tokio::task::AbortHandle> = None;
+    let mut whisper_read: Option<tokio::task::AbortHandle> = None;
+    let mut friends_read: Option<tokio::task::AbortHandle> = None;
+    let mut friend_requests_read: Option<tokio::task::AbortHandle> = None;
+    let mut blocklist_read: Option<tokio::task::AbortHandle> = None;
+    let mut shop_read: Option<tokio::task::AbortHandle> = None;
+    let mut party_read: Option<tokio::task::AbortHandle> = None;
+    let mut penalties_read: Option<tokio::task::AbortHandle> = None;
     let mut session_tasks = tokio::task::JoinSet::<()>::new();
+    let mut session_gen: u64 = 0;
+    let mut has_connected_before = false;
     let mut active_local: Option<LocalRiotClient> = None;
     let mut reset_session = false;
     let mut auth_wait_logged = false;
@@ -867,6 +1160,24 @@ async fn run_service_loop(
     let rate_limiter = SharedRateLimiter::new();
     let mut cleared_deadline = 0;
     let match_deduper = MatchInFlightDeduper::default();
+
+    // Shop offer expiry timer owned by the service loop so new shop loads replace it and
+    // session resets cancel it cleanly.
+    let (shop_expiry_tx, mut shop_expiry_rx) =
+        mpsc::unbounded_channel::<(u64, Option<Duration>)>();
+    let mut shop_expiry_armed = false;
+    let shop_expiry_sleep = tokio::time::sleep(Duration::from_secs(3600));
+    tokio::pin!(shop_expiry_sleep);
+
+    // Non-blocking static catalog sync channel (startup, manual refresh, and silent reconnect/patch).
+    let (catalog_sync_tx, mut catalog_sync_rx) = mpsc::unbounded_channel::<(
+        Result<(StaticCatalog, bool), static_data::StaticDataError>,
+        StaticSyncReason,
+    )>();
+    let mut catalog_sync_in_flight = false;
+    let mut catalog_manual_pending = false;
+    let mut last_catalog_sync_attempt: Option<Instant> = None;
+    let mut last_catalog_sync_success: Option<Instant> = None;
 
     // Schedule one-shot background static catalog check 1.2s after boot so Frame 1 and local
     // Riot Client detection are never delayed by remote HTTPS or TLS root loading.
@@ -907,7 +1218,17 @@ async fn run_service_loop(
 
     loop {
         if reset_session {
+            session_gen = session_gen.wrapping_add(1);
             session_tasks.shutdown().await;
+            inspection = None;
+            whisper_read = None;
+            friends_read = None;
+            friend_requests_read = None;
+            blocklist_read = None;
+            shop_read = None;
+            party_read = None;
+            penalties_read = None;
+            shop_expiry_armed = false;
             active_local = None;
             active_auth = None;
             valorant_active = false;
@@ -922,6 +1243,13 @@ async fn run_service_loop(
             } else {
                 CaptureDisconnectReason::AuthExpired
             };
+            if dev_sync_logging_enabled() {
+                debug!(
+                    target: "orb::riot",
+                    session_gen,
+                    "sync: session reset complete; all in-flight reads and timers cancelled"
+                );
+            }
             record_session_disconnect(&mut current_phase, reason, &dev_capture, &events, &waker);
         }
         // Attempt auto-auth whenever disconnected.
@@ -933,9 +1261,52 @@ async fn run_service_loop(
         {
             match bootstrap_session(&local, &remote, &catalog).await {
                 Ok(BootstrapResult::RiotClientOnly { puuid, alias }) => {
+                    if last_active_puuid
+                        .as_deref()
+                        .is_some_and(|prev| !prev.eq_ignore_ascii_case(&puuid))
+                    {
+                        session_gen = session_gen.wrapping_add(1);
+                        session_tasks.shutdown().await;
+                        inspection = None;
+                        whisper_read = None;
+                        friends_read = None;
+                        friend_requests_read = None;
+                        blocklist_read = None;
+                        shop_read = None;
+                        party_read = None;
+                        penalties_read = None;
+                        shop_expiry_armed = false;
+                        if dev_sync_logging_enabled() {
+                            debug!(
+                                target: "orb::riot",
+                                session_gen,
+                                "sync: account changed in RiotClientOnly; cancelled stale reads"
+                            );
+                        }
+                    }
                     pending_switch = None;
                     valorant_active = false;
                     last_active_puuid = Some(puuid.clone());
+                    if !catalog_sync_in_flight
+                        && let Some(reason) = silent_static_sync_reason(
+                            &catalog,
+                            None,
+                            has_connected_before,
+                            last_catalog_sync_attempt,
+                            last_catalog_sync_success,
+                            Instant::now(),
+                        )
+                    {
+                        catalog_sync_done = true;
+                        catalog_sync_in_flight = true;
+                        last_catalog_sync_attempt = Some(Instant::now());
+                        spawn_static_catalog_sync(
+                            remote.http().clone(),
+                            catalog.clone(),
+                            reason,
+                            catalog_sync_tx.clone(),
+                        );
+                    }
                     if !isolated
                         && account_manager_enabled
                         && let Ok(raw) = platform::snapshot_riot_private_settings(Some(&puuid))
@@ -978,11 +1349,44 @@ async fn run_service_loop(
                     valorant_active: initial_valorant_active,
                 }) => {
                     let auth = *auth;
+                    let is_reconnect = has_connected_before;
+                    has_connected_before = true;
+                    session_gen = session_gen.wrapping_add(1);
                     pending_switch = None;
                     last_active_puuid = Some(auth.self_puuid.clone());
                     auth_wait_logged = false;
                     valorant_active = initial_valorant_active;
                     info!("connected to local Riot Client & VALORANT session");
+                    if dev_sync_logging_enabled() {
+                        debug!(
+                            target: "orb::riot",
+                            session_gen,
+                            is_reconnect,
+                            valorant_active,
+                            phase = initial_phase.label(),
+                            "sync: session connected"
+                        );
+                    }
+                    if !catalog_sync_in_flight
+                        && let Some(reason) = silent_static_sync_reason(
+                            &catalog,
+                            Some(&auth.client_version),
+                            is_reconnect,
+                            last_catalog_sync_attempt,
+                            last_catalog_sync_success,
+                            Instant::now(),
+                        )
+                    {
+                        catalog_sync_done = true;
+                        catalog_sync_in_flight = true;
+                        last_catalog_sync_attempt = Some(Instant::now());
+                        spawn_static_catalog_sync(
+                            remote.http().clone(),
+                            catalog.clone(),
+                            reason,
+                            catalog_sync_tx.clone(),
+                        );
+                    }
                     seasons = season_meta;
                     dev_capture.record_phase_transition(
                         current_phase.label(),
@@ -1404,22 +1808,29 @@ async fn run_service_loop(
                         });
                     }
                     RiotCommand::RefreshStaticData => {
-                        let Some(remote) = get_remote(&mut remote_slot) else { continue };
-                        match sync_static_catalog(remote.http(), (!catalog.manifest_id.is_empty()).then_some(&catalog)).await {
-                            Ok((new_cat, refreshed)) => {
-                                if refreshed
-                                    && let Ok(json) = serde_json::to_string(&new_cat)
-                                    && let Ok(db) = storage.lock()
-                                {
-                                    let _ = db.put_static_cache("catalog_v3", &new_cat.manifest_id, &json, new_cat.updated_at);
-                                }
-                                catalog = new_cat;
-                                push_event(&events, &waker, RiotEvent::StaticCatalogUpdated { catalog: catalog.clone(), refreshed });
-                            }
-                            Err(e) => {
-                                push_event(&events, &waker, RiotEvent::StatusMessage(format!("Static refresh failed: {e}")));
-                            }
+                        let Some(remote) = get_remote(&mut remote_slot) else {
+                            push_event(
+                                &events,
+                                &waker,
+                                RiotEvent::StatusMessage(
+                                    "Static refresh failed: network client unavailable".into(),
+                                ),
+                            );
+                            continue;
+                        };
+                        if catalog_sync_in_flight {
+                            catalog_manual_pending = true;
+                            continue;
                         }
+                        catalog_sync_done = true;
+                        catalog_sync_in_flight = true;
+                        last_catalog_sync_attempt = Some(Instant::now());
+                        spawn_static_catalog_sync(
+                            remote.http().clone(),
+                            catalog.clone(),
+                            StaticSyncReason::Manual,
+                            catalog_sync_tx.clone(),
+                        );
                     }
                     RiotCommand::InspectPlayer { puuid, depth, start, generation } => {
                         if let Some(task) = inspection.take() {
@@ -1465,19 +1876,29 @@ async fn run_service_loop(
                     }
                     RiotCommand::LoadShop(owner) => {
                         // A session reset already cleared the previous owner’s pending request.
-                        let Some(auth) = active_auth.clone().filter(|a| a.self_puuid == owner) else {
+                        let Some(auth) = active_auth
+                            .clone()
+                            .filter(|a| a.self_puuid.eq_ignore_ascii_case(&owner))
+                        else {
                             continue;
                         };
-                        let Some(remote_c) = get_remote(&mut remote_slot) else { continue };
+                        let Some(remote_c) = get_remote(&mut remote_slot) else {
+                            push_event(&events, &waker, RiotEvent::ShopFailed);
+                            continue;
+                        };
                         let cat_c = catalog.clone();
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
                         let limiter = rate_limiter.clone();
                         let cap_c = dev_capture.clone();
-                        session_tasks.spawn(async move {
+                        let expiry_tx = shop_expiry_tx.clone();
+                        let req_session_gen = session_gen;
+                        let handle = session_tasks.spawn(async move {
                             match remote_c.post_storefront(&auth, &cat_c, &limiter).await {
                                 Ok(shop) => {
                                     cap_c.record_http_outcome(CaptureEndpoint::PdStorefront, 200, None);
+                                    let expiry_delay = next_shop_expiry_delay(&shop);
+                                    let _ = expiry_tx.send((req_session_gen, expiry_delay));
                                     let mut icon_jobs = Vec::new();
                                     for o in &shop.daily_offers {
                                         if let Some(u) = &o.icon_url {
@@ -1518,22 +1939,33 @@ async fn run_service_loop(
                                 }
                             }
                         });
+                        replace_task(&mut shop_read, handle, "shop");
                     }
                     RiotCommand::LoadFriends => {
                         let cat_c = catalog.clone();
                         let cap_c = dev_capture.clone();
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
-                        session_tasks.spawn(async move {
-                            if let Ok(lf) = LockfileData::read_default()
-                                && let Ok(local) = LocalRiotClient::new(lf)
-                            {
-                                let event = load_friends_event(&local, &cat_c, &cap_c).await;
-                                push_event(&events_c, &waker_c, event);
-                            } else {
+                        let expected_lockfile = active_local.as_ref().map(|l| l.lockfile().clone());
+                        let handle = session_tasks.spawn(async move {
+                            let Ok(lf) = LockfileData::read_default() else {
                                 push_event(&events_c, &waker_c, RiotEvent::FriendsFailed);
+                                return;
+                            };
+                            if expected_lockfile.as_ref().is_some_and(|exp| exp != &lf) {
+                                return;
                             }
+                            let Ok(local) = LocalRiotClient::new(lf.clone()) else {
+                                push_event(&events_c, &waker_c, RiotEvent::FriendsFailed);
+                                return;
+                            };
+                            let event = load_friends_event(&local, &cat_c, &cap_c).await;
+                            if LockfileData::read_default().ok().as_ref() != Some(&lf) {
+                                return;
+                            }
+                            push_event(&events_c, &waker_c, event);
                         });
+                        replace_task(&mut friends_read, handle, "friends");
                     }
                     RiotCommand::LoadWhisper { cid } => {
                         let events_c = Arc::clone(&events);
@@ -1543,95 +1975,59 @@ async fn run_service_loop(
                             .map(|a| a.self_puuid.clone())
                             .or_else(|| last_active_puuid.clone())
                             .unwrap_or_default();
-                        session_tasks.spawn(async move {
-                            if let Ok(lf) = LockfileData::read_default()
-                                && let Ok(local) = LocalRiotClient::new(lf)
-                                && let Ok(msgs) = local.fetch_whisper_messages(&cid).await
+                        let expected_lockfile = active_local.as_ref().map(|l| l.lockfile().clone());
+                        let handle = session_tasks.spawn(async move {
+                            let lockfile = LockfileData::read_default();
+                            if let Ok(ref lf) = lockfile
+                                && expected_lockfile.as_ref().is_some_and(|exp| exp != lf)
                             {
-                                let mapped = map_whisper_messages(msgs, &self_puuid);
-                                push_event(
-                                    &events_c,
-                                    &waker_c,
-                                    RiotEvent::WhisperLoaded {
-                                        cid,
-                                        messages: mapped,
-                                    },
-                                );
-                            } else {
-                                push_event(
-                                    &events_c,
-                                    &waker_c,
-                                    RiotEvent::WhisperLoaded {
-                                        cid,
-                                        messages: Vec::new(),
-                                    },
-                                );
+                                return;
                             }
+                            let lf_snapshot = lockfile.as_ref().ok().cloned();
+                            let client = lockfile.and_then(LocalRiotClient::new);
+                            let event = load_whisper_event(client, cid, &self_puuid).await;
+                            if let Some(ref lf) = lf_snapshot
+                                && LockfileData::read_default().ok().as_ref() != Some(lf)
+                            {
+                                return;
+                            }
+                            push_event(&events_c, &waker_c, event);
                         });
+                        replace_task(&mut whisper_read, handle, "whisper");
                     }
                     RiotCommand::SendWhisper { cid, body } => {
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
-                        let self_puuid = active_auth
-                            .as_ref()
-                            .map(|a| a.self_puuid.clone())
-                            .or_else(|| last_active_puuid.clone())
-                            .unwrap_or_default();
                         session_tasks.spawn(async move {
-                            if let Ok(lf) = LockfileData::read_default()
-                                && let Ok(local) = LocalRiotClient::new(lf)
-                            {
-                                match local.send_whisper_message(&cid, &body).await {
-                                    Ok(()) => {
-                                        if let Ok(msgs) = local.fetch_whisper_messages(&cid).await {
-                                            let mapped = map_whisper_messages(msgs, &self_puuid);
-                                            push_event(
-                                                &events_c,
-                                                &waker_c,
-                                                RiotEvent::WhisperLoaded {
-                                                    cid,
-                                                    messages: mapped,
-                                                },
-                                            );
-                                        }
-                                    }
-                                    Err(err) => push_event(
-                                        &events_c,
-                                        &waker_c,
-                                        RiotEvent::WhisperSendFailed {
-                                            cid,
-                                            body,
-                                            error: format!("Couldn’t send message ({err})"),
-                                        },
-                                    ),
-                                }
-                            } else {
-                                push_event(
-                                    &events_c,
-                                    &waker_c,
-                                    RiotEvent::WhisperSendFailed {
-                                        cid,
-                                        body,
-                                        error: "Riot Client chat is unavailable.".into(),
-                                    },
-                                );
-                            }
+                            let client = LockfileData::read_default().and_then(LocalRiotClient::new);
+                            let event = send_whisper_event(client, cid, body).await;
+                            push_event(&events_c, &waker_c, event);
                         });
                     }
                     RiotCommand::LoadBlocklist => {
                         let cap_c = dev_capture.clone();
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
-                        session_tasks.spawn(async move {
-                            if let Ok(lf) = LockfileData::read_default()
-                                && let Ok(local) = LocalRiotClient::new(lf)
-                            {
-                                let event = load_blocklist_event(&local, &cap_c).await;
-                                push_event(&events_c, &waker_c, event);
-                            } else {
+                        let expected_lockfile = active_local.as_ref().map(|l| l.lockfile().clone());
+                        let handle = session_tasks.spawn(async move {
+                            let Ok(lf) = LockfileData::read_default() else {
                                 push_event(&events_c, &waker_c, RiotEvent::BlocklistFailed);
+                                return;
+                            };
+                            if expected_lockfile.as_ref().is_some_and(|exp| exp != &lf) {
+                                return;
                             }
+                            let Ok(local) = LocalRiotClient::new(lf.clone()) else {
+                                push_event(&events_c, &waker_c, RiotEvent::BlocklistFailed);
+                                return;
+                            };
+                            let event = load_blocklist_event(&local, &cap_c).await;
+                            if LockfileData::read_default().ok().as_ref() != Some(&lf) {
+                                return;
+                            }
+                            push_event(&events_c, &waker_c, event);
                         });
+                        replace_task(&mut blocklist_read, handle, "blocklist");
                     }
                     RiotCommand::BlockPlayer { game_name, tag_line } => {
                         let cap = dev_capture.clone();
@@ -1662,6 +2058,7 @@ async fn run_service_loop(
                         });
                     }
                     RiotCommand::UnblockPlayer { puuid, pid } => {
+                        let cap_c = dev_capture.clone();
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
                         session_tasks.spawn(async move {
@@ -1675,18 +2072,8 @@ async fn run_service_loop(
                                             &waker_c,
                                             RiotEvent::StatusMessage("Player unblocked".into()),
                                         );
-                                        if let Ok(list) = local.fetch_blocked_players().await {
-                                            let mapped = list
-                                                .into_iter()
-                                                .map(|b| BlockedPlayer {
-                                                    puuid: b.puuid,
-                                                    pid: b.pid,
-                                                    game_name: b.game_name,
-                                                    tag_line: b.game_tag,
-                                                })
-                                                .collect();
-                                            push_event(&events_c, &waker_c, RiotEvent::BlocklistLoaded(mapped));
-                                        }
+                                        let event = load_blocklist_event(&local, &cap_c).await;
+                                        push_event(&events_c, &waker_c, event);
                                     }
                                     Err(_) => push_event(
                                         &events_c,
@@ -1802,11 +2189,12 @@ async fn run_service_loop(
                             continue;
                         };
                         let Some(remote) = get_remote(&mut remote_slot) else {
+                            push_event(&events, &waker, RiotEvent::PenaltiesFailed);
                             continue;
                         };
                         let ev = Arc::clone(&events);
                         let wk = waker.clone();
-                        session_tasks.spawn(async move {
+                        let handle = session_tasks.spawn(async move {
                             match remote.get_penalties(&auth).await {
                                 Ok(penalties) => push_event(
                                     &ev,
@@ -1819,17 +2207,29 @@ async fn run_service_loop(
                                 Err(_) => push_event(&ev, &wk, RiotEvent::PenaltiesFailed),
                             }
                         });
+                        replace_task(&mut penalties_read, handle, "penalties");
                     }
                     RiotCommand::LoadFriendRequests => {
                         let ev = Arc::clone(&events);
                         let wk = waker.clone();
-                        session_tasks.spawn(async move {
-                            let res = match LockfileData::read_default()
-                                .and_then(LocalRiotClient::new)
+                        let expected_lockfile = active_local.as_ref().map(|l| l.lockfile().clone());
+                        let handle = session_tasks.spawn(async move {
+                            let lockfile = LockfileData::read_default();
+                            if let Ok(ref lf) = lockfile
+                                && expected_lockfile.as_ref().is_some_and(|exp| exp != lf)
                             {
+                                return;
+                            }
+                            let lf_snapshot = lockfile.as_ref().ok().cloned();
+                            let res = match lockfile.and_then(LocalRiotClient::new) {
                                 Ok(local) => local.fetch_friend_requests().await,
                                 Err(e) => Err(e),
                             };
+                            if let Some(ref lf) = lf_snapshot
+                                && LockfileData::read_default().ok().as_ref() != Some(lf)
+                            {
+                                return;
+                            }
                             match res {
                                 Ok(reqs) => {
                                     push_event(&ev, &wk, RiotEvent::FriendRequestsLoaded(reqs));
@@ -1852,6 +2252,7 @@ async fn run_service_loop(
                                 }
                             }
                         });
+                        replace_task(&mut friend_requests_read, handle, "friend_requests");
                     }
                     RiotCommand::SendFriendRequest {
                         game_name,
@@ -1979,7 +2380,7 @@ async fn run_service_loop(
                         };
                         let ev = Arc::clone(&events);
                         let wk = waker.clone();
-                        session_tasks.spawn(async move {
+                        let handle = session_tasks.spawn(async move {
                             match load_party_with_names(&remote, &auth).await {
                                 Ok(party) => push_event(
                                     &ev,
@@ -1998,6 +2399,7 @@ async fn run_service_loop(
                                 ),
                             }
                         });
+                        replace_task(&mut party_read, handle, "party");
                     }
                     RiotCommand::SetPartyAccessibility {
                         party_id,
@@ -2457,37 +2859,107 @@ async fn run_service_loop(
                     });
                 }
             }
-            () = &mut catalog_sync_timer, if !catalog_sync_done => {
-                catalog_sync_done = true;
-                if let Some(remote) = get_remote(&mut remote_slot) {
-                    match sync_static_catalog(remote.http(), (!catalog.manifest_id.is_empty()).then_some(&catalog)).await {
-                        Ok((new_cat, refreshed)) => {
-                            if refreshed
-                                && let Ok(json) = serde_json::to_string(&new_cat)
-                                && let Ok(db) = storage.lock()
-                            {
-                                let _ = db.put_static_cache(
-                                    "catalog_v3",
-                                    &new_cat.manifest_id,
-                                    &json,
-                                    new_cat.updated_at,
-                                );
-                                db.shrink_memory();
-                            }
-                            catalog = new_cat;
+            Some((msg_gen, delay_opt)) = shop_expiry_rx.recv() => {
+                if msg_gen == session_gen && active_auth.is_some() {
+                    if let Some(delay) = delay_opt {
+                        shop_expiry_sleep
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + delay);
+                        shop_expiry_armed = true;
+                        if dev_sync_logging_enabled() {
+                            debug!(
+                                target: "orb::riot",
+                                secs = delay.as_secs(),
+                                "sync: armed shop expiry timer"
+                            );
+                        }
+                    } else {
+                        shop_expiry_armed = false;
+                    }
+                }
+            }
+            () = &mut shop_expiry_sleep, if shop_expiry_armed => {
+                shop_expiry_armed = false;
+                if active_auth.is_some() {
+                    if dev_sync_logging_enabled() {
+                        debug!(target: "orb::riot", "sync: shop offer timer expired");
+                    }
+                    push_event(&events, &waker, RiotEvent::ShopExpired);
+                }
+            }
+            Some((sync_res, reason)) = catalog_sync_rx.recv() => {
+                catalog_sync_in_flight = false;
+                let report_errors =
+                    reason == StaticSyncReason::Manual || catalog_manual_pending;
+                catalog_manual_pending = false;
+                match sync_res {
+                    Ok((new_cat, refreshed)) => {
+                        last_catalog_sync_success = Some(Instant::now());
+                        if refreshed
+                            && let Ok(json) = serde_json::to_string(&new_cat)
+                            && let Ok(db) = storage.lock()
+                        {
+                            let _ = db.put_static_cache(
+                                "catalog_v3",
+                                &new_cat.manifest_id,
+                                &json,
+                                new_cat.updated_at,
+                            );
+                            db.shrink_memory();
+                        }
+                        if dev_sync_logging_enabled() {
+                            debug!(
+                                target: "orb::riot",
+                                reason = reason.as_str(),
+                                refreshed,
+                                manifest = %new_cat.manifest_id,
+                                "sync: static catalog check complete"
+                            );
+                        }
+                        catalog = new_cat;
+                        push_event(
+                            &events,
+                            &waker,
+                            RiotEvent::StaticCatalogUpdated {
+                                catalog: catalog.clone(),
+                                refreshed,
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        if report_errors {
                             push_event(
                                 &events,
                                 &waker,
-                                RiotEvent::StaticCatalogUpdated {
-                                    catalog: catalog.clone(),
-                                    refreshed,
-                                },
+                                RiotEvent::StatusMessage(format!("Static refresh failed: {e}")),
                             );
-                        }
-                        Err(_) => {
+                        } else {
                             warn!("valorant-api.com sync failed (using cached data if any)");
+                            if dev_sync_logging_enabled() {
+                                debug!(
+                                    target: "orb::riot",
+                                    reason = reason.as_str(),
+                                    error = %e,
+                                    "sync: silent static catalog sync failed"
+                                );
+                            }
                         }
                     }
+                }
+            }
+            () = &mut catalog_sync_timer, if !catalog_sync_done => {
+                catalog_sync_done = true;
+                if !catalog_sync_in_flight
+                    && let Some(remote) = get_remote(&mut remote_slot)
+                {
+                    catalog_sync_in_flight = true;
+                    last_catalog_sync_attempt = Some(Instant::now());
+                    spawn_static_catalog_sync(
+                        remote.http().clone(),
+                        catalog.clone(),
+                        StaticSyncReason::Startup,
+                        catalog_sync_tx.clone(),
+                    );
                 }
             }
             Some(()) = cfg_rx.recv() => {
@@ -2890,89 +3362,153 @@ async fn run_local_ws_listener(
     waker: rune::Waker,
     track_renames: bool,
 ) {
-    let Ok(mut ws) = connect_local_ws(&lockfile).await else {
-        return;
-    };
+    let mut backoff = Duration::from_secs(2);
+    let mut connected_once = false;
+    let mut last_phase: Option<GamePhase> = None;
 
-    for topic in [
-        "OnJsonApiEvent_chat_v4_presences",
-        "OnJsonApiEvent_chat_v6_messages",
-        "OnJsonApiEvent_riot-messaging-service_v1_message",
-        "OnJsonApiEvent_rnet-lifecycle_v1_product-context-phase",
-    ] {
-        let frame = format!("[5, \"{topic}\"]");
-        if ws.send(Message::Text(frame.into())).await.is_err() {
-            dev_capture.record_disconnect(CaptureDisconnectReason::WebsocketClosed);
+    loop {
+        if LockfileData::read_default().ok().as_ref() != Some(&lockfile) {
             return;
         }
-    }
+        let Ok(mut ws) = connect_local_ws(&lockfile).await else {
+            if dev_sync_logging_enabled() {
+                debug!(
+                    target: "orb::riot",
+                    retry_secs = backoff.as_secs(),
+                    "sync: local ws connect failed; retrying"
+                );
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(Duration::from_secs(10));
+            continue;
+        };
 
-    let mut last_phase: Option<GamePhase> = None;
-    while let Some(Ok(msg)) = ws.next().await {
-        let Message::Text(text) = msg else { continue };
-        let Ok(arr) = serde_json::from_str::<serde_json::Value>(&text) else {
+        let mut subscribed = true;
+        for topic in LOCAL_WS_TOPICS {
+            let frame = format!("[5, \"{topic}\"]");
+            if ws.send(Message::Text(frame.into())).await.is_err() {
+                dev_capture.record_disconnect(CaptureDisconnectReason::WebsocketClosed);
+                subscribed = false;
+                break;
+            }
+        }
+        if !subscribed {
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(Duration::from_secs(10));
             continue;
-        };
-        let Some(topic) = arr.get(1).and_then(|v| v.as_str()) else {
-            continue;
-        };
-        if topic == "OnJsonApiEvent_chat_v4_presences"
-            && let Some(presences) = arr.pointer("/2/data/presences").and_then(|v| v.as_array())
-        {
-            for p in presences {
-                let is_self = p
-                    .get("puuid")
-                    .and_then(|x| x.as_str())
-                    .is_some_and(|s| s.eq_ignore_ascii_case(&auth.self_puuid));
-                if !is_self {
-                    continue;
+        }
+
+        backoff = Duration::from_secs(2);
+        if connected_once {
+            if dev_sync_logging_enabled() {
+                debug!(
+                    target: "orb::riot",
+                    "sync: local ws reconnected; emitting SocialChanged"
+                );
+            }
+            push_event(&events, &waker, RiotEvent::SocialChanged);
+        } else if dev_sync_logging_enabled() {
+            debug!(
+                target: "orb::riot",
+                topics = LOCAL_WS_TOPICS.len(),
+                "sync: local ws subscribed"
+            );
+        }
+        connected_once = true;
+
+        while let Some(Ok(msg)) = ws.next().await {
+            let Message::Text(text) = msg else { continue };
+            let Ok(arr) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            if arr.get(0).and_then(|v| v.as_u64()) != Some(8) {
+                continue;
+            }
+            let Some(topic) = arr.get(1).and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if let Some(payload) = arr.get(2)
+                && let Some(reason) = classify_ws_social_change(topic, payload, &auth.self_puuid)
+            {
+                if dev_sync_logging_enabled() {
+                    debug!(
+                        target: "orb::riot",
+                        topic,
+                        reason,
+                        "sync: emitting SocialChanged"
+                    );
                 }
-                let product = p
-                    .get("product")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or_default();
-                let state = p.get("state").and_then(|x| x.as_str()).unwrap_or_default();
-                if !product.eq_ignore_ascii_case("valorant") || is_offline_presence_state(state) {
-                    continue;
-                }
-                if let Some(priv_b64) = p.get("private").and_then(|x| x.as_str())
-                    && let Some(parsed) = parse_valorant_private_presence(priv_b64)
-                {
-                    let phase = phase_from_parsed_presence(&parsed);
-                    if last_phase.as_ref() != Some(&phase) {
-                        if let Some(prev) = &last_phase {
-                            dev_capture.record_phase_transition(
-                                prev.label(),
-                                phase.label(),
-                                Some(&auth.self_puuid),
+                push_event(&events, &waker, RiotEvent::SocialChanged);
+            }
+            if topic == "OnJsonApiEvent_chat_v4_presences"
+                && let Some(presences) = arr.pointer("/2/data/presences").and_then(|v| v.as_array())
+            {
+                for p in presences {
+                    let is_self = p
+                        .get("puuid")
+                        .and_then(|x| x.as_str())
+                        .is_some_and(|s| s.eq_ignore_ascii_case(&auth.self_puuid));
+                    if !is_self {
+                        continue;
+                    }
+                    let product = p
+                        .get("product")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or_default();
+                    let state = p.get("state").and_then(|x| x.as_str()).unwrap_or_default();
+                    if !product.eq_ignore_ascii_case("valorant") || is_offline_presence_state(state)
+                    {
+                        continue;
+                    }
+                    if let Some(priv_b64) = p.get("private").and_then(|x| x.as_str())
+                        && let Some(parsed) = parse_valorant_private_presence(priv_b64)
+                    {
+                        let phase = phase_from_parsed_presence(&parsed);
+                        if last_phase.as_ref() != Some(&phase) {
+                            if let Some(prev) = &last_phase {
+                                dev_capture.record_phase_transition(
+                                    prev.label(),
+                                    phase.label(),
+                                    Some(&auth.self_puuid),
+                                );
+                            }
+                            last_phase = Some(phase.clone());
+                            push_event(
+                                &events,
+                                &waker,
+                                RiotEvent::PhaseChanged {
+                                    phase,
+                                    self_puuid: Some(auth.self_puuid.clone()),
+                                    self_riot_id: None,
+                                },
                             );
                         }
-                        last_phase = Some(phase.clone());
-                        push_event(
-                            &events,
-                            &waker,
-                            RiotEvent::PhaseChanged {
-                                phase,
-                                self_puuid: Some(auth.self_puuid.clone()),
-                                self_riot_id: None,
-                            },
-                        );
                     }
                 }
             }
-        }
-        if topic == "OnJsonApiEvent_chat_v6_messages"
-            && let Some(raw_msgs) = arr.pointer("/2/data/messages")
-            && let Ok(msgs) =
-                serde_json::from_value::<Vec<local::LocalChatMessage>>(raw_msgs.clone())
-        {
-            for mapped in map_whisper_messages(msgs, &auth.self_puuid) {
-                push_event(&events, &waker, RiotEvent::WhisperMessageReceived(mapped));
+            if topic == "OnJsonApiEvent_chat_v6_messages"
+                && let Some(raw_msgs) = arr.pointer("/2/data/messages")
+                && let Ok(msgs) =
+                    serde_json::from_value::<Vec<local::LocalChatMessage>>(raw_msgs.clone())
+            {
+                for mapped in map_whisper_messages(msgs, &auth.self_puuid) {
+                    push_event(&events, &waker, RiotEvent::WhisperMessageReceived(mapped));
+                }
             }
+            let _ = (&remote, &seasons, &storage, track_renames);
         }
-        let _ = (&remote, &seasons, &storage, track_renames);
+
+        dev_capture.record_disconnect(CaptureDisconnectReason::WebsocketClosed);
+        if dev_sync_logging_enabled() {
+            debug!(
+                target: "orb::riot",
+                retry_secs = backoff.as_secs(),
+                "sync: local ws disconnected; scheduling reconnect"
+            );
+        }
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(Duration::from_secs(10));
     }
-    dev_capture.record_disconnect(CaptureDisconnectReason::WebsocketClosed);
 }
 
 fn phase_from_parsed_presence(parsed: &local::ParsedPresence) -> GamePhase {
@@ -5111,5 +5647,307 @@ mod tests {
                 matches!(event, RiotEvent::RosterBlockFinished { puuid, blocked: actual, result: Err(_) } if puuid=="target" && actual==blocked)
             );
         }
+    }
+
+    #[test]
+    fn ws_social_change_classifies_genuine_events_and_filters_noise() {
+        let self_puuid = "self-1111";
+
+        // Self-only presence is ignored for SocialChanged.
+        let self_only = serde_json::json!({
+            "eventType": "Update",
+            "data": { "presences": [{ "puuid": "SELF-1111", "state": "chat" }] }
+        });
+        assert_eq!(
+            classify_ws_social_change("OnJsonApiEvent_chat_v4_presences", &self_only, self_puuid),
+            None
+        );
+
+        // Non-self presence triggers SocialChanged (including mixed batches).
+        let mixed = serde_json::json!({
+            "eventType": "Update",
+            "data": {
+                "presences": [
+                    { "puuid": "self-1111", "state": "chat" },
+                    { "puuid": "friend-2222", "state": "offline" }
+                ]
+            }
+        });
+        assert_eq!(
+            classify_ws_social_change("OnJsonApiEvent_chat_v4_presences", &mixed, self_puuid),
+            Some("presence")
+        );
+
+        // Empty presences array does not emit SocialChanged.
+        let empty_presences = serde_json::json!({
+            "eventType": "Update",
+            "data": { "presences": [] }
+        });
+        assert_eq!(
+            classify_ws_social_change(
+                "OnJsonApiEvent_chat_v4_presences",
+                &empty_presences,
+                self_puuid
+            ),
+            None
+        );
+
+        // Friends, friend requests, and blocklist events require genuine payloads.
+        let friend_add = serde_json::json!({
+            "eventType": "Create",
+            "data": { "friends": [{ "puuid": "f1" }] }
+        });
+        assert_eq!(
+            classify_ws_social_change("OnJsonApiEvent_chat_v4_friends", &friend_add, self_puuid),
+            Some("friends")
+        );
+        let friend_empty = serde_json::json!({
+            "eventType": "Update",
+            "data": { "friends": [] }
+        });
+        assert_eq!(
+            classify_ws_social_change("OnJsonApiEvent_chat_v4_friends", &friend_empty, self_puuid),
+            None
+        );
+
+        let req_in = serde_json::json!({
+            "eventType": "Create",
+            "data": { "requests": [{ "pid": "f2@eu1.pvp.net" }] }
+        });
+        assert_eq!(
+            classify_ws_social_change(
+                "OnJsonApiEvent_chat_v4_friendrequests",
+                &req_in,
+                self_puuid
+            ),
+            Some("friend_requests")
+        );
+
+        let blocked_del = serde_json::json!({
+            "eventType": "Delete",
+            "data": { "blocked": [{ "puuid": "b1" }] }
+        });
+        assert_eq!(
+            classify_ws_social_change("OnJsonApiEvent_chat_v4_blocked", &blocked_del, self_puuid),
+            Some("blocklist")
+        );
+
+        // Whisper messages are handled directly, not via SocialChanged.
+        let whisper = serde_json::json!({
+            "eventType": "Create",
+            "data": { "messages": [{ "id": "m1", "body": "hi" }] }
+        });
+        assert_eq!(
+            classify_ws_social_change("OnJsonApiEvent_chat_v6_messages", &whisper, self_puuid),
+            None
+        );
+    }
+
+    #[test]
+    fn shop_expiry_delay_uses_earliest_positive_offer_duration_with_buffer() {
+        let mut shop = ShopSnapshot {
+            daily_remaining_secs: 3600,
+            featured_bundle: Some(crate::models::ShopBundle {
+                bundle_uuid: "b1".into(),
+                display_name: "Bundle".into(),
+                remaining_secs: 86_400,
+                total_vp: None,
+                icon_url: None,
+            }),
+            night_market_remaining_secs: Some(120),
+            ..Default::default()
+        };
+        assert_eq!(
+            next_shop_expiry_delay(&shop),
+            Some(Duration::from_secs(120 + SHOP_EXPIRY_BUFFER_SECS))
+        );
+
+        // Non-positive durations are ignored instead of causing immediate loops.
+        shop.night_market_remaining_secs = Some(0);
+        assert_eq!(
+            next_shop_expiry_delay(&shop),
+            Some(Duration::from_secs(3600 + SHOP_EXPIRY_BUFFER_SECS))
+        );
+
+        let expired = ShopSnapshot {
+            daily_remaining_secs: 0,
+            featured_bundle: None,
+            night_market_remaining_secs: Some(-5),
+            ..Default::default()
+        };
+        assert_eq!(next_shop_expiry_delay(&expired), None);
+    }
+
+    #[test]
+    fn silent_static_sync_detects_incomplete_patch_and_stale_reconnect() {
+        let now = Instant::now();
+        let empty = StaticCatalog::default();
+        assert_eq!(
+            silent_static_sync_reason(&empty, Some("release-10.01"), false, None, None, now),
+            Some(StaticSyncReason::IncompleteCatalog)
+        );
+
+        let mut complete = StaticCatalog {
+            manifest_id: "m1".into(),
+            riot_client_version: "release-10.01".into(),
+            ..Default::default()
+        };
+        complete.agents.insert(
+            "a".into(),
+            static_data::AgentAsset {
+                uuid: "a".into(),
+                display_name: "Jett".into(),
+                role_name: None,
+                display_icon_url: None,
+            },
+        );
+        complete.tiers.insert(
+            3,
+            static_data::TierAsset {
+                tier: 3,
+                tier_name: "Iron 1".into(),
+                small_icon_url: None,
+            },
+        );
+        complete.skin_levels.insert(
+            "s".into(),
+            static_data::SkinOfferAsset {
+                level_uuid: "s".into(),
+                display_name: "Skin".into(),
+                content_tier_uuid: None,
+                display_icon_url: None,
+            },
+        );
+
+        // Matching version on first connect does not need an extra silent sync.
+        assert_eq!(
+            silent_static_sync_reason(
+                &complete,
+                Some("release-10.01"),
+                false,
+                None,
+                Some(now),
+                now
+            ),
+            None
+        );
+
+        // Client version mismatch triggers patch sync.
+        assert_eq!(
+            silent_static_sync_reason(
+                &complete,
+                Some("release-10.02"),
+                false,
+                None,
+                Some(now),
+                now
+            ),
+            Some(StaticSyncReason::PatchDetected)
+        );
+
+        // Recent attempt is throttled by STATIC_SYNC_MIN_RETRY_GAP.
+        assert_eq!(
+            silent_static_sync_reason(
+                &complete,
+                Some("release-10.02"),
+                true,
+                Some(now),
+                Some(now),
+                now
+            ),
+            None
+        );
+
+        // Stale reconnect triggers silent sync once past retry gap.
+        let later = now + STATIC_SYNC_RECONNECT_MAX_AGE + Duration::from_secs(1);
+        assert_eq!(
+            silent_static_sync_reason(
+                &complete,
+                Some("release-10.01"),
+                true,
+                Some(now),
+                Some(now),
+                later
+            ),
+            Some(StaticSyncReason::ReconnectStale)
+        );
+    }
+
+    async fn spawn_local_http_mock(
+        responses: Vec<(u16, &'static str)>,
+    ) -> (LockfileData, Arc<AtomicU64>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let count = Arc::new(AtomicU64::new(0));
+        let count_bg = Arc::clone(&count);
+        tokio::spawn(async move {
+            for (status, body) in responses {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                count_bg.fetch_add(1, Ordering::AcqRel);
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let reason = match status {
+                    200 => "OK",
+                    503 => "Service Unavailable",
+                    _ => "Error",
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(reply.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        let lf = LockfileData {
+            name: "Riot Client".into(),
+            pid: 1,
+            port,
+            password: "pw".into(),
+            protocol: "http".into(),
+        };
+        (lf, count)
+    }
+
+    #[tokio::test]
+    async fn whisper_load_and_send_events_handle_errors_and_skip_followup_fetch() {
+        // 1. LoadWhisper succeeds with explicit messages array.
+        let (lf_ok, _) = spawn_local_http_mock(vec![(
+            200,
+            r#"{"messages":[{"id":"m1","cid":"c1","puuid":"p1","game_name":"A","game_tag":"EUW","body":"hey","time":1000}]}"#,
+        )])
+        .await;
+        let ev = load_whisper_event(LocalRiotClient::new(lf_ok), "c1".into(), "self").await;
+        assert!(matches!(ev, RiotEvent::WhisperLoaded { cid, messages } if cid == "c1" && messages.len() == 1));
+
+        // 2. LoadWhisper emits WhisperLoadFailed on HTTP error, missing messages field, or missing lockfile.
+        let (lf_err, _) = spawn_local_http_mock(vec![(503, r#"{"error":"down"}"#)]).await;
+        let ev = load_whisper_event(LocalRiotClient::new(lf_err), "c2".into(), "self").await;
+        assert!(matches!(ev, RiotEvent::WhisperLoadFailed { cid } if cid == "c2"));
+
+        let (lf_malformed, _) =
+            spawn_local_http_mock(vec![(200, r#"{"errorCode":"CHAT_DISCONNECTED"}"#)]).await;
+        let ev = load_whisper_event(LocalRiotClient::new(lf_malformed), "c3".into(), "self").await;
+        assert!(matches!(ev, RiotEvent::WhisperLoadFailed { cid } if cid == "c3"));
+
+        let ev =
+            load_whisper_event(Err(local::LocalError::LockfileMissing), "c4".into(), "self").await;
+        assert!(matches!(ev, RiotEvent::WhisperLoadFailed { cid } if cid == "c4"));
+
+        // 3. SendWhisper emits WhisperSent and issues ONLY 1 HTTP request (no direct followup GET).
+        let (lf_send, req_count) = spawn_local_http_mock(vec![(200, r#"{}"#)]).await;
+        let ev = send_whisper_event(LocalRiotClient::new(lf_send), "c5".into(), "hello".into()).await;
+        assert!(matches!(ev, RiotEvent::WhisperSent { cid } if cid == "c5"));
+        assert_eq!(req_count.load(Ordering::Acquire), 1);
+
+        // 4. SendWhisper emits WhisperSendFailed on failure.
+        let (lf_send_err, _) = spawn_local_http_mock(vec![(503, r#"{}"#)]).await;
+        let ev =
+            send_whisper_event(LocalRiotClient::new(lf_send_err), "c6".into(), "hello".into())
+                .await;
+        assert!(matches!(ev, RiotEvent::WhisperSendFailed { cid, body, .. } if cid == "c6" && body == "hello"));
     }
 }

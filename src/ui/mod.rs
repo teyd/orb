@@ -9,6 +9,7 @@ pub mod match_history;
 pub mod settings;
 pub mod shop;
 pub mod state;
+mod sync;
 pub mod theme;
 
 use rune::{
@@ -131,24 +132,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             tx.wake_at(now + next_delay);
         }
     }
-    // Keep the open Whisper drawer synced with incoming messages even when only Riot Client is running.
-    if s.route == Route::Friends
-        && !s.whisper_inspector_return
-        && !s.friend_requests_open
-        && !s.is_fixture_scene
-        && let Some(w) = &mut s.active_whisper
-    {
-        const WHISPER_POLL_INTERVAL_SECS: f64 = 4.0;
-        if w.last_poll_at == 0.0 {
-            w.last_poll_at = now;
-        } else if now - w.last_poll_at >= WHISPER_POLL_INTERVAL_SECS {
-            w.last_poll_at = now;
-            if let Some(cmd_tx) = &s.cmd_tx {
-                let _ = cmd_tx.send(crate::riot::RiotCommand::LoadWhisper { cid: w.cid.clone() });
-            }
-        }
-        tx.wake_at(w.last_poll_at + WHISPER_POLL_INTERVAL_SECS);
-    }
+    changed |= s.poll_sync(now, tx);
     // Auto-dismiss transient non-undo toasts after 4 seconds without polling continuously.
     if s.toast_message.is_some() && s.undo_dodge.is_none() {
         match s.toast_shown_at {
@@ -290,6 +274,9 @@ fn handle_ctrl_f(s: &mut AppState, tx: &mut Tx) -> bool {
 }
 
 pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Function(5) {
+        return s.retry_view();
+    }
     if matches_shortcut(ev, 'f') && !ev.mods.alt && !ev.mods.shift {
         return handle_ctrl_f(s, tx);
     }
@@ -492,7 +479,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
         .on_key_preview(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
             // Intercept Escape and Ctrl/Cmd navigation chords before focused text inputs consume them.
-            if ev.key == Key::Escape
+            if ev.key == Key::Function(5)
+                || ev.key == Key::Escape
                 || ev.mods.ctrl
                 || ev.mods.cmd
                 || (ev.mods.alt && ev.key == Key::Left)
@@ -814,6 +802,7 @@ fn navigate_to(s: &mut AppState, target: Route) {
         }
         Route::Friends => {
             s.request_friends();
+            s.request_friend_requests();
         }
         Route::Blocklist => {
             s.request_blocklist();

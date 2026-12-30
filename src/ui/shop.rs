@@ -67,18 +67,13 @@ pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 
     let note = |label: &str| text(label).font(ui_style(k, 12.0)).color(k.c.text_muted);
     let action = match s.shop_status {
-        ShopStatus::Loading => note("Refreshing…"),
-        ShopStatus::Fresh => note("Updated"),
+        ShopStatus::Loading | ShopStatus::Idle | ShopStatus::Fresh => rune::el(),
         ShopStatus::Limited => note("Rate limited"),
         ShopStatus::Failed => row()
             .gap(8.0)
             .center_y()
-            .child(note("Refresh failed"))
+            .child(note("Couldn’t update shop"))
             .child(retry()),
-        ShopStatus::Idle => Button::new("Refresh")
-            .variant(ButtonVariant::Ghost)
-            .on_press(|s: &mut AppState| s.request_shop(true))
-            .build(k),
     };
 
     // Wallet strip + Daily Reset countdown
@@ -115,7 +110,7 @@ pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     text(format!(
                         "Daily reset · {}",
-                        format_duration(shop.daily_remaining_secs)
+                        format_duration(s.sync.remaining(shop.daily_remaining_secs))
                     ))
                     .font(tabular_style(k, 12.0))
                     .color(k.c.text_faint),
@@ -198,7 +193,9 @@ pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                                     .child(
                                         text(format!(
                                             "Ends in {}",
-                                            format_duration(bundle.remaining_secs)
+                                            format_duration(
+                                                s.sync.remaining(bundle.remaining_secs)
+                                            )
                                         ))
                                         .font(tabular_style(k, 12.0))
                                         .color(k.c.text_faint),
@@ -221,7 +218,7 @@ pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             nm_row = nm_row.child(night_market_card(s, offer, k));
         }
         let nm_header = match shop.night_market_remaining_secs {
-            Some(secs) => format!("Night Market · {}", format_duration(secs)),
+            Some(secs) => format!("Night Market · {}", format_duration(s.sync.remaining(secs))),
             None => "Night Market".to_string(),
         };
         page = page.child(

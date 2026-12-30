@@ -41,7 +41,8 @@ pub struct ActiveWhisperState {
     pub loading: bool,
     pub sending: bool,
     pub send_error: Option<String>,
-    pub last_poll_at: f64,
+    pub read_failed: bool,
+    pub read_len: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -199,6 +200,7 @@ pub struct AppState {
     pub map_images: HashMap<String, Image>,
 
     pub shop: Option<ShopSnapshot>,
+    pub(super) sync: super::sync::SyncState,
     pub shop_status: ShopStatus,
     pub friends: Vec<FriendEntry>,
     pub friends_status: FriendsStatus,
@@ -380,6 +382,7 @@ impl AppState {
             shop_images: HashMap::new(),
             map_images: HashMap::new(),
             shop: None,
+            sync: Default::default(),
             shop_status: ShopStatus::Idle,
             friends: Vec::new(),
             friends_status: FriendsStatus::Idle,
@@ -608,9 +611,10 @@ impl AppState {
         if self.is_fixture_scene || !self.settings.friends_enabled {
             return;
         }
-        if self.friend_requests_status == FriendsStatus::Idle {
-            self.friend_requests_status = FriendsStatus::Loading;
+        if self.friend_requests_status == FriendsStatus::Loading {
+            return;
         }
+        self.friend_requests_status = FriendsStatus::Loading;
         if let Some(tx) = &self.cmd_tx {
             let _ = tx.send(RiotCommand::LoadFriendRequests);
         }
@@ -1129,11 +1133,7 @@ impl AppState {
         {
             w.cid = cid.clone();
             w.riot_id = friend.riot_id();
-            if !self.is_fixture_scene
-                && let Some(tx) = &self.cmd_tx
-            {
-                let _ = tx.send(RiotCommand::LoadWhisper { cid });
-            }
+            self.request_transcript();
             return;
         }
 
@@ -1152,6 +1152,7 @@ impl AppState {
             .remove(&friend.puuid.to_ascii_lowercase())
             .unwrap_or_default();
 
+        self.sync.transcript = Default::default();
         self.active_whisper = Some(ActiveWhisperState {
             puuid: friend.puuid.clone(),
             cid: cid.clone(),
@@ -1161,7 +1162,8 @@ impl AppState {
             loading: !self.is_fixture_scene,
             sending: false,
             send_error: None,
-            last_poll_at: 0.0,
+            read_failed: false,
+            read_len: 0,
         });
         if !self.is_fixture_scene
             && let Some(tx) = &self.cmd_tx
@@ -1932,6 +1934,7 @@ impl AppState {
     }
 
     fn clear_friends_state(&mut self) {
+        self.sync.reset_friends();
         self.friends.clear();
         self.friends_status = FriendsStatus::Idle;
         self.friends_search_edit = TextEdit::default();
@@ -1949,6 +1952,7 @@ impl AppState {
     }
 
     fn clear_blocklist_state(&mut self) {
+        self.sync.reset_blocklist();
         self.roster_block = None;
         self.blocked_players.clear();
         self.block_pending = false;
@@ -1958,6 +1962,7 @@ impl AppState {
     }
 
     fn clear_shop_state(&mut self) {
+        self.sync.reset_shop();
         self.shop = None;
         self.shop_status = ShopStatus::Idle;
         self.shop_images.clear();
@@ -2003,6 +2008,9 @@ impl AppState {
         }
         if matches!(self.phase, GamePhase::WaitingForRiot) {
             self.friends_status = FriendsStatus::Idle;
+            return;
+        }
+        if self.is_fixture_scene || self.friends_status == FriendsStatus::Loading {
             return;
         }
         self.friends_status = FriendsStatus::Loading;
@@ -2362,6 +2370,7 @@ impl AppState {
                         && self.friends.is_empty()
                     {
                         self.request_friends();
+                        self.request_friend_requests();
                     }
                     if self.settings.blocklist_enabled
                         && self.route == Route::Blocklist
@@ -2527,6 +2536,7 @@ impl AppState {
                 // A response may arrive after the user has switched a feature off.
                 RiotEvent::ShopLoaded(_)
                 | RiotEvent::ShopIconsReady
+                | RiotEvent::ShopExpired
                 | RiotEvent::ShopRefreshReady
                 | RiotEvent::ShopFailed
                 | RiotEvent::ShopRetryReady
@@ -2539,6 +2549,8 @@ impl AppState {
                 | RiotEvent::FriendsStopped
                 | RiotEvent::FriendsUnavailable
                 | RiotEvent::FriendsFailed
+                | RiotEvent::WhisperSent { .. }
+                | RiotEvent::WhisperLoadFailed { .. }
                 | RiotEvent::WhisperLoaded { .. }
                 | RiotEvent::WhisperMessageReceived(_)
                 | RiotEvent::WhisperSendFailed { .. }
@@ -2559,6 +2571,7 @@ impl AppState {
                 }
                 RiotEvent::ShopLoaded(shop) => {
                     if self.shop_status == ShopStatus::Loading {
+                        self.sync.shop_loaded();
                         self.shop = Some(shop);
                         self.shop_status = ShopStatus::Fresh;
                         self.hydrate_visible_icons();
@@ -2574,6 +2587,7 @@ impl AppState {
                 }
                 RiotEvent::ShopFailed | RiotEvent::ShopRetryReady => {
                     if matches!(self.shop_status, ShopStatus::Loading | ShopStatus::Limited) {
+                        self.sync.shop.finish(false, 300);
                         self.shop_status = ShopStatus::Failed;
                     }
                 }
@@ -2583,24 +2597,65 @@ impl AppState {
                 RiotEvent::FriendsLoaded(friends) => {
                     self.friends = friends;
                     self.friends_status = FriendsStatus::Loaded;
+                    self.sync.friends.finish(true, 30);
                 }
                 RiotEvent::FriendsStopped => {
                     self.friends_status = FriendsStatus::ChatStopped;
+                    self.sync.friends.finish(false, 30);
                 }
                 RiotEvent::FriendsUnavailable => {
                     self.friends_status = FriendsStatus::ChatUnavailable;
+                    self.sync.friends.finish(false, 30);
                 }
                 RiotEvent::FriendsFailed => {
                     self.friends_status = FriendsStatus::Failed;
+                    self.sync.friends.finish(false, 30);
                 }
-                RiotEvent::WhisperLoaded { cid, messages } => {
+                RiotEvent::SocialChanged => self.sync.social_changed(),
+                RiotEvent::ShopExpired => self.sync.shop.invalidate(),
+                RiotEvent::WhisperSent { cid } => {
                     if let Some(w) = &mut self.active_whisper
                         && w.cid == cid
                     {
-                        w.messages = messages;
-                        w.loading = false;
                         w.sending = false;
                         w.send_error = None;
+                        self.sync.transcript.invalidate();
+                    }
+                }
+                RiotEvent::WhisperLoadFailed { cid } => {
+                    if let Some(w) = &mut self.active_whisper
+                        && w.cid == cid
+                    {
+                        w.loading = false;
+                        w.read_failed = true;
+                        self.sync.transcript.finish(false, 8);
+                    }
+                }
+                RiotEvent::WhisperLoaded { cid, mut messages } => {
+                    if let Some(w) = &mut self.active_whisper
+                        && w.cid == cid
+                    {
+                        // Preserve events delivered while the snapshot was in flight.
+                        if w.messages.len() > w.read_len {
+                            for msg in &w.messages {
+                                if !messages.iter().any(|m| {
+                                    if msg.id.is_empty() {
+                                        m.time_ms == msg.time_ms
+                                            && m.sender_puuid == msg.sender_puuid
+                                            && m.body == msg.body
+                                    } else {
+                                        m.id == msg.id
+                                    }
+                                }) {
+                                    messages.push(msg.clone());
+                                }
+                            }
+                            messages.sort_by_key(|m| m.time_ms);
+                        }
+                        w.messages = messages;
+                        w.loading = false;
+                        w.read_failed = false;
+                        self.sync.transcript.finish(true, 8);
                     }
                 }
                 RiotEvent::WhisperMessageReceived(msg) => {
@@ -2614,7 +2669,6 @@ impl AppState {
                             w.messages.push(msg.clone());
                             w.messages.sort_by_key(|m| m.time_ms);
                         }
-                        w.loading = false;
                         if msg.is_self {
                             w.sending = false;
                             w.send_error = None;
@@ -2683,27 +2737,28 @@ impl AppState {
                     self.cancel_roster_block();
                     self.blocked_players = list;
                     self.blocklist_status = FriendsStatus::Loaded;
+                    self.sync.blocklist.finish(true, 120);
                 }
                 RiotEvent::BlocklistStopped => {
                     self.blocklist_status = FriendsStatus::ChatStopped;
+                    self.sync.blocklist.finish(false, 120);
                 }
                 RiotEvent::BlocklistUnavailable => {
                     self.blocklist_status = FriendsStatus::ChatUnavailable;
+                    self.sync.blocklist.finish(false, 120);
                 }
                 RiotEvent::BlocklistFailed => {
                     self.blocklist_status = FriendsStatus::Failed;
+                    self.sync.blocklist.finish(false, 120);
                 }
                 RiotEvent::AccountsUpdated(accts) => {
                     if self.settings.account_manager_enabled {
                         self.saved_accounts = accts;
                     }
                 }
-                RiotEvent::StaticCatalogUpdated { catalog, refreshed } => {
+                RiotEvent::StaticCatalogUpdated {catalog,..} => {
                     self.catalog = catalog;
                     self.hydrate_visible_icons();
-                    if refreshed {
-                        self.toast_message = Some("Static data updated".to_string());
-                    }
                 }
                 RiotEvent::RateLimitNotice(secs) => {
                     self.rate_limit_banner = secs;
@@ -2793,8 +2848,10 @@ impl AppState {
                 RiotEvent::FriendRequestsLoaded(reqs) => {
                     self.friend_requests = reqs;
                     self.friend_requests_status = FriendsStatus::Loaded;
+                    self.sync.requests.finish(true, 60);
                 }
                 RiotEvent::FriendRequestsFailed { status_code } => {
+                    self.sync.requests.finish(false, 60);
                     self.friend_requests_status = match status_code {
                         Some(404) => FriendsStatus::ChatStopped,
                         Some(503) => FriendsStatus::ChatUnavailable,
@@ -4878,6 +4935,20 @@ mod whisper_tests {
         assert!(!w.sending);
         assert_eq!(w.send_error.as_deref(), Some("HTTP 503"));
         assert_eq!(w.draft.text, "On my way!");
+        let cid = w.cid.clone();
+        evs.lock().unwrap().push(RiotEvent::WhisperLoadFailed { cid: cid.clone() });
+        s.drain_riot_events();
+        let w = s.active_whisper.as_ref().unwrap();
+        assert!(w.read_failed);
+        assert_eq!(w.messages.len(), 1);
+        assert_eq!(w.draft.text, "On my way!");
+        assert_eq!(w.send_error.as_deref(), Some("HTTP 503"));
+        evs.lock().unwrap().push(RiotEvent::WhisperLoaded { cid, messages: vec![] });
+        s.drain_riot_events();
+        let w = s.active_whisper.as_ref().unwrap();
+        assert!(!w.read_failed);
+        assert_eq!(w.messages.len(), 1);
+        assert_eq!(w.send_error.as_deref(), Some("HTTP 503"));
     }
 
     #[test]

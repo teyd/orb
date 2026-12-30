@@ -85,7 +85,12 @@ fn main() {
     #[cfg(feature = "perf-monitor")]
     let app = orb::ui::monitor_frames(app);
     let handle = app.handle();
-    app.on_ready(move |_| {
+    let focus_handle = app.handle();
+    app.on_window_focus(move |event| {
+        let focused = event.focused();
+        focus_handle.update(move |s: &mut AppState, _| s.set_sync_focus(focused));
+    })
+    .on_ready(move |_| {
         if !orb::runtime::is_offline() {
             handle.update(|s: &mut AppState, _| {
                 s.start_background_services();

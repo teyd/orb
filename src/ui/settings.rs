@@ -1044,18 +1044,18 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                                 ))
                         }),
                 )
-                .child(
-                    Button::new("Refresh Static Data")
+                .child(if crate::runtime::is_dev() {
+                    Button::new("Check static data")
                         .variant(ButtonVariant::Neutral)
                         .on_press(|s: &mut AppState| {
                             if let Some(tx) = &s.cmd_tx {
                                 let _ = tx.send(RiotCommand::RefreshStaticData);
-                                s.toast_message =
-                                    Some("Checking valorant-api.com version…".to_string());
                             }
                         })
-                        .build(k),
-                ),
+                        .build(k)
+                } else {
+                    rune::el()
+                }),
             row()
                 .justify_between()
                 .center_y()

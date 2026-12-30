@@ -14,6 +14,24 @@ use crate::ui::theme::{
     ui_medium_style, ui_style,
 };
 
+pub(super) fn recovery(k: &Kit, label: &str, retry: fn(&mut AppState)) -> El {
+    row()
+        .gap(8.)
+        .center_y()
+        .child(
+            text(label)
+                .wrap()
+                .font(ui_style(k, 12.5))
+                .color(k.c.text_muted),
+        )
+        .child(
+            Button::new("Retry")
+                .variant(ButtonVariant::Neutral)
+                .on_press(retry)
+                .build(k),
+        )
+}
+
 pub(super) fn chat_unavailable(s: &AppState, k: &Kit, m: DensityMetrics, blocklist: bool) -> El {
     let status = if blocklist {
         s.blocklist_status
@@ -139,31 +157,18 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             ),
         )
         .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    Button::new(requests_label)
-                        .variant(ButtonVariant::Neutral)
-                        .press_on_return(true)
-                        .on_press(|s: &mut AppState| {
-                            s.friend_requests_open = true;
-                            s.friend_request_error = None;
-                            s.request_friend_requests();
-                        })
-                        .build(k)
-                        .key("friends-requests-btn"),
-                )
-                .child(
-                    Button::new("Refresh")
-                        .variant(ButtonVariant::Ghost)
-                        .press_on_return(true)
-                        .on_press(|s: &mut AppState| {
-                            s.request_friends();
-                            s.request_friend_requests();
-                        })
-                        .build(k),
-                ),
+            row().gap(8.0).center_y().child(
+                Button::new(requests_label)
+                    .variant(ButtonVariant::Neutral)
+                    .press_on_return(true)
+                    .on_press(|s: &mut AppState| {
+                        s.friend_requests_open = true;
+                        s.friend_request_error = None;
+                        s.request_friend_requests();
+                    })
+                    .build(k)
+                    .key("friends-requests-btn"),
+            ),
         );
 
     if s.friends.is_empty() {
@@ -194,12 +199,7 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             FriendsStatus::Idle => (
                 "Connect to Riot Client",
                 "Your friends list will appear automatically once Riot Client is ready.",
-                vec![
-                    Button::new("Refresh")
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(|s: &mut AppState| s.request_friends())
-                        .build(k),
-                ],
+                Vec::new(),
             ),
         };
         return col()
@@ -259,6 +259,13 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .padding(m.page_inset)
         .gap(m.group_gap)
         .child(toolbar);
+    if s.friends_status.failed() {
+        content = content.child(recovery(
+            k,
+            "Couldn’t update friends.",
+            AppState::request_friends,
+        ));
+    }
 
     if filtered.is_empty() {
         return content.child(
@@ -448,24 +455,14 @@ fn friend_rows_card(items: &[&FriendEntry], s: &AppState, k: &Kit, m: DensityMet
 }
 
 fn view_friend_requests(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
-    let header = row()
-        .justify_between()
-        .center_y()
-        .child(
-            Button::new("Back to friends")
-                .icon(&oc_icons::ARROW_LEFT)
-                .variant(ButtonVariant::Ghost)
-                .press_on_return(true)
-                .on_press(|s: &mut AppState| s.friend_requests_open = false)
-                .build(k),
-        )
-        .child(
-            Button::new("Refresh")
-                .variant(ButtonVariant::Ghost)
-                .press_on_return(true)
-                .on_press(|s: &mut AppState| s.request_friend_requests())
-                .build(k),
-        );
+    let header = row().justify_between().center_y().child(
+        Button::new("Back to friends")
+            .icon(&oc_icons::ARROW_LEFT)
+            .variant(ButtonVariant::Ghost)
+            .press_on_return(true)
+            .on_press(|s: &mut AppState| s.friend_requests_open = false)
+            .build(k),
+    );
 
     let mut add_box = col()
         .fill(k.c.layer_01)
@@ -533,6 +530,16 @@ fn view_friend_requests(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .child(header)
         .child(add_box);
 
+    if s.friend_requests_status.failed() {
+        page = page.child(recovery(
+            k,
+            "Couldn’t update requests.",
+            AppState::request_friend_requests,
+        ));
+        if s.friend_requests.is_empty() {
+            return page;
+        }
+    }
     if s.friend_requests_status == FriendsStatus::Loading && s.friend_requests.is_empty() {
         page = page.child(
             el().fill(k.c.layer_01)
@@ -706,7 +713,6 @@ fn view_friend_requests(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 
 /// Right-side Whisper chat drawer shown when a friend is selected on the Friends page.
 pub fn view_whisper_panel(w: &ActiveWhisperState, k: &Kit, _m: DensityMetrics) -> El {
-    let cid_refresh = w.cid.clone();
     let (name, tag) = w
         .riot_id
         .split_at(w.riot_id.rfind('#').unwrap_or(w.riot_id.len()));
@@ -737,18 +743,6 @@ pub fn view_whisper_panel(w: &ActiveWhisperState, k: &Kit, _m: DensityMetrics) -
                 .gap(4.0)
                 .center_y()
                 .child(
-                    Button::new("Refresh")
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(move |s: &mut AppState| {
-                            if let Some(tx) = &s.cmd_tx {
-                                let _ = tx.send(RiotCommand::LoadWhisper {
-                                    cid: cid_refresh.clone(),
-                                });
-                            }
-                        })
-                        .build(k),
-                )
-                .child(
                     IconButton::new(&ICON_HISTORY)
                         .variant(IconButtonVariant::GhostMuted)
                         .label("View encounters")
@@ -770,13 +764,20 @@ pub fn view_whisper_panel(w: &ActiveWhisperState, k: &Kit, _m: DensityMetrics) -
         );
 
     let mut msg_list = col().gap(8.0).padding(16.0);
+    if w.read_failed {
+        msg_list = msg_list.child(recovery(
+            k,
+            "Couldn’t load new messages.",
+            AppState::request_transcript,
+        ));
+    }
     if w.loading && w.messages.is_empty() {
         msg_list = msg_list.child(
             text("Loading recent messages…")
                 .font(ui_style(k, 12.5))
                 .color(k.c.text_muted),
         );
-    } else if w.messages.is_empty() {
+    } else if w.messages.is_empty() && !w.read_failed {
         msg_list = msg_list.child(
             text("No recent messages. Type below to send a Riot whisper.")
                 .font(ui_style(k, 12.5))

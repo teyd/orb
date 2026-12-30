@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Keep Friends, Requests, Whispers, Blocklist and Shop current automatically. Retry failed reads inline or use F5. Preserve messages, drafts and send errors when a read fails.
+
 - Show the Riot blocklist when the client returns both a current and a legacy player name.
 
 - Block or unblock players on Riot directly from the Live Match table during agent select and in game.

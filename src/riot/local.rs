@@ -311,8 +311,20 @@ pub struct LocalFriend {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct MessagesResponse {
-    #[serde(default)]
     pub messages: Vec<LocalChatMessage>,
+}
+
+#[test]
+fn messages_response_requires_an_explicit_list() {
+    assert!(
+        serde_json::from_str::<MessagesResponse>(r#"{"errorCode":"CHAT_DISCONNECTED"}"#).is_err()
+    );
+    assert!(
+        serde_json::from_str::<MessagesResponse>(r#"{"messages":[]}"#)
+            .unwrap()
+            .messages
+            .is_empty()
+    );
 }
 
 #[derive(Debug, Clone, Deserialize)]

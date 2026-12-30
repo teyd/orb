@@ -76,24 +76,15 @@ pub fn view_blocklist(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 ),
         )
         .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    TextInput::new(&s.block_search)
-                        .label("Filter blocked")
-                        .width(Some(200.0))
-                        .placeholder("Filter blocked…")
-                        .on_edit(|s: &mut AppState| &mut s.block_search)
-                        .build(k)
-                        .key("search-blocklist"),
-                )
-                .child(
-                    Button::new("Refresh")
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(|s: &mut AppState| s.request_blocklist())
-                        .build(k),
-                ),
+            row().gap(8.0).center_y().child(
+                TextInput::new(&s.block_search)
+                    .label("Filter blocked")
+                    .width(Some(200.0))
+                    .placeholder("Filter blocked…")
+                    .on_edit(|s: &mut AppState| &mut s.block_search)
+                    .build(k)
+                    .key("search-blocklist"),
+            ),
         );
 
     let q = s.block_search.text.trim().to_ascii_lowercase();
@@ -103,10 +94,16 @@ pub fn view_blocklist(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .filter(|b| q.is_empty() || b.riot_id().to_ascii_lowercase().contains(&q))
         .collect();
 
-    let body = if s.blocked_players.is_empty() {
+    let body = if s.blocked_players.is_empty() && s.blocklist_status.failed() {
+        super::friends::recovery(
+            k,
+            "Couldn’t load your Riot blocklist.",
+            AppState::request_blocklist,
+        )
+    } else if s.blocked_players.is_empty() {
         let msg = match s.blocklist_status {
             FriendsStatus::Loading => "Loading blocked players from Riot Client…",
-            FriendsStatus::Failed => "Couldn’t load your Riot blocklist. Try refreshing.",
+            FriendsStatus::Idle => "Waiting for Riot Client…",
             _ => "Your Riot blocklist is empty.",
         };
         col()
@@ -196,6 +193,17 @@ pub fn view_blocklist(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .padding(m.page_inset)
         .gap(m.group_gap)
         .child(add_bar)
+        .child(
+            if !s.blocked_players.is_empty() && s.blocklist_status.failed() {
+                super::friends::recovery(
+                    k,
+                    "Couldn’t update your blocklist.",
+                    AppState::request_blocklist,
+                )
+            } else {
+                el()
+            },
+        )
         .child(
             col()
                 .key("blocklist-scroll")
