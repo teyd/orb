@@ -1,3 +1,10 @@
+## Unreleased
+
+- Run Orb Dev alongside Orb with separate settings, storage, logs and tray identity. Use sample scenes offline or inspect a signed-in Riot session in read-only mode.
+- Test changes locally with automatic restarts, offline replays, Rune interaction and layout checks, and a Windows packaging dry run.
+- Isolate benchmarks from the installed app and discover integration tests automatically during release checks.
+- Keep status messages and their actions inside the window, including at the minimum window size.
+
 ## Orb 0.9.4
 
 ### improvements

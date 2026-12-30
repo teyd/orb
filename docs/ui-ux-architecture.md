@@ -196,7 +196,7 @@ Use a 172-wide category list and one scrolling detail column capped at 760. Belo
 | Appearance & Privacy | Streamer Mode on with masking scope and tracking explanation. Window Material Solid Dark or Mica. UI Density Compact or Comfortable. Apply without restarting or losing focus. |
 | Features | Dodge List on, Rename History tracking on, Dodge List Toast Notifications off and dependent on Dodge List. Match History depth 5 / 10 (default) / 20. Changing depth reuses cache and applies to the next profile request. |
 | External Links | Reorder via Move up/down, enable, edit or delete tools. Confirm deletion. Restore defaults recreates missing built-ins without erasing custom entries. |
-| About & Updates | Installed Orb version, Velopack status, last check, static manifestId and last successful lookup, Refresh Static Data, resolved shared SQLite file path and Open Folder. Wrap long paths and offer copy for the manifest. |
+| About & Updates | Installed Orb version, Rune update status, static manifestId, Refresh Static Data, resolved shared SQLite file path and Open Folder. Wrap long paths and offer copy for the manifest. |
 
 The tool editor uses a Dialog with display name, enabled Switch, URL template, clickable variable reference and read-only live preview using synthetic data. Validate on edit and disable Save for blank or duplicate names, unknown variables, malformed escapes, unresolved braces or invalid URLs. Permit absolute HTTPS with fixed host, no credentials or host substitutions. Show the final host before launch. Revalidate expanded URLs and refuse control characters or a changed authority. Never preview by sending network requests.
 
@@ -207,7 +207,7 @@ The tool editor uses a Dialog with display name, enabled Switch, URL template, c
 
 `{puuid}` is the immutable subject. `{name}` and `{tag}` are raw GameName and TagLine without the separator, for safe literal values only. Reject raw delimiters that would change URL structure. `{name_url}` and `{tag_url}` percent-encode UTF-8 once per RFC 3986. `{name_plus}` uses the same encoding with spaces as + and literal plus as %2B. For “Blue Sky#EUW” show “Blue%20Sky%23EUW” in Tracker.gg. Keep vtl.lol PUUID-first. Offer `{name_plus}_{tag}` as a fallback identifier for templates supporting that form.
 
-- Velopack moves from Check for Updates to Checking, then Up to date or Available with version and Download. Show determinate progress when known, then Downloaded and Restart to Update. Protect unsaved edits and warn during an active match. Allow Later. Show Retry on failure and explain unavailable updater in unpackaged builds. Manual check remains available when automation is off.
+- Rune checks the GitHub Releases feed. Installed builds can stage an update and restart. Portable builds can open the download page. Manual checks remain available when automation is off in Orb. Orb Dev disables both manual and automatic updates.
 - Check static version at startup. Refresh Static Data repeats that check. Unchanged manifest means “Already current”. Only a changed manifest or initial population loads playable agents, maps, competitive tiers, weapons, player cards and content tiers. Stage a complete replacement before switching manifest. Retain the last good cache on failure and show “Using saved data” with timestamp and Retry. Do not rely on ETag. Open Folder opens the containing directory, with an inline error if unavailable.
 
 ## 6. State and recovery
