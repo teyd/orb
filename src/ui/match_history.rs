@@ -1,8 +1,8 @@
 use chrono::{DateTime, Local, Utc};
 use rune::{Color, El, ScrollSpec, TextEdit, col, el, icon, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover,
-    ScrollBar, TextInput,
+    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
+    Placement, Popover, ScrollBar, TextInput,
 };
 use rune_theme_opencode::icons as oc_icons;
 
@@ -119,16 +119,68 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .center_y()
                 .child(
                     TextInput::new(&s.history_search_edit)
-                        .width(Some(320.0))
-                        .placeholder("Search or filter (map:ascent vs:alice kd>=1.5)…")
+                        .width(Some(380.0))
+                        .placeholder("Search in English (e.g. ranked wins on Haven, Jett games with 20+ kills)…")
                         .on_edit(|s: &mut AppState| &mut s.history_search_edit)
                         .on_change(|s: &mut AppState, _| s.trigger_history_query())
                         .on_submit(|s: &mut AppState, _| s.commit_history_search_bar())
                         .build(k),
                 )
+                .child(
+                    Badge::new("English only")
+                        .variant(BadgeVariant::Subtle)
+                        .build(k),
+                )
                 .child(add_filter_btn),
         )
         .child(right_summary);
+
+    let suggestions = crate::filter::suggest_history_queries(
+        &s.history_search_edit.text,
+        &s.recorded_matches,
+        &s.catalog,
+        s.settings.streamer_mode,
+    );
+    let suggestions_row = if suggestions.is_empty() {
+        None
+    } else {
+        let mut srow = row().flex_wrap().gap(6.0).center_y();
+        let heading = if s.history_search_edit.text.trim().is_empty() {
+            "Suggestions"
+        } else {
+            "Autocomplete"
+        };
+        srow = srow.child(
+            text(heading)
+                .font(ui_style(k, 11.5))
+                .color(k.c.text_faint),
+        );
+        for (idx, sug) in suggestions.into_iter().enumerate() {
+            let query_to_apply = sug.query.clone();
+            srow = srow.child(
+                row()
+                    .key(format!("history-sug-{idx}"))
+                    .h(24.0)
+                    .px(9.0)
+                    .radius(k.radius.md)
+                    .fill(k.c.layer_01)
+                    .border(0.5, k.c.border_muted)
+                    .center_y()
+                    .hover(k.c.hover)
+                    .help(sug.category)
+                    .on_press(move |s: &mut AppState| {
+                        s.history_search_edit = TextEdit::new(query_to_apply.clone());
+                        s.commit_history_search_bar();
+                    })
+                    .child(
+                        text(sug.label)
+                            .font(ui_style(k, 11.5))
+                            .color(k.c.text_muted),
+                    ),
+            );
+        }
+        Some(srow)
+    };
 
     let chips_row = if s.history_rules.is_empty() {
         None
@@ -192,6 +244,9 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .padding(m.page_inset)
         .gap(m.group_gap)
         .child(toolbar);
+    if let Some(sugs) = suggestions_row {
+        root = root.child(sugs);
+    }
     if let Some(chips) = chips_row {
         root = root.child(chips);
     }

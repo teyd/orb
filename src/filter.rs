@@ -400,28 +400,322 @@ impl HistoryAggregateStats {
     }
 }
 
-/// Deterministic English token parser for the unified Match History search bar.
-/// Recognizes tokens like `map:ascent,haven`, `-map:breeze`, `q:ranked`, `me:jett`,
-/// `ally:sage`, `enemy:reyna`, `with:alice`, `vs:bob`, `is:win`, `is:ot`, `has:dodge`,
-/// `party:duo`, `last:30d`, `kd>=1.5`, `kills>=20`, `diff>=5`.
-/// Unrecognized bare words stay in `quick_text`.
+/// Offline, rule-based English-only natural-language parser for the Match History search bar.
+///
+/// Translates plain English phrases into structured `FilterRule`s without any AI model,
+/// cloud call, or legacy `key:value` syntax.
+///
+/// Examples:
+/// - `"ranked wins on Haven"` -> Queue(Competitive) + Outcome(Win) + Map(Haven)
+/// - `"Jett games with 20+ kills"` -> My Agent(Jett) + Kills >= 20
+/// - `"duo losses against Reyna in last 7 days"` -> Party(Duo) + Outcome(Loss) + Enemy Agent(Reyna) + Last 7d
+/// - `"overtime matches not on Breeze with 1.5+ kd"` -> Overtime + Map(is not Breeze) + K/D >= 1.5
+///
+/// Unrecognized bare words (such as player Riot IDs) stay in `quick_text`.
 pub fn parse_query_bar(input: &str, catalog: &StaticCatalog) -> (Vec<FilterRule>, String) {
-    let mut rules = Vec::new();
-    let mut leftover = Vec::new();
+    let raw_tokens = split_query_tokens(input);
+    let mut rules: Vec<FilterRule> = Vec::new();
+    let mut leftover: Vec<String> = Vec::new();
 
-    for raw in split_query_tokens(input) {
-        let token = raw.trim();
-        if token.is_empty() {
+    // Pre-collect dynamic map & agent dictionaries from StaticCatalog (plus built-in fallbacks).
+    let maps = build_map_dictionary(catalog);
+    let agents = build_agent_dictionary(catalog);
+
+    let mut i = 0usize;
+    let mut negated = false;
+    let mut relation_hint: Option<RelationHint> = None;
+
+    while i < raw_tokens.len() {
+        let raw = raw_tokens[i].trim();
+        if raw.is_empty() {
+            i += 1;
             continue;
         }
-        if let Some(rule) = parse_single_token(token, catalog) {
-            rules.push(rule);
-        } else {
-            leftover.push(token.to_string());
+        let clean = strip_edge_punctuation(raw);
+        let low = clean.to_ascii_lowercase();
+        if low.is_empty() {
+            i += 1;
+            continue;
         }
+
+        // Legacy `key:value` syntax is intentionally removed from user input by default:
+        // treat colon-prefixed tokens as plain quick_text instead of parsing them as operators.
+        if raw.contains(':') && !raw.contains('#') {
+            leftover.push(raw.to_string());
+            negated = false;
+            relation_hint = None;
+            i += 1;
+            continue;
+        }
+
+        // 1. Negation modifiers: "not", "no", "without", "except", "excluding"
+        if matches!(low.as_str(), "not" | "no" | "without" | "except" | "excluding") {
+            negated = true;
+            i += 1;
+            continue;
+        }
+
+        // 2. Multi-word date phrases: "last 7 days", "past 30 days", "last week", "last month",
+        //    "last 24h", "today", "yesterday"
+        if let Some((df, consumed)) = parse_date_phrase(&raw_tokens[i..]) {
+            rules.push(FilterRule::Date(df));
+            negated = false;
+            relation_hint = None;
+            i += consumed;
+            continue;
+        }
+
+        // 3. Multi-word numeric comparisons:
+        //    "20+ kills", "at least 20 kills", "over 1.5 kd", "under 10 kills", "kd above 1.5",
+        //    "close games", "blowouts"
+        if let Some((num_rule, consumed)) = parse_numeric_phrase(&raw_tokens[i..]) {
+            rules.push(num_rule);
+            negated = false;
+            relation_hint = None;
+            i += consumed;
+            continue;
+        }
+
+        // 4. Multi-word queue names: "team deathmatch", "spike rush"
+        if i + 1 < raw_tokens.len() {
+            let next_low = strip_edge_punctuation(&raw_tokens[i + 1]).to_ascii_lowercase();
+            let pair = format!("{low} {next_low}");
+            if let Some((qid, label)) = canonical_queue_nl(&pair) {
+                rules.push(FilterRule::Queue {
+                    op: set_op(negated),
+                    queue_ids: vec![qid.to_string()],
+                    labels: vec![label.to_string()],
+                });
+                negated = false;
+                relation_hint = None;
+                i += 2;
+                continue;
+            }
+            if matches!(pair.as_str(), "5 stack" | "five stack") {
+                rules.push(FilterRule::Party {
+                    op: set_op(negated),
+                    buckets: vec![PartyBucket::FiveStack],
+                });
+                negated = false;
+                relation_hint = None;
+                i += 2;
+                continue;
+            }
+            if matches!(pair.as_str(), "dodge list" | "flagged player" | "flagged players") {
+                rules.push(FilterRule::Dodge(if negated {
+                    DodgeFilter::NoneDodged
+                } else {
+                    DodgeFilter::AnyDodged
+                }));
+                negated = false;
+                relation_hint = None;
+                i += 2;
+                continue;
+            }
+            if matches!(pair.as_str(), "flagged ally" | "dodged ally") {
+                rules.push(FilterRule::Dodge(DodgeFilter::AllyDodged));
+                negated = false;
+                relation_hint = None;
+                i += 2;
+                continue;
+            }
+            if matches!(pair.as_str(), "flagged enemy" | "dodged enemy") {
+                rules.push(FilterRule::Dodge(DodgeFilter::EnemyDodged));
+                negated = false;
+                relation_hint = None;
+                i += 2;
+                continue;
+            }
+        }
+
+        // 5. Relation hints before an agent or player name
+        if matches!(low.as_str(), "against" | "vs" | "versus" | "enemy") {
+            relation_hint = Some(RelationHint::Enemy);
+            i += 1;
+            continue;
+        }
+        if matches!(low.as_str(), "ally" | "teammate") {
+            relation_hint = Some(RelationHint::Ally);
+            i += 1;
+            continue;
+        }
+        if low == "with" {
+            // "with 20+ kills" / "with flagged" / "with duo" / "with Alice#EUW" / "with Sage"
+            // Peek ahead: if next token starts a numeric/dodge/party/date phrase, treat "with" as filler.
+            if i + 1 < raw_tokens.len()
+                && (parse_numeric_phrase(&raw_tokens[i + 1..]).is_some()
+                    || parse_date_phrase(&raw_tokens[i + 1..]).is_some()
+                    || is_keyword_token(&raw_tokens[i + 1]))
+            {
+                i += 1;
+                continue;
+            }
+            relation_hint = Some(RelationHint::With);
+            i += 1;
+            continue;
+        }
+
+        // 6. Grammatical filler words (consume cleanly so they don't pollute quick_text)
+        if matches!(
+            low.as_str(),
+            "game" | "games" | "match" | "matches" | "on" | "in" | "as" | "playing" | "played"
+                | "my" | "the" | "a" | "an" | "of" | "from" | "where" | "and" | "all" | "only"
+                | "for" | "had" | "have" | "having"
+        ) {
+            i += 1;
+            continue;
+        }
+
+        // 7. Single-word queue (with typo tolerance)
+        if let Some((qid, label)) = canonical_queue_nl(&low) {
+            rules.push(FilterRule::Queue {
+                op: set_op(negated),
+                queue_ids: vec![qid.to_string()],
+                labels: vec![label.to_string()],
+            });
+            negated = false;
+            relation_hint = None;
+            i += 1;
+            continue;
+        }
+
+        // 8. Outcome keywords (with typo tolerance)
+        if let Some(outcome) = parse_outcome_word(&low) {
+            rules.push(FilterRule::Outcome {
+                op: set_op(negated),
+                outcomes: vec![outcome],
+            });
+            negated = false;
+            relation_hint = None;
+            i += 1;
+            continue;
+        }
+
+        // 9. Overtime
+        if matches!(low.as_str(), "overtime" | "ot") || fuzzy_eq(&low, "overtime", 1) {
+            rules.push(FilterRule::Overtime(!negated));
+            negated = false;
+            relation_hint = None;
+            i += 1;
+            continue;
+        }
+
+        // 10. Party buckets
+        if let Some(bucket) = parse_party_word(&low) {
+            rules.push(FilterRule::Party {
+                op: set_op(negated),
+                buckets: vec![bucket],
+            });
+            negated = false;
+            relation_hint = None;
+            i += 1;
+            continue;
+        }
+
+        // 11. Dodge / flagged
+        if matches!(low.as_str(), "flagged" | "dodged" | "dodge") {
+            let df = if negated {
+                DodgeFilter::NoneDodged
+            } else if relation_hint == Some(RelationHint::Ally) {
+                DodgeFilter::AllyDodged
+            } else if relation_hint == Some(RelationHint::Enemy) {
+                DodgeFilter::EnemyDodged
+            } else {
+                DodgeFilter::AnyDodged
+            };
+            rules.push(FilterRule::Dodge(df));
+            negated = false;
+            relation_hint = None;
+            i += 1;
+            continue;
+        }
+
+        // 12. Dynamic Map match (exact or typo-tolerant) — skip if token contains `#` (Riot ID)
+        if !raw.contains('#')
+            && let Some((map_id, label)) = match_dictionary(&low, &maps)
+        {
+            rules.push(FilterRule::Map {
+                op: set_op(negated),
+                map_ids: vec![map_id],
+                labels: vec![label],
+            });
+            negated = false;
+            relation_hint = None;
+            i += 1;
+            continue;
+        }
+
+        // 13. Dynamic Agent match (exact or typo-tolerant) — skip if token contains `#` (Riot ID)
+        if !raw.contains('#')
+            && let Some((agent_id, label)) = match_dictionary(&low, &agents)
+        {
+            let relation = match relation_hint {
+                Some(RelationHint::Enemy) => AgentRelation::Enemy,
+                Some(RelationHint::Ally) | Some(RelationHint::With) => AgentRelation::Ally,
+                None => AgentRelation::Me,
+            };
+            rules.push(FilterRule::Agent {
+                relation,
+                op: set_op(negated),
+                agent_ids: vec![agent_id],
+                labels: vec![label],
+            });
+            negated = false;
+            relation_hint = None;
+            i += 1;
+            continue;
+        }
+
+        // 14. Player name after "with" / "against" / "vs"
+        if let Some(hint) = relation_hint.take() {
+            let relation = match hint {
+                RelationHint::Enemy => PlayerRelation::AgainstEnemy,
+                RelationHint::Ally | RelationHint::With => PlayerRelation::WithAlly,
+            };
+            rules.push(FilterRule::Player {
+                relation,
+                query: clean.to_string(),
+            });
+            negated = false;
+            i += 1;
+            continue;
+        }
+
+        // 15. Unrecognized token -> plain quick_text search (e.g. player Riot ID or tag)
+        leftover.push(raw.to_string());
+        negated = false;
+        i += 1;
     }
 
     (rules, leftover.join(" "))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RelationHint {
+    With,
+    Ally,
+    Enemy,
+}
+
+fn set_op(negated: bool) -> SetOp {
+    if negated {
+        SetOp::IsNoneOf
+    } else {
+        SetOp::IsAnyOf
+    }
+}
+
+fn strip_edge_punctuation(s: &str) -> &str {
+    s.trim_matches(|c: char| matches!(c, ',' | '.' | ';' | '?' | '!' | '(' | ')'))
+}
+
+fn is_keyword_token(raw: &str) -> bool {
+    let low = strip_edge_punctuation(raw).to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "flagged" | "dodged" | "dodge" | "solo" | "duo" | "trio" | "stacked" | "party"
+            | "overtime" | "ot" | "ally" | "enemy" | "teammate"
+    )
 }
 
 fn split_query_tokens(input: &str) -> Vec<String> {
@@ -445,193 +739,223 @@ fn split_query_tokens(input: &str) -> Vec<String> {
     out
 }
 
-fn parse_single_token(token: &str, catalog: &StaticCatalog) -> Option<FilterRule> {
-    // Numeric comparisons: `kd>=1.5`, `kills>=20`, `diff<=2`
-    for (prefix, metric) in [
-        ("kd", NumericMetric::Kd),
-        ("kills", NumericMetric::Kills),
-        ("diff", NumericMetric::ScoreDiff),
-    ] {
-        let lower = token.to_ascii_lowercase();
-        if let Some(rest) = lower.strip_prefix(prefix) {
-            if let Some(v) = rest.strip_prefix(">=").and_then(|s| s.parse::<f64>().ok()) {
-                return Some(FilterRule::Numeric {
-                    metric,
-                    op: CmpOp::Gte(v),
-                });
-            }
-            if let Some(v) = rest.strip_prefix("<=").and_then(|s| s.parse::<f64>().ok()) {
-                return Some(FilterRule::Numeric {
-                    metric,
-                    op: CmpOp::Lte(v),
-                });
-            }
-            if let Some(v) = rest.strip_prefix('>').and_then(|s| s.parse::<f64>().ok()) {
-                return Some(FilterRule::Numeric {
-                    metric,
-                    op: CmpOp::Gte(v),
-                });
-            }
-            if let Some(v) = rest.strip_prefix('<').and_then(|s| s.parse::<f64>().ok()) {
-                return Some(FilterRule::Numeric {
-                    metric,
-                    op: CmpOp::Lte(v),
-                });
+fn parse_date_phrase(tokens: &[String]) -> Option<(DateFilter, usize)> {
+    let w0 = strip_edge_punctuation(&tokens[0]).to_ascii_lowercase();
+    if w0 == "today" || w0 == "24h" {
+        return Some((DateFilter::LastDays(1), 1));
+    }
+    if w0 == "yesterday" {
+        return Some((DateFilter::LastDays(2), 1));
+    }
+    if matches!(w0.as_str(), "last" | "past" | "this") && tokens.len() >= 2 {
+        let w1 = strip_edge_punctuation(&tokens[1]).to_ascii_lowercase();
+        if w1 == "24h" || w1 == "day" {
+            return Some((DateFilter::LastDays(1), 2));
+        }
+        if w1 == "week" {
+            return Some((DateFilter::LastDays(7), 2));
+        }
+        if w1 == "month" {
+            return Some((DateFilter::LastDays(30), 2));
+        }
+        if let Some(d) = w1.strip_suffix('d').and_then(|n| n.parse::<u32>().ok()) {
+            return Some((DateFilter::LastDays(d.max(1)), 2));
+        }
+        if let Ok(n) = w1.parse::<u32>() {
+            if tokens.len() >= 3 {
+                let w2 = strip_edge_punctuation(&tokens[2]).to_ascii_lowercase();
+                if matches!(w2.as_str(), "d" | "day" | "days") {
+                    return Some((DateFilter::LastDays(n.max(1)), 3));
+                }
+                if matches!(w2.as_str(), "w" | "week" | "weeks") {
+                    return Some((DateFilter::LastDays(n.saturating_mul(7).max(1)), 3));
+                }
+                if matches!(w2.as_str(), "h" | "hour" | "hours") {
+                    return Some((DateFilter::LastDays(n.div_ceil(24).max(1)), 3));
+                }
             }
         }
     }
+    None
+}
 
-    let (negated, body) = match token.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, token),
-    };
-    let (key, val) = body.split_once(':')?;
-    if val.is_empty() {
-        return None;
-    }
-    let op = if negated {
-        SetOp::IsNoneOf
-    } else {
-        SetOp::IsAnyOf
-    };
-
-    match key.to_ascii_lowercase().as_str() {
-        "map" => {
-            let mut ids = Vec::new();
-            let mut labels = Vec::new();
-            for item in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                let low = item.to_ascii_lowercase();
-                if let Some((url, asset)) = catalog
-                    .maps_by_url
-                    .iter()
-                    .find(|(_, a)| a.display_name.to_ascii_lowercase() == low || a.display_name.to_ascii_lowercase().starts_with(&low))
-                {
-                    ids.push(url.to_ascii_lowercase());
-                    labels.push(asset.display_name.clone());
-                } else {
-                    ids.push(low);
-                    labels.push(item.to_string());
-                }
-            }
-            (!ids.is_empty()).then_some(FilterRule::Map {
-                op,
-                map_ids: ids,
-                labels,
-            })
-        }
-        "q" | "queue" => {
-            let mut ids = Vec::new();
-            let mut labels = Vec::new();
-            for item in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some((qid, label)) = canonical_queue(item) {
-                    ids.push(qid.to_string());
-                    labels.push(label.to_string());
-                }
-            }
-            (!ids.is_empty()).then_some(FilterRule::Queue {
-                op,
-                queue_ids: ids,
-                labels,
-            })
-        }
-        "me" | "ally" | "enemy" | "agent" => {
-            let relation = match key.to_ascii_lowercase().as_str() {
-                "me" => AgentRelation::Me,
-                "ally" => AgentRelation::Ally,
-                "enemy" => AgentRelation::Enemy,
-                _ => AgentRelation::Any,
-            };
-            let mut ids = Vec::new();
-            let mut labels = Vec::new();
-            for item in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                let low = item.to_ascii_lowercase();
-                if let Some((uuid, asset)) = catalog
-                    .agents
-                    .iter()
-                    .find(|(_, a)| a.display_name.to_ascii_lowercase() == low || a.display_name.to_ascii_lowercase().starts_with(&low))
-                {
-                    ids.push(uuid.to_ascii_lowercase());
-                    labels.push(asset.display_name.clone());
-                } else {
-                    ids.push(low);
-                    labels.push(item.to_string());
-                }
-            }
-            (!ids.is_empty()).then_some(FilterRule::Agent {
-                relation,
-                op,
-                agent_ids: ids,
-                labels,
-            })
-        }
-        "with" => Some(FilterRule::Player {
-            relation: PlayerRelation::WithAlly,
-            query: val.to_string(),
-        }),
-        "vs" | "against" => Some(FilterRule::Player {
-            relation: PlayerRelation::AgainstEnemy,
-            query: val.to_string(),
-        }),
-        "player" => Some(FilterRule::Player {
-            relation: PlayerRelation::Any,
-            query: val.to_string(),
-        }),
-        "is" => match val.to_ascii_lowercase().as_str() {
-            "win" | "w" => Some(FilterRule::Outcome {
-                op,
-                outcomes: vec![MatchOutcome::Win],
-            }),
-            "loss" | "lose" | "l" => Some(FilterRule::Outcome {
-                op,
-                outcomes: vec![MatchOutcome::Loss],
-            }),
-            "draw" | "d" => Some(FilterRule::Outcome {
-                op,
-                outcomes: vec![MatchOutcome::Draw],
-            }),
-            "remake" | "rmk" => Some(FilterRule::Outcome {
-                op,
-                outcomes: vec![MatchOutcome::Remake],
-            }),
-            "ot" | "overtime" => Some(FilterRule::Overtime(!negated)),
-            _ => None,
-        },
-        "has" => match val.to_ascii_lowercase().as_str() {
-            "dodge" | "flagged" => Some(FilterRule::Dodge(if negated {
-                DodgeFilter::NoneDodged
-            } else {
-                DodgeFilter::AnyDodged
-            })),
-            _ => None,
-        },
-        "party" => {
-            let mut buckets = Vec::new();
-            for item in val.split(',').map(str::trim) {
-                match item.to_ascii_lowercase().as_str() {
-                    "solo" | "1" => buckets.push(PartyBucket::Solo),
-                    "duo" | "2" => buckets.push(PartyBucket::Duo),
-                    "trio" | "3" => buckets.push(PartyBucket::Trio),
-                    "5" | "5stack" | "five" => buckets.push(PartyBucket::FiveStack),
-                    "stack" | "any" | "party" => buckets.push(PartyBucket::AnyStack),
-                    _ => {}
-                }
-            }
-            (!buckets.is_empty()).then_some(FilterRule::Party { op, buckets })
-        }
-        "acc" | "account" => Some(FilterRule::Account {
-            op,
-            accounts: val.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
-        }),
-        "last" => {
-            let low = val.to_ascii_lowercase();
-            let days = low
-                .strip_suffix('d')
-                .and_then(|n| n.parse::<u32>().ok())
-                .or_else(|| (low == "24h").then_some(1))?;
-            Some(FilterRule::Date(DateFilter::LastDays(days.max(1))))
-        }
+fn parse_metric_word(w: &str) -> Option<NumericMetric> {
+    match w {
+        "kill" | "kills" | "k" => Some(NumericMetric::Kills),
+        "kd" | "k/d" => Some(NumericMetric::Kd),
+        "diff" | "round" | "rounds" => Some(NumericMetric::ScoreDiff),
         _ => None,
     }
+}
+
+fn parse_number_plus(raw: &str) -> Option<(f64, bool)> {
+    let s = strip_edge_punctuation(raw);
+    if let Some(num) = s.strip_suffix('+')
+        && let Ok(v) = num.parse::<f64>()
+    {
+        return Some((v, true));
+    }
+    if let Ok(v) = s.parse::<f64>() {
+        return Some((v, false));
+    }
+    None
+}
+
+fn parse_numeric_phrase(tokens: &[String]) -> Option<(FilterRule, usize)> {
+    let w0 = strip_edge_punctuation(&tokens[0]).to_ascii_lowercase();
+
+    // Qualitative shortcuts: "close games" (diff <= 3), "blowouts" (diff >= 7)
+    if w0 == "blowout" || w0 == "blowouts" {
+        return Some((
+            FilterRule::Numeric {
+                metric: NumericMetric::ScoreDiff,
+                op: CmpOp::Gte(7.0),
+            },
+            1,
+        ));
+    }
+    if w0 == "close" && tokens.len() >= 2 {
+        let w1 = strip_edge_punctuation(&tokens[1]).to_ascii_lowercase();
+        if matches!(w1.as_str(), "game" | "games" | "match" | "matches") {
+            return Some((
+                FilterRule::Numeric {
+                    metric: NumericMetric::ScoreDiff,
+                    op: CmpOp::Lte(3.0),
+                },
+                2,
+            ));
+        }
+    }
+
+    // Pattern A: "20+ kills", "1.5+ kd", "20 kills"
+    if tokens.len() >= 2
+        && let Some((val, is_plus)) = parse_number_plus(&tokens[0])
+    {
+        let w1 = strip_edge_punctuation(&tokens[1]).to_ascii_lowercase();
+        if let Some(metric) = parse_metric_word(&w1) {
+            if is_plus || metric == NumericMetric::Kills || metric == NumericMetric::Kd {
+                return Some((
+                    FilterRule::Numeric {
+                        metric,
+                        op: CmpOp::Gte(val),
+                    },
+                    2,
+                ));
+            }
+        }
+    }
+
+    // Pattern B: "over 20 kills", "above 1.5 kd", "under 10 kills", "below 1.0 kd"
+    if tokens.len() >= 3
+        && matches!(w0.as_str(), "over" | "above" | "under" | "below")
+        && let Some((val, _)) = parse_number_plus(&tokens[1])
+    {
+        let w2 = strip_edge_punctuation(&tokens[2]).to_ascii_lowercase();
+        if let Some(metric) = parse_metric_word(&w2) {
+            let op = if matches!(w0.as_str(), "over" | "above") {
+                CmpOp::Gte(val)
+            } else {
+                CmpOp::Lte(val)
+            };
+            return Some((FilterRule::Numeric { metric, op }, 3));
+        }
+    }
+
+    // Pattern C: "at least 20 kills", "more than 20 kills", "at most 10 kills", "less than 1.0 kd"
+    if tokens.len() >= 4 {
+        let w1 = strip_edge_punctuation(&tokens[1]).to_ascii_lowercase();
+        let pair = format!("{w0} {w1}");
+        if matches!(pair.as_str(), "at least" | "more than" | "at most" | "less than")
+            && let Some((val, _)) = parse_number_plus(&tokens[2])
+        {
+            let w3 = strip_edge_punctuation(&tokens[3]).to_ascii_lowercase();
+            if let Some(metric) = parse_metric_word(&w3) {
+                let op = if matches!(pair.as_str(), "at least" | "more than") {
+                    CmpOp::Gte(val)
+                } else {
+                    CmpOp::Lte(val)
+                };
+                return Some((FilterRule::Numeric { metric, op }, 4));
+            }
+        }
+    }
+
+    // Pattern D: "kd over 1.5", "kills above 20", "kd under 1.0"
+    if tokens.len() >= 3
+        && let Some(metric) = parse_metric_word(&w0)
+    {
+        let w1 = strip_edge_punctuation(&tokens[1]).to_ascii_lowercase();
+        if matches!(w1.as_str(), "over" | "above" | "under" | "below")
+            && let Some((val, _)) = parse_number_plus(&tokens[2])
+        {
+            let op = if matches!(w1.as_str(), "over" | "above") {
+                CmpOp::Gte(val)
+            } else {
+                CmpOp::Lte(val)
+            };
+            return Some((FilterRule::Numeric { metric, op }, 3));
+        }
+    }
+
+    None
+}
+
+fn parse_outcome_word(w: &str) -> Option<MatchOutcome> {
+    match w {
+        "win" | "wins" | "won" | "victory" | "victories" => Some(MatchOutcome::Win),
+        "loss" | "losses" | "lost" | "defeat" | "defeats" => Some(MatchOutcome::Loss),
+        "draw" | "draws" | "tie" | "tied" => Some(MatchOutcome::Draw),
+        "remake" | "remakes" => Some(MatchOutcome::Remake),
+        _ => {
+            if fuzzy_eq(w, "wins", 1) || fuzzy_eq(w, "victory", 1) {
+                Some(MatchOutcome::Win)
+            } else if fuzzy_eq(w, "losses", 1) || fuzzy_eq(w, "defeat", 1) {
+                Some(MatchOutcome::Loss)
+            } else if fuzzy_eq(w, "remake", 1) {
+                Some(MatchOutcome::Remake)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn parse_party_word(w: &str) -> Option<PartyBucket> {
+    match w {
+        "solo" => Some(PartyBucket::Solo),
+        "duo" => Some(PartyBucket::Duo),
+        "trio" => Some(PartyBucket::Trio),
+        "5-stack" | "5stack" | "fivestack" => Some(PartyBucket::FiveStack),
+        "stacked" | "stack" | "party" => Some(PartyBucket::AnyStack),
+        _ => None,
+    }
+}
+
+fn canonical_queue_nl(input: &str) -> Option<(&'static str, &'static str)> {
+    if let Some(exact) = canonical_queue(input) {
+        return Some(exact);
+    }
+    if input == "team deathmatch" {
+        return Some(("hurm", "Team Deathmatch"));
+    }
+    if input == "spike rush" {
+        return Some(("spikerush", "Spike Rush"));
+    }
+    // Typo-tolerant queue lookup for longer queue names
+    for (kw, qid, label) in [
+        ("ranked", "competitive", "Competitive"),
+        ("competitive", "competitive", "Competitive"),
+        ("unrated", "unrated", "Unrated"),
+        ("swiftplay", "swiftplay", "Swiftplay"),
+        ("deathmatch", "deathmatch", "Deathmatch"),
+        ("premier", "premier", "Premier"),
+    ] {
+        let max_dist = if kw.len() >= 8 { 2 } else { 1 };
+        if fuzzy_eq(input, kw, max_dist) {
+            return Some((qid, label));
+        }
+    }
+    None
 }
 
 pub fn canonical_queue(input: &str) -> Option<(&'static str, &'static str)> {
@@ -645,6 +969,328 @@ pub fn canonical_queue(input: &str) -> Option<(&'static str, &'static str)> {
         "premier" => Some(("premier", "Premier")),
         _ => None,
     }
+}
+
+/// Damerau-Levenshtein edit distance (supports adjacent character transpositions like `Hvaen` -> `Haven`).
+pub fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let m = a.len();
+    let n = b.len();
+    if m == 0 {
+        return n;
+    }
+    if n == 0 {
+        return m;
+    }
+    let mut dp = vec![vec![0usize; n + 1]; m + 1];
+    for (i, row) in dp.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for j in 0..=n {
+        dp[0][j] = j;
+    }
+    for i in 1..=m {
+        for j in 1..=n {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (dp[i - 1][j] + 1)
+                .min(dp[i][j - 1] + 1)
+                .min(dp[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(dp[i - 2][j - 2] + 1);
+            }
+            dp[i][j] = best;
+        }
+    }
+    dp[m][n]
+}
+
+fn fuzzy_eq(input: &str, target: &str, max_dist: usize) -> bool {
+    if input.len() < 4 || target.len() < 4 {
+        return input == target;
+    }
+    if input.len().abs_diff(target.len()) > max_dist {
+        return false;
+    }
+    damerau_levenshtein(input, target) <= max_dist
+}
+
+/// Build dynamic map lookup table `(id, display_name)` from `StaticCatalog`, with built-in
+/// fallbacks when the catalog has not been hydrated yet.
+fn build_map_dictionary(catalog: &StaticCatalog) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = catalog
+        .maps_by_url
+        .iter()
+        .filter(|(_, a)| !a.display_name.is_empty())
+        .map(|(url, a)| (url.to_ascii_lowercase(), a.display_name.clone()))
+        .collect();
+    if out.is_empty() {
+        for (id, name) in [
+            ("/game/maps/ascent/ascent", "Ascent"),
+            ("/game/maps/duality/duality", "Bind"),
+            ("/game/maps/foxtrot/foxtrot", "Breeze"),
+            ("/game/maps/canyon/canyon", "Fracture"),
+            ("/game/maps/triad/triad", "Haven"),
+            ("/game/maps/port/port", "Icebox"),
+            ("/game/maps/jam/jam", "Lotus"),
+            ("/game/maps/pitt/pitt", "Pearl"),
+            ("/game/maps/bonsai/bonsai", "Split"),
+            ("/game/maps/juliett/juliett", "Sunset"),
+            ("/game/maps/infinity/infinity", "Abyss"),
+            ("/game/maps/rook/rook", "Corrode"),
+        ] {
+            out.push((id.to_string(), name.to_string()));
+        }
+    }
+    out
+}
+
+/// Build dynamic agent lookup table `(uuid, display_name)` from `StaticCatalog`, with built-in
+/// fallbacks when the catalog has not been hydrated yet.
+fn build_agent_dictionary(catalog: &StaticCatalog) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = catalog
+        .agents
+        .iter()
+        .filter(|(_, a)| !a.display_name.is_empty())
+        .map(|(uuid, a)| (uuid.to_ascii_lowercase(), a.display_name.clone()))
+        .collect();
+    if out.is_empty() {
+        for (id, name) in [
+            ("add6443a-41bd-e414-f6ad-e58d267f4e95", "Jett"),
+            ("a3bfb853-43b2-7238-a4f1-ad90e9e46bcc", "Reyna"),
+            ("8e253930-4c05-31dd-1b6c-968525494517", "Omen"),
+            ("569fdd95-4d10-43ab-ca70-79becc718b46", "Sage"),
+            ("320b2a48-4d9b-a075-30f1-1f93a9b638fa", "Sova"),
+            ("117ed9e3-49f3-6512-3ccf-0cada7e3823b", "Cypher"),
+            ("f94c3b30-42be-e959-889c-5aa313dba261", "Raze"),
+            ("22697a3d-45bf-8dd7-4fec-84a9e28c69d7", "Chamber"),
+            ("707eab51-4836-f488-046a-cda6bf494859", "Viper"),
+            ("6f2a04ca-43e0-be17-7f36-b3908627744d", "Skye"),
+            ("9f0d8ba9-4140-b941-57d3-a7ad57c6b417", "Brimstone"),
+            ("eb93336a-449b-9c1b-0a54-a891f7921d69", "Phoenix"),
+            ("5f8d3a7f-467b-97f3-062c-13acf203c006", "Breach"),
+            ("1e58de9c-4950-5125-93e9-a0aee9f98746", "Killjoy"),
+            ("7f94d92c-4234-0a36-9646-3a87eb8b5c89", "Yoru"),
+            ("41fb69c1-4189-7b37-f117-bcaf1e96f1bf", "Astra"),
+            ("601dbbe7-43ce-be57-2a40-4abd24953621", "KAY/O"),
+            ("bb2a4828-46eb-8cd1-e765-15848195d751", "Neon"),
+            ("dade69b4-4f5a-8528-247b-219e5a1facd6", "Fade"),
+            ("95b78ed7-4637-86d9-7e41-71ba8c293152", "Harbor"),
+            ("e370fa57-4757-3604-3648-499e1f642d3f", "Gekko"),
+            ("cc8b64c8-4b25-4ff9-6e7f-37b4da43d235", "Deadlock"),
+            ("0e38b510-41a8-5780-5e8f-568b2a4f2d6c", "Iso"),
+            ("1dbf2edd-4729-0984-3115-daa5eed44993", "Clove"),
+            ("efba5359-4016-a1e5-7626-b1ae76895940", "Vyse"),
+            ("b444168c-4e35-8076-db47-ef9bf368f384", "Tejo"),
+            ("df1cb487-4902-002e-5c17-d28e83e78588", "Waylay"),
+        ] {
+            out.push((id.to_string(), name.to_string()));
+        }
+    }
+    out
+}
+
+fn match_dictionary(token_low: &str, entries: &[(String, String)]) -> Option<(String, String)> {
+    // Pass 1: exact normalized match (also handles "kayo" -> "KAY/O")
+    let norm_in: String = token_low.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    if norm_in.len() < 3 {
+        return None;
+    }
+    for (id, label) in entries {
+        let norm_label: String = label
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if norm_in == norm_label {
+            return Some((id.clone(), label.clone()));
+        }
+    }
+    // Pass 2: typo-tolerant Damerau-Levenshtein match (min 4 chars)
+    if norm_in.len() < 4 {
+        return None;
+    }
+    let mut best: Option<(usize, &str, &str)> = None;
+    for (id, label) in entries {
+        let norm_label: String = label
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if norm_label.len() < 4 {
+            continue;
+        }
+        let max_dist = if norm_label.len() >= 6 { 2 } else { 1 };
+        if norm_in.len().abs_diff(norm_label.len()) > max_dist {
+            continue;
+        }
+        let d = damerau_levenshtein(&norm_in, &norm_label);
+        if d <= max_dist && best.is_none_or(|(bd, _, _)| d < bd) {
+            best = Some((d, id.as_str(), label.as_str()));
+        }
+    }
+    best.map(|(_, id, label)| (id.to_string(), label.to_string()))
+}
+
+/// An autocomplete or history-derived search suggestion shown below the Match History search bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchSuggestion {
+    pub label: String,
+    pub query: String,
+    pub category: &'static str,
+}
+
+/// Generate English-only autocomplete & personalized suggestions from the user's own Match History
+/// and dynamic `StaticCatalog` (maps & agents), strictly respecting `streamer_mode`.
+pub fn suggest_history_queries(
+    input: &str,
+    matches: &[RecordedMatch],
+    catalog: &StaticCatalog,
+    streamer_mode: bool,
+) -> Vec<SearchSuggestion> {
+    let trimmed = input.trim();
+    let maps = build_map_dictionary(catalog);
+    let agents = build_agent_dictionary(catalog);
+    let mut out = Vec::new();
+
+    if trimmed.is_empty() {
+        // Personalized suggestions derived from the user's own recorded match history.
+        let mut map_counts: std::collections::HashMap<String, usize> = Default::default();
+        let mut agent_counts: std::collections::HashMap<String, usize> = Default::default();
+        let mut ally_counts: std::collections::HashMap<String, usize> = Default::default();
+
+        for m in matches {
+            if let Some((_, name)) = maps
+                .iter()
+                .find(|(id, _)| id.eq_ignore_ascii_case(&m.map_id))
+            {
+                *map_counts.entry(name.clone()).or_insert(0) += 1;
+            }
+            if let Some((_, name)) = agents
+                .iter()
+                .find(|(id, _)| id.eq_ignore_ascii_case(&m.self_agent_id))
+            {
+                *agent_counts.entry(name.clone()).or_insert(0) += 1;
+            }
+            for p in &m.players {
+                if p.is_self || !team_is_ally(p.team, m.self_team, m.is_ffa) {
+                    continue;
+                }
+                if streamer_mode && p.incognito.unwrap_or(true) {
+                    continue;
+                }
+                if let Some(rid) = p.riot_id.as_deref().filter(|s| !s.is_empty()) {
+                    *ally_counts.entry(rid.to_string()).or_insert(0) += 1;
+                }
+            }
+        }
+
+        if let Some((top_map, _)) = map_counts.into_iter().max_by_key(|(_, c)| *c) {
+            out.push(SearchSuggestion {
+                label: format!("ranked wins on {top_map}"),
+                query: format!("ranked wins on {top_map}"),
+                category: "From your history",
+            });
+        }
+        if let Some((top_agent, _)) = agent_counts.into_iter().max_by_key(|(_, c)| *c) {
+            out.push(SearchSuggestion {
+                label: format!("{top_agent} games with 20+ kills"),
+                query: format!("{top_agent} games with 20+ kills"),
+                category: "From your history",
+            });
+        }
+        if let Some((top_ally, _)) = ally_counts
+            .into_iter()
+            .filter(|(_, c)| *c >= 2)
+            .max_by_key(|(_, c)| *c)
+        {
+            out.push(SearchSuggestion {
+                label: format!("with {top_ally}"),
+                query: format!("with {top_ally}"),
+                category: "Frequent teammate",
+            });
+        }
+
+        // Fill remaining slots up to 5 with curated English examples.
+        for example in [
+            "ranked wins on Haven",
+            "Jett games with 20+ kills",
+            "overtime matches",
+            "last 7 days",
+            "duo wins",
+        ] {
+            if out.len() >= 5 {
+                break;
+            }
+            if !out.iter().any(|s| s.query.eq_ignore_ascii_case(example)) {
+                out.push(SearchSuggestion {
+                    label: example.to_string(),
+                    query: example.to_string(),
+                    category: "Example",
+                });
+            }
+        }
+        return out;
+    }
+
+    // Live prefix / typo-tolerant autocomplete for the trailing word.
+    let (prefix, last_word) = match trimmed.rfind(char::is_whitespace) {
+        Some(idx) => (&trimmed[..=idx], trimmed[idx + 1..].trim()),
+        None => ("", trimmed),
+    };
+    let last_low = last_word.to_ascii_lowercase();
+    if last_low.is_empty() {
+        return out;
+    }
+
+    let push_completion = |out: &mut Vec<SearchSuggestion>, word: &str, cat: &'static str| {
+        let candidate = format!("{prefix}{word}");
+        if !out.iter().any(|s| s.query.eq_ignore_ascii_case(&candidate)) && out.len() < 6 {
+            out.push(SearchSuggestion {
+                label: candidate.clone(),
+                query: candidate,
+                category: cat,
+            });
+        }
+    };
+
+    for (_, name) in &maps {
+        let n_low = name.to_ascii_lowercase();
+        if n_low.starts_with(&last_low) || (last_low.len() >= 4 && fuzzy_eq(&last_low, &n_low, 1)) {
+            push_completion(&mut out, name, "Map");
+        }
+    }
+    for (_, name) in &agents {
+        let n_low = name.to_ascii_lowercase();
+        if n_low.starts_with(&last_low) || (last_low.len() >= 4 && fuzzy_eq(&last_low, &n_low, 1)) {
+            push_completion(&mut out, name, "Agent");
+        }
+    }
+    for kw in [
+        "ranked",
+        "unrated",
+        "swiftplay",
+        "deathmatch",
+        "wins",
+        "losses",
+        "overtime",
+        "remake",
+        "solo",
+        "duo",
+        "trio",
+        "5-stack",
+        "flagged",
+        "20+ kills",
+        "1.5+ kd",
+        "last 7 days",
+        "last 30 days",
+    ] {
+        if kw.starts_with(&last_low) {
+            push_completion(&mut out, kw, "Filter");
+        }
+    }
+
+    out
 }
 
 pub struct CompiledSql {
@@ -1089,23 +1735,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_complex_english_tokens_and_leftover_text() {
+    fn parses_natural_language_english_queries_and_rejects_legacy_colon_syntax() {
         let catalog = StaticCatalog::default();
-        let (rules, quick) = parse_query_bar(
-            "map:ascent,haven -map:breeze q:ranked,swift vs:Alice kd>=1.5 last:30d is:win party:duo has:dodge soloq",
+
+        // Example 1: "ranked wins on Haven"
+        let (rules1, quick1) = parse_query_bar("ranked wins on Haven", &catalog);
+        assert!(quick1.is_empty());
+        assert_eq!(rules1.len(), 3);
+        assert!(matches!(&rules1[0], FilterRule::Queue { op: SetOp::IsAnyOf, queue_ids, .. } if queue_ids == &["competitive"]));
+        assert!(matches!(&rules1[1], FilterRule::Outcome { op: SetOp::IsAnyOf, outcomes } if outcomes == &[MatchOutcome::Win]));
+        assert!(matches!(&rules1[2], FilterRule::Map { op: SetOp::IsAnyOf, labels, .. } if labels == &["Haven"]));
+
+        // Example 2: "Jett games with 20+ kills"
+        let (rules2, quick2) = parse_query_bar("Jett games with 20+ kills", &catalog);
+        assert!(quick2.is_empty());
+        assert_eq!(rules2.len(), 2);
+        assert!(matches!(&rules2[0], FilterRule::Agent { relation: AgentRelation::Me, labels, .. } if labels == &["Jett"]));
+        assert!(matches!(&rules2[1], FilterRule::Numeric { metric: NumericMetric::Kills, op: CmpOp::Gte(v) } if (*v - 20.0).abs() < 1e-6));
+
+        // Typo tolerance: "rnaked wnis on Hvaen playing Jtet"
+        let (rules3, quick3) = parse_query_bar("rnaked wnis on Hvaen playing Jtet", &catalog);
+        assert!(quick3.is_empty());
+        assert_eq!(rules3.len(), 4);
+
+        // Negation, date, party, overtime, against player, K/D
+        let (rules4, quick4) = parse_query_bar(
+            "duo overtime losses not Breeze against Alice over 1.5 kd last 7 days",
             &catalog,
         );
-        assert_eq!(quick, "soloq");
-        assert_eq!(rules.len(), 9);
-        assert!(matches!(&rules[0], FilterRule::Map { op: SetOp::IsAnyOf, map_ids, .. } if map_ids.len() == 2));
-        assert!(matches!(&rules[1], FilterRule::Map { op: SetOp::IsNoneOf, map_ids, .. } if map_ids == &["breeze"]));
-        assert!(matches!(&rules[2], FilterRule::Queue { op: SetOp::IsAnyOf, queue_ids, .. } if queue_ids == &["competitive", "swiftplay"]));
-        assert!(matches!(&rules[3], FilterRule::Player { relation: PlayerRelation::AgainstEnemy, query } if query == "Alice"));
-        assert!(matches!(&rules[4], FilterRule::Numeric { metric: NumericMetric::Kd, op: CmpOp::Gte(v) } if (*v - 1.5).abs() < 1e-6));
-        assert!(matches!(&rules[5], FilterRule::Date(DateFilter::LastDays(30))));
-        assert!(matches!(&rules[6], FilterRule::Outcome { op: SetOp::IsAnyOf, outcomes } if outcomes == &[MatchOutcome::Win]));
-        assert!(matches!(&rules[7], FilterRule::Party { op: SetOp::IsAnyOf, buckets } if buckets == &[PartyBucket::Duo]));
-        assert!(matches!(&rules[8], FilterRule::Dodge(DodgeFilter::AnyDodged)));
+        assert!(quick4.is_empty());
+        assert_eq!(rules4.len(), 7);
+
+        // Legacy `key:value` syntax is NOT parsed as structured rules by default.
+        let (legacy_rules, legacy_quick) = parse_query_bar("map:ascent q:ranked", &catalog);
+        assert!(legacy_rules.is_empty());
+        assert_eq!(legacy_quick, "map:ascent q:ranked");
     }
 
     #[test]
