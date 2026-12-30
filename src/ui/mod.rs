@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod blocklist;
 pub mod directories;
+mod external_links;
 pub mod friends;
 pub mod inspector;
 pub mod live_match;
@@ -127,6 +128,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     }
     if ev.mods.alt && ev.key == Key::Left {
         if s.route == Route::MatchHistory && s.selected_recorded_match.is_some() {
+            s.batch_open_menu = None;
             s.selected_recorded_match = None;
             s.close_inspector();
             return true;
@@ -159,6 +161,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
             return true;
         }
         if s.route == Route::MatchHistory && s.selected_recorded_match.is_some() {
+            s.batch_open_menu = None;
             s.selected_recorded_match = None;
             return true;
         }
@@ -177,7 +180,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     };
 
     let sidebar = view_sidebar(s, &k, m);
-    let panel_header = view_panel_header(s, &k);
+    let mut link_menu = None;
+    let panel_header = view_panel_header(s, &k, &mut link_menu);
 
     let main_route = match s.route {
         Route::LiveMatch => view_live_match(s, &k, m),
@@ -239,34 +243,14 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         );
     }
 
+    if let Some(menu) = link_menu {
+        panel = panel.child(row().justify_end().px(12.0).pt(10.0).child(menu.w(260.0)));
+    }
     panel = panel.child(panel_body);
 
     let mut overlays = Vec::new();
+
     match_history::build_history_filter_overlay(s, &k, &mut overlays);
-    if s.route == Route::MatchHistory
-        && let Some(rec) = selected_recorded_match(s)
-        && s.batch_open_menu.as_deref() == Some(rec.match_id.as_str())
-    {
-        let mut menu = col().gap(2.0);
-        for (name, url) in match_links(s, rec).skip(1) {
-            menu = menu.child(
-                Button::new(name)
-                    .variant(ButtonVariant::Ghost)
-                    .help(&url)
-                    .on_press(move |s: &mut AppState| open_match_link(s, &url))
-                    .build(&k),
-            );
-        }
-        rune_kit::Popover::new("match-links")
-            .anchor_key("match-link-trigger")
-            .boundary("orb-panel")
-            .placement(rune_kit::Placement::BottomEnd)
-            .width(210.0)
-            .open(true)
-            .on_close(|s: &mut AppState| s.batch_open_menu = None)
-            .child(menu)
-            .build_overlay(&k, &mut overlays);
-    }
     if let Some(msg) = &s.toast_message {
         let mut actions = row().gap(6.0).center_y();
         if s.undo_dodge.is_some() {
@@ -324,44 +308,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     rune_kit::root(window, overlays)
 }
 
-fn match_links<'a>(
-    s: &'a AppState,
-    rec: &'a crate::models::RecordedMatch,
-) -> impl Iterator<Item = (&'a str, String)> {
-    s.settings.external_tools.iter().filter_map(move |tool| {
-        let url = tool.match_url(&rec.match_id, &rec.self_puuid)?;
-        Some((tool.name.as_str(), url))
-    })
-}
-
-fn open_match_link(s: &mut AppState, url: &str) {
-    s.batch_open_menu = None;
-    if let Err(error) = crate::platform::open_external_url(url) {
-        s.toast_message = Some(error);
-    }
-}
-
-fn external_match_button(s: &AppState, k: &Kit, rec: &crate::models::RecordedMatch) -> El {
-    let mut links = match_links(s, rec);
-    let Some((name, url)) = links.next() else { return el() };
-    let id = rec.match_id.clone();
-    let open = s.batch_open_menu.as_deref() == Some(id.as_str());
-    let button = theme::split_action_pill(
-        k,
-        format!("Match on {name}"),
-        format!("Open match in {name}. External sites may show player names."),
-        links.next().is_some(),
-        move |s: &mut AppState| open_match_link(s, &url),
-        move |s: &mut AppState| s.batch_open_menu = (!open).then(|| id.clone()),
-    );
-    rune_kit::Popover::new("match-links")
-        .trigger(button.key("match-link-trigger"))
-        .open(open)
-        .build_trigger(k)
-}
-
 /// Minimal, calm Hex-style panel header — supports native icon-only chevron drill-in on Match History.
-fn view_panel_header(s: &AppState, k: &Kit) -> El {
+fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
     if s.route == Route::MatchHistory
         && let Some(rec) = selected_recorded_match(s)
     {
@@ -387,6 +335,7 @@ fn view_panel_header(s: &AppState, k: &Kit) -> El {
                     .variant(ButtonVariant::Ghost)
                     .help("Back to Match History (Esc)")
                     .on_press(|s: &mut AppState| {
+                        s.batch_open_menu = None;
                         s.selected_recorded_match = None;
                         s.close_inspector();
                     })
@@ -434,7 +383,9 @@ fn view_panel_header(s: &AppState, k: &Kit) -> El {
         }
 
         if rec.finalized {
-            right = right.child(external_match_button(s, k, rec));
+            right = right.child(external_links::picker(
+                s, k, link_menu, external_links::Target::Match(rec),
+            ));
         }
 
         return row()

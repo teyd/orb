@@ -2050,6 +2050,13 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
         scene_match_history_detail(s);
         s.settings.external_tools[0].enabled = false;
     }),
+    ("profile_links", |s| {
+        scene_ingame(s);
+        let mut inspector = s.inspector.take().unwrap();
+        inspector.open_in_open = true;
+        scene_match_history_detail(s);
+        s.inspector = Some(inspector);
+    }),
     ("history_links", |s| {
         scene_match_history_detail(s);
         s.batch_open_menu = Some(s.recorded_matches[0].match_id.clone());

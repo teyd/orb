@@ -6,13 +6,12 @@ use rune_kit::{
 };
 use rune_theme_opencode::icons as oc_icons;
 
-use crate::models::{MatchOutcome, ProjectedIdentity, TeamSide, expand_template};
-use crate::platform;
+use crate::models::{MatchOutcome, ProjectedIdentity, TeamSide};
 use crate::ui::live_match::outcome_mark;
 use crate::ui::match_history::match_key as recorded_match_key;
-use crate::ui::state::{AppState, InspectorState, Route, SettingsCategory};
+use crate::ui::state::{AppState, InspectorState, Route};
 use crate::ui::theme::{
-    DensityMetrics, agent_portrait, copy_button, CopyTarget, split_action_pill, tabular_style,
+    agent_portrait, copy_button, CopyTarget, tabular_style,
     ui_medium_style, ui_style,
 };
 
@@ -24,7 +23,7 @@ fn format_date_short(ts: i64) -> String {
 
 /// 100% local, zero-Riot-API player encounter history panel shown on Players, Dodge List,
 /// and Match History detail views.
-pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: DensityMetrics) -> El {
+pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: super::theme::DensityMetrics) -> El {
     let record = s.find_player_record(&ins.puuid);
     let riot_id = s.player_name(&ins.puuid, record.as_ref().map(|r| r.riot_id()));
     let incognito = record.as_ref().map(|r| r.last_incognito);
@@ -69,56 +68,13 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: DensityMe
         ));
     }
 
-    let enabled_tools: Vec<_> = s
-        .settings
-        .external_tools
-        .iter()
-        .filter(|t| t.profile_enabled())
-        .cloned()
-        .collect();
-
+    let mut link_menu = None;
     let mut header_actions = row().gap(6.0).center_y();
     if proj.can_open_external {
-        if let Some(primary) = enabled_tools.first() {
-            let id = riot_id.as_deref().unwrap_or_default();
-            let (name, tag) = id.split_once('#').unwrap_or((id, ""));
-            let game_name = name.to_owned();
-            let tag_line = tag.to_owned();
-            let puuid = ins.puuid.clone();
-            let tmpl = primary.url_template.clone();
-            header_actions = header_actions.child(split_action_pill(
-                k,
-                &primary.name,
-                format!("Open in {}", primary.name),
-                enabled_tools.len() > 1,
-                move |s: &mut AppState| {
-                    match expand_template(&tmpl, &puuid, &game_name, &tag_line) {
-                        Ok(url) => {
-                            if let Err(e) = platform::open_external_url(&url) {
-                                s.toast_message = Some(e);
-                            }
-                        }
-                        Err(e) => s.toast_message = Some(e),
-                    }
-                },
-                |s: &mut AppState| {
-                    if let Some(ins) = &mut s.inspector {
-                        ins.open_in_open = !ins.open_in_open;
-                    }
-                },
-            ));
-        } else {
-            header_actions = header_actions.child(
-                Button::new("Set up links")
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(|s: &mut AppState| {
-                        s.route = Route::Settings;
-                        s.settings_category = SettingsCategory::ExternalLinks;
-                        s.close_inspector();
-                    })
-                    .build(k),
-            );
-        }
+        header_actions = header_actions.child(super::external_links::picker(
+            s, k, &mut link_menu,
+            super::external_links::Target::Profile(ins, riot_id.as_deref().unwrap_or_default()),
+        ));
     }
     header_actions = header_actions.child(
         IconButton::new(&oc_icons::CLOSE)
@@ -145,59 +101,7 @@ pub fn view_inspector(s: &AppState, ins: &InspectorState, k: &Kit, _m: DensityMe
         .padding(16.0)
         .gap(14.0);
 
-    // Dropdown for secondary enabled external tools
-    if ins.open_in_open && proj.can_open_external && enabled_tools.len() > 1 {
-        let mut menu = col()
-            .fill(k.c.layer_02)
-            .border(0.5, k.c.border_base)
-            .radius(k.radius.md)
-            .padding(6.0)
-            .gap(4.0);
-        let id = riot_id.as_deref().unwrap_or_default();
-        let (name, tag) = id.split_once('#').unwrap_or((id, ""));
-        let game_name = name.to_owned();
-        let tag_line = tag.to_owned();
-        let puuid = ins.puuid.clone();
-        for tool in enabled_tools.iter().skip(1) {
-            let host = tool.host_label().unwrap_or_default();
-            let label = if host.is_empty() || tool.name.eq_ignore_ascii_case(&host) {
-                tool.name.clone()
-            } else {
-                format!("{}  ({host})", tool.name)
-            };
-            let tmpl = tool.url_template.clone();
-            let p_c = puuid.clone();
-            let n_c = game_name.clone();
-            let t_c = tag_line.clone();
-            menu = menu.child(
-                Button::new(label)
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(move |s: &mut AppState| {
-                        match expand_template(&tmpl, &p_c, &n_c, &t_c) {
-                            Ok(url) => {
-                                if let Err(e) = platform::open_external_url(&url) {
-                                    s.toast_message = Some(e);
-                                }
-                            }
-                            Err(e) => s.toast_message = Some(e),
-                        }
-                        if let Some(ins) = &mut s.inspector {
-                            ins.open_in_open = false;
-                        }
-                    })
-                    .build(k),
-            );
-        }
-        menu = menu.child(el().h(0.5).fill(k.c.border_muted)).child(
-            Button::new("Manage external links…")
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut AppState| {
-                    s.route = Route::Settings;
-                    s.settings_category = SettingsCategory::ExternalLinks;
-                    s.close_inspector();
-                })
-                .build(k),
-        );
+    if let Some(menu) = link_menu {
         body = body.child(menu);
     }
 

@@ -484,18 +484,6 @@ impl ExternalTool {
         }
         expand_match_template(self.match_template(), id, puuid).ok()
     }
-
-    pub fn host_label(&self) -> Option<String> {
-        let preview = expand_template(
-            &self.url_template,
-            "00000000-0000-0000-0000-000000000000",
-            "Blue Sky",
-            "EUW",
-        )
-        .ok()?;
-        let parsed = Url::parse(&preview).ok()?;
-        parsed.host_str().map(str::to_owned)
-    }
 }
 
 pub fn expand_match_template(template: &str, id: &str, puuid: &str) -> Result<String, String> {
