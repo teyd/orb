@@ -21,10 +21,10 @@ pub fn view_live_match(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         GamePhase::WaitingForRiot => disconnected_state_block(
             k,
             &ICON_LIVE,
-            "Riot Client isn’t connected",
-            "Sign in to Riot Client and launch VALORANT. Orb detects your match automatically.",
+            "Waiting for Riot Client",
+            "Sign in and launch VALORANT to start tracking.",
             vec![
-                Button::new("Open Riot Client")
+                Button::new("Launch Riot Client")
                     .variant(ButtonVariant::Contrast)
                     .on_press(|s: &mut AppState| {
                         if let Some(tx) = &s.cmd_tx {
@@ -32,36 +32,14 @@ pub fn view_live_match(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         }
                     })
                     .build(k),
-                Button::new("Match History")
-                    .variant(ButtonVariant::Neutral)
-                    .on_press(|s: &mut AppState| s.route = Route::MatchHistory)
-                    .build(k),
             ],
         ),
         GamePhase::WaitingForValorant { local_alias } => {
             let hint = local_alias.as_ref().map_or_else(
-                || "Launch VALORANT to track your next match. Friends and local history are ready.".to_string(),
-                |alias| format!("Signed in as {alias}. Launch VALORANT to track your next match."),
+                || "Launch VALORANT to start tracking your next match.".to_string(),
+                |alias| format!("Signed in as {alias}. Launch VALORANT to start tracking."),
             );
-            disconnected_state_block(
-                k,
-                &ICON_LIVE,
-                "VALORANT isn’t running",
-                &hint,
-                vec![
-                    Button::new("Match History")
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(|s: &mut AppState| s.route = Route::MatchHistory)
-                        .build(k),
-                    Button::new("Friends")
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(|s: &mut AppState| {
-                            s.route = Route::Friends;
-                            s.request_friends();
-                        })
-                        .build(k),
-                ],
-            )
+            disconnected_state_block(k, &ICON_LIVE, "Waiting for VALORANT", &hint, Vec::new())
         }
         GamePhase::Menu | GamePhase::PostGame | GamePhase::InQueue { .. } => view_menu(s, k, m),
         GamePhase::PreGame => view_pregame(s, k, m),

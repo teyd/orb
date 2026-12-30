@@ -39,10 +39,10 @@ pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 Vec::new(),
             ),
             _ if matches!(s.phase, GamePhase::WaitingForRiot) => (
-                "Riot Client isn’t connected",
-                "Open Riot Client and launch VALORANT. Your daily store loads automatically.",
+                "Waiting for Riot Client",
+                "Sign in and launch VALORANT to view your daily store.",
                 vec![
-                    Button::new("Open Riot Client")
+                    Button::new("Launch Riot Client")
                         .variant(ButtonVariant::Contrast)
                         .on_press(|s: &mut AppState| {
                             if let Some(tx) = &s.cmd_tx {
@@ -53,8 +53,8 @@ pub fn view_shop(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 ],
             ),
             _ => (
-                "VALORANT isn’t running",
-                "Start VALORANT to view your daily store, bundles, and wallet.",
+                "Waiting for VALORANT",
+                "Launch VALORANT to view your daily store, bundles, and wallet.",
                 Vec::new(),
             ),
         };

@@ -108,10 +108,10 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             .child(disconnected_state_block(
                 k,
                 &ICON_FRIENDS,
-                "Riot Client isn’t connected",
-                "Sign in to Riot Client to see your friends list. VALORANT doesn’t need to be open.",
+                "Waiting for Riot Client",
+                "Sign in to Riot Client to view your friends list.",
                 vec![
-                    Button::new("Open Riot Client")
+                    Button::new("Launch Riot Client")
                         .variant(ButtonVariant::Contrast)
                         .on_press(|s: &mut AppState| {
                             if let Some(tx) = &s.cmd_tx {

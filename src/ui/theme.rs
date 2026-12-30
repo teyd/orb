@@ -416,34 +416,27 @@ pub fn disconnected_state_block(
     description: &str,
     actions: Vec<El>,
 ) -> El {
-    let icon_tile = el()
-        .w(44.0)
-        .h(44.0)
-        .radius(k.radius.lg)
-        .fill(k.c.layer_01)
-        .border(0.5, k.c.border_muted)
-        .center()
-        .child(icon(glyph, 20.0).color(k.c.text_muted));
-
     let mut card = col()
-        .w(440.0)
+        .w(360.0)
         .items_center()
-        .gap(10.0)
-        .child(icon_tile)
+        .gap(8.0)
+        .child(icon(glyph, 24.0).color(k.c.text_muted))
         .child(
             text(title)
+                .align(rune::Align::Center)
                 .font(ui_medium_style(k, 15.0))
                 .color(k.c.text_base),
         )
         .child(
             text(description)
                 .wrap()
+                .align(rune::Align::Center)
                 .font(ui_style(k, 13.0))
                 .color(k.c.text_muted),
         );
 
     if !actions.is_empty() {
-        let mut btn_row = row().pt(4.0).gap(8.0).center_y();
+        let mut btn_row = row().pt(6.0).gap(8.0).center_y();
         for btn in actions {
             btn_row = btn_row.child(btn);
         }
