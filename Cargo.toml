@@ -1,6 +1,6 @@
 [package]
 name = "orb"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 license = "MIT"
 description = "Native Windows Valorant companion application built with Rune"

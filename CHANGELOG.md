@@ -1,3 +1,10 @@
+## Orb 0.8.0
+
+### new
+
+- Upgrade SQLite to **Schema v3** with a normalized `recorded_match_players` table, party-size indexing, and automatic v2→v3 backfill so complex Match History filters run across 100% of recorded matches in under 2 ms.
+- Replace the old Match History cycle buttons with a **Linear-style Complex Filter System**: unified search & token bar (`map:ascent`, `vs:alice`, `me:jett`, `q:ranked`, `kd>=1.5`, `last:30d`, `party:duo`, `has:dodge`, `is:ot`), categorized **`+ Filter`** cascading popover, interactive 3-segment composable chips (`[Field | op | value | ×]`), and true full-database aggregate stats (`matches · W/L/D · WR% · K/D`).
+
 ## Orb 0.7.0
 
 ### new
