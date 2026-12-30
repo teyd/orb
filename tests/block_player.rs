@@ -36,6 +36,40 @@ async fn respond(listener: &TcpListener, expected: &str, status: &str, response:
 }
 
 #[tokio::test]
+async fn blocklist_prefers_riot_name_and_accepts_legacy_entries() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = LocalRiotClient::new(LockfileData {
+        name: "test".into(),
+        pid: 1,
+        port: listener.local_addr().unwrap().port(),
+        password: "mock".into(),
+        protocol: "http".into(),
+    })
+    .unwrap();
+    let server = respond(
+        &listener,
+        "GET /chat/v4/blocked",
+        "200 OK",
+        r#"{"blocked":[
+            {"puuid":"target","pid":"target@chat","name":"Old","game_name":"Current","game_tag":"EUW"},
+            {"name":"Legacy"},
+            {"game_name":"Only"},
+            {"game_name":"","name":"Fallback"}
+        ]}"#,
+    );
+    let (_, list) = tokio::join!(server, client.fetch_blocked_players());
+    let list = list.unwrap();
+    assert_eq!(list.len(), 4);
+    assert_eq!(list[0].puuid, "target");
+    assert_eq!(list[0].pid, "target@chat");
+    assert_eq!(list[0].game_tag, "EUW");
+    assert_eq!(list[0].game_name, "Current");
+    assert_eq!(list[1].game_name, "Legacy");
+    assert_eq!(list[2].game_name, "Only");
+    assert_eq!(list[3].game_name, "Fallback");
+}
+
+#[tokio::test]
 async fn block_resolves_the_full_id_before_a_single_puuid_post() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = LocalRiotClient::new(LockfileData {

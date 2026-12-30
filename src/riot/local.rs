@@ -364,8 +364,11 @@ pub struct LocalBlockedPlayer {
     pub puuid: String,
     #[serde(default)]
     pub pid: String,
-    #[serde(default, alias = "name")]
+    // Riot can send both fields in one row. A serde alias rejects that as a duplicate.
+    #[serde(default)]
     pub game_name: String,
+    #[serde(rename = "name")]
+    legacy_name: Option<String>,
     #[serde(default)]
     pub game_tag: String,
 }
@@ -617,7 +620,17 @@ impl LocalRiotClient {
         if !resp.status().is_success() {
             return Err(LocalError::Status(resp.status().as_u16()));
         }
-        let parsed: BlockedResponse = resp.json().await?;
+        let mut parsed: BlockedResponse = resp.json().await.inspect_err(|_| {
+            warn!(
+                stage = "blocklist",
+                "Could not decode Riot Client blocklist response"
+            );
+        })?;
+        for player in &mut parsed.blocked {
+            if player.game_name.trim().is_empty() {
+                player.game_name = player.legacy_name.take().unwrap_or_default();
+            }
+        }
         Ok(parsed.blocked)
     }
 

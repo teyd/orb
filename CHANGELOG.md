@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Show the Riot blocklist when the client returns both a current and a legacy player name.
+
 - Block or unblock players on Riot directly from the Live Match table during agent select and in game.
 
 - Install Orb with the native Rune Windows setup executable. Future releases ship the installer and automatic update files without a separate portable ZIP.
