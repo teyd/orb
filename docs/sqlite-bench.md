@@ -89,32 +89,37 @@ Reproducible command (temporary file-backed WAL DB, never touches `%LOCALAPPDATA
 cargo test --test sqlite_scale_bench -- --nocapture
 ```
 
-Dataset: 50,000 players (10,000 with alias history, 500 flagged in `dodge_list`), 5,000 finalized recorded matches (50,000 `recorded_match_players` rows). Unoptimized `test` profile on Windows `x86_64-pc-windows-msvc` (bundled SQLite 3.49.1).
+Dataset: 50,000 players (10,000 with alias history, 500 flagged in `dodge_list`), 5,000 finalized recorded matches (50,000 `recorded_match_players` rows). Unoptimized `test` profile on Windows `x86_64-pc-windows-msvc` (bundled SQLite 3.49.1, WAL mode, `mmap_size = 0`, `journal_size_limit = 8 MiB`, `wal_autocheckpoint = 1000`, `cache_size = -1000`).
 
 ### Targets vs. Measured Latencies & Query Plans
 
 | Query | Target p95 | Measured Median | Measured p95 | Query Plan |
 | --- | ---: | ---: | ---: | --- |
-| Unfiltered recent (`limit 150`) | <= 50 ms | 17.07 ms | 17.35 ms | `SCAN m USING COVERING INDEX idx_recorded_matches_started` |
-| Ranked wins on Haven | <= 40 ms | 22.51 ms | 23.30 ms | `SCAN m USING INDEX idx_recorded_matches_started` |
-| Jett games with 20+ kills | <= 40 ms | 24.68 ms | 25.14 ms | `SCAN m USING INDEX idx_recorded_matches_started` |
-| Flagged players in last 30d | <= 60 ms | 7.35 ms | 7.42 ms | `SEARCH m USING COVERING INDEX idx_recorded_matches_started (started_at>?) \| SEARCH rmp (...) \| SEARCH dl USING COVERING INDEX sqlite_autoindex_dodge_list_1 (puuid=?)` |
-| Overtime Duo matches | <= 40 ms | 29.01 ms | 32.53 ms | `SCAN m USING INDEX idx_recorded_matches_started` |
-| Quick text player search | <= 80 ms | 74.40 ms | 79.24 ms | `SCAN m USING INDEX idx_recorded_matches_started \| SEARCH rmp (...)` |
-| `list_all_players(500)` @ 50k | <= 30 ms | 0.94 ms | 0.96 ms | `idx_players_last_seen` |
-| `list_dodged_players()` @ 500 | <= 20 ms | 0.39 ms | 0.40 ms | `dodge_list JOIN players` |
+| Unfiltered recent (`limit 150`) | <= 50 ms | 17.30 ms | 19.77 ms | `SCAN m USING COVERING INDEX idx_recorded_matches_started` |
+| Ranked wins on Haven | <= 40 ms | 7.68 ms | 8.20 ms | `SEARCH m USING INDEX idx_rm_queue_map_started (queue_id=?) \| USE TEMP B-TREE FOR ORDER BY` |
+| Jett games with 20+ kills | <= 40 ms | 27.58 ms | 32.43 ms | `SCAN m USING INDEX idx_recorded_matches_started` |
+| Flagged players in last 30d | <= 60 ms | 7.89 ms | 10.30 ms | `SEARCH m USING COVERING INDEX idx_recorded_matches_started (started_at>?) \| SEARCH rmp (...) \| SEARCH dl USING COVERING INDEX sqlite_autoindex_dodge_list_1 (puuid=?)` |
+| Overtime Duo matches | <= 40 ms | 31.86 ms | 35.27 ms | `SCAN m USING INDEX idx_recorded_matches_started` |
+| Quick text player search | <= 80 ms | 76.85 ms | 88.85 ms | `SCAN m USING INDEX idx_recorded_matches_started \| SEARCH rmp (...)` |
+| Player filter (ally + rename history) | <= 120 ms | 129.60 ms | 139.90 ms | `SEARCH rmp (...) \| SEARCH pl USING INDEX sqlite_autoindex_players_1 (puuid=?) \| SCAN pl USING INDEX idx_players_lower_puuid \| SEARCH h USING COVERING INDEX sqlite_autoindex_riot_id_history_1 (puuid=?)` |
+| `query_history_insights` (all 5k) | <= 120 ms | 150.77 ms | 159.21 ms | Single-pass `recorded_matches` scan + `LEFT JOIN recorded_match_players` |
+| `list_all_players(500)` @ 50k | <= 30 ms | 0.89 ms | 0.97 ms | `idx_players_last_seen` |
+| `list_dodged_players()` @ 500 | <= 20 ms | 0.38 ms | 0.43 ms | `dodge_list JOIN players` |
 
 ### Storage, WAL, and SQLite Heap Memory
 
 | Metric | Target | Measured |
 | --- | ---: | ---: |
-| Bulk seed time (50k players + 5k matches) | < 5,000 ms | 871.4 ms |
+| Bulk seed time (50k players + 5k matches) | < 5,000 ms | 976.1 ms |
 | Final DB size (14,335 x 4,096 B pages) | < 100 MiB | 56.00 MiB |
-| WAL checkpoint (`TRUNCATE`) | < 25 ms | 0.49 ms (0 B remaining) |
+| WAL checkpoint (`TRUNCATE`) | < 25 ms | 0.53 ms (0 B remaining) |
 | SQLite heap RAM (peak during queries) | < 16 MiB | 2.13 MiB |
 | SQLite heap RAM (after `shrink_memory()`) | < 2 MiB | 0.09 MiB |
 
-Removing the redundant `lower(...)` wrapper around already-normalized `dodge_list.puuid` in `compile_match_filter` turned a 500-row table scan per player into a primary-key covering index lookup, reducing the 30-day flagged-player query p95 from 671.39 ms to 7.42 ms.
+Notes on index usage:
+- Removing `lower(...)` around `m.queue_id` enabled `SEARCH m USING INDEX idx_rm_queue_map_started (queue_id=?)`, reducing `Ranked wins on Haven` median latency from 23.29 ms to 7.68 ms (~3.0x faster).
+- Splitting the `FilterRule::Player` `players` / `riot_id_history` lookup into indexed `pl.puuid = rmp.player_puuid`, partial-indexed legacy fallback `idx_players_lower_puuid`, and covering `riot_id_history(puuid)` lookups eliminated full 50k-row table scans per player row.
+- Combining `decided_games`, Maps, and Agents into a single `recorded_matches` pass and replacing the per-row correlated subquery with a `LEFT JOIN` cut redundant scans in `query_history_insights`.
 
 ## References
 

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use orb::filter::{
     AgentRelation, CmpOp, DateFilter, DodgeFilter, FilterRule, MatchFilterQuery, NumericMetric,
-    PartyBucket, SetOp, compile_match_filter,
+    PartyBucket, PlayerRelation, SetOp, compile_match_filter,
 };
 use orb::models::{MatchOutcome, ParticipantRole, RecordedMatchPlayer, TeamSide};
 use orb::storage::Storage;
@@ -432,6 +432,19 @@ fn sqlite_5k_matches_50k_players_scale_benchmark() {
                 offset: 0,
             },
         ),
+        (
+            "Player filter (ally/rename)",
+            120.0,
+            MatchFilterQuery {
+                rules: vec![FilterRule::Player {
+                    relation: PlayerRelation::WithAlly,
+                    query: "Player00101".into(),
+                }],
+                quick_text: String::new(),
+                limit: 150,
+                offset: 0,
+            },
+        ),
     ];
 
     println!("\n=== SQLite Scale Benchmark (5,000 matches / 50,000 players) ===");
@@ -461,6 +474,22 @@ fn sqlite_5k_matches_50k_players_scale_benchmark() {
             "| {label} | <= {target_p95_ms:.0} ms | {med:.2} ms | {p95:.2} ms | {last_count} | `{plan}` |"
         );
     }
+
+    // Measure Insights aggregation on all 5,000 matches
+    let insights_query = MatchFilterQuery::default();
+    let mut insights_decided = 0usize;
+    let (ins_med, ins_p95) = measure_ms(11, || {
+        let ins = storage
+            .query_history_insights(&insights_query, false, BASE_TS)
+            .unwrap();
+        insights_decided = ins.decided_games;
+        assert!(ins.decided_games > 0);
+        assert!(!ins.maps.is_empty());
+        assert!(!ins.agents.is_empty());
+    });
+    println!(
+        "| query_history_insights (all 5k) | <= 120 ms | {ins_med:.2} ms | {ins_p95:.2} ms | {insights_decided} | `maps + agents + teammates` |"
+    );
 
     // Measure directory lookups on 50,000 players
     let (list_p_med, list_p_p95) = measure_ms(15, || {

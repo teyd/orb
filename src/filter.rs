@@ -766,18 +766,18 @@ fn parse_date_phrase(tokens: &[String]) -> Option<(DateFilter, usize)> {
         if let Some(d) = w1.strip_suffix('d').and_then(|n| n.parse::<u32>().ok()) {
             return Some((DateFilter::LastDays(d.max(1)), 2));
         }
-        if let Ok(n) = w1.parse::<u32>() {
-            if tokens.len() >= 3 {
-                let w2 = strip_edge_punctuation(&tokens[2]).to_ascii_lowercase();
-                if matches!(w2.as_str(), "d" | "day" | "days") {
-                    return Some((DateFilter::LastDays(n.max(1)), 3));
-                }
-                if matches!(w2.as_str(), "w" | "week" | "weeks") {
-                    return Some((DateFilter::LastDays(n.saturating_mul(7).max(1)), 3));
-                }
-                if matches!(w2.as_str(), "h" | "hour" | "hours") {
-                    return Some((DateFilter::LastDays(n.div_ceil(24).max(1)), 3));
-                }
+        if let Ok(n) = w1.parse::<u32>()
+            && tokens.len() >= 3
+        {
+            let w2 = strip_edge_punctuation(&tokens[2]).to_ascii_lowercase();
+            if matches!(w2.as_str(), "d" | "day" | "days") {
+                return Some((DateFilter::LastDays(n.max(1)), 3));
+            }
+            if matches!(w2.as_str(), "w" | "week" | "weeks") {
+                return Some((DateFilter::LastDays(n.saturating_mul(7).max(1)), 3));
+            }
+            if matches!(w2.as_str(), "h" | "hour" | "hours") {
+                return Some((DateFilter::LastDays(n.div_ceil(24).max(1)), 3));
             }
         }
     }
@@ -837,16 +837,16 @@ fn parse_numeric_phrase(tokens: &[String]) -> Option<(FilterRule, usize)> {
         && let Some((val, is_plus)) = parse_number_plus(&tokens[0])
     {
         let w1 = strip_edge_punctuation(&tokens[1]).to_ascii_lowercase();
-        if let Some(metric) = parse_metric_word(&w1) {
-            if is_plus || metric == NumericMetric::Kills || metric == NumericMetric::Kd {
-                return Some((
-                    FilterRule::Numeric {
-                        metric,
-                        op: CmpOp::Gte(val),
-                    },
-                    2,
-                ));
-            }
+        if let Some(metric) = parse_metric_word(&w1)
+            && (is_plus || metric == NumericMetric::Kills || metric == NumericMetric::Kd)
+        {
+            return Some((
+                FilterRule::Numeric {
+                    metric,
+                    op: CmpOp::Gte(val),
+                },
+                2,
+            ));
         }
     }
 
@@ -988,26 +988,27 @@ pub fn damerau_levenshtein(a: &str, b: &str) -> usize {
     if n == 0 {
         return m;
     }
-    let mut dp = vec![vec![0usize; n + 1]; m + 1];
-    for (i, row) in dp.iter_mut().enumerate() {
-        row[0] = i;
+    let cols = n + 1;
+    let mut dp = vec![0usize; (m + 1) * cols];
+    for i in 0..=m {
+        dp[i * cols] = i;
     }
-    for j in 0..=n {
-        dp[0][j] = j;
+    for (j, cell) in dp[..cols].iter_mut().enumerate() {
+        *cell = j;
     }
     for i in 1..=m {
         for j in 1..=n {
             let cost = usize::from(a[i - 1] != b[j - 1]);
-            let mut best = (dp[i - 1][j] + 1)
-                .min(dp[i][j - 1] + 1)
-                .min(dp[i - 1][j - 1] + cost);
+            let mut best = (dp[(i - 1) * cols + j] + 1)
+                .min(dp[i * cols + (j - 1)] + 1)
+                .min(dp[(i - 1) * cols + (j - 1)] + cost);
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                best = best.min(dp[i - 2][j - 2] + 1);
+                best = best.min(dp[(i - 2) * cols + (j - 2)] + 1);
             }
-            dp[i][j] = best;
+            dp[i * cols + j] = best;
         }
     }
-    dp[m][n]
+    dp[m * cols + n]
 }
 
 fn fuzzy_eq(input: &str, target: &str, max_dist: usize) -> bool {
@@ -1160,22 +1161,22 @@ pub fn suggest_history_queries(
 
     if trimmed.is_empty() {
         // Personalized suggestions derived from the user's own recorded match history.
-        let mut map_counts: std::collections::HashMap<String, usize> = Default::default();
-        let mut agent_counts: std::collections::HashMap<String, usize> = Default::default();
-        let mut ally_counts: std::collections::HashMap<String, usize> = Default::default();
+        let mut map_counts: std::collections::HashMap<&str, usize> = Default::default();
+        let mut agent_counts: std::collections::HashMap<&str, usize> = Default::default();
+        let mut ally_counts: std::collections::HashMap<&str, usize> = Default::default();
 
         for m in matches {
             if let Some((_, name)) = maps
                 .iter()
                 .find(|(id, _)| id.eq_ignore_ascii_case(&m.map_id))
             {
-                *map_counts.entry(name.clone()).or_insert(0) += 1;
+                *map_counts.entry(name.as_str()).or_insert(0) += 1;
             }
             if let Some((_, name)) = agents
                 .iter()
                 .find(|(id, _)| id.eq_ignore_ascii_case(&m.self_agent_id))
             {
-                *agent_counts.entry(name.clone()).or_insert(0) += 1;
+                *agent_counts.entry(name.as_str()).or_insert(0) += 1;
             }
             for p in &m.players {
                 if p.is_self || !team_is_ally(p.team, m.self_team, m.is_ffa) {
@@ -1185,7 +1186,7 @@ pub fn suggest_history_queries(
                     continue;
                 }
                 if let Some(rid) = p.riot_id.as_deref().filter(|s| !s.is_empty()) {
-                    *ally_counts.entry(rid.to_string()).or_insert(0) += 1;
+                    *ally_counts.entry(rid).or_insert(0) += 1;
                 }
             }
         }
@@ -1382,8 +1383,8 @@ pub fn compile_match_filter(
                 let lowered: Vec<String> = queue_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
                 let list = b.bind_in(&lowered);
                 match op {
-                    SetOp::IsAnyOf => b.push(format!("lower(m.queue_id) IN {list}")),
-                    SetOp::IsNoneOf => b.push(format!("lower(m.queue_id) NOT IN {list}")),
+                    SetOp::IsAnyOf => b.push(format!("m.queue_id IN {list}")),
+                    SetOp::IsNoneOf => b.push(format!("m.queue_id NOT IN {list}")),
                 }
             }
             FilterRule::Outcome { op, outcomes } if !outcomes.is_empty() => {
@@ -1464,12 +1465,16 @@ pub fn compile_match_filter(
                      WHERE rmp.match_id = m.match_id AND rmp.self_puuid = m.self_puuid \
                        AND rmp.role = 'Player' {rel_cond} {privacy_cond} \
                        AND (lower(rmp.riot_id) LIKE {pat} ESCAPE '\\' \
-                            OR lower(rmp.player_puuid) LIKE {pat} ESCAPE '\\' \
+                            OR rmp.player_puuid LIKE {pat} ESCAPE '\\' \
                             OR EXISTS (SELECT 1 FROM players pl \
-                                       WHERE lower(pl.puuid) = lower(rmp.player_puuid) \
+                                       WHERE pl.puuid = rmp.player_puuid \
+                                         AND lower(pl.game_name || '#' || pl.tag_line) LIKE {pat} ESCAPE '\\') \
+                            OR EXISTS (SELECT 1 FROM players pl \
+                                       WHERE pl.puuid != lower(pl.puuid) \
+                                         AND lower(pl.puuid) = rmp.player_puuid \
                                          AND lower(pl.game_name || '#' || pl.tag_line) LIKE {pat} ESCAPE '\\') \
                             OR EXISTS (SELECT 1 FROM riot_id_history h \
-                                       WHERE lower(h.puuid) = lower(rmp.player_puuid) \
+                                       WHERE h.puuid = rmp.player_puuid \
                                          AND lower(h.game_name || '#' || h.tag_line) LIKE {pat} ESCAPE '\\')))"
                 ));
             }
@@ -1630,9 +1635,30 @@ pub fn compute_insights_in_memory(
         return HistoryInsights::default();
     }
 
-    let mut map_acc: HashMap<String, (usize, usize, usize, f64, usize)> = HashMap::new();
-    let mut agent_acc: HashMap<String, (usize, usize, usize, f64, usize, f64, usize, f64, usize, f64, usize)> =
-        HashMap::new();
+    #[derive(Default)]
+    struct MapAcc {
+        games: usize,
+        wins: usize,
+        losses: usize,
+        kd_sum: f64,
+        kd_cnt: usize,
+    }
+    #[derive(Default)]
+    struct AgentAcc {
+        games: usize,
+        wins: usize,
+        losses: usize,
+        kills_sum: f64,
+        kills_cnt: usize,
+        deaths_sum: f64,
+        deaths_cnt: usize,
+        assists_sum: f64,
+        assists_cnt: usize,
+        kd_sum: f64,
+        kd_cnt: usize,
+    }
+    let mut map_acc: HashMap<String, MapAcc> = HashMap::new();
+    let mut agent_acc: HashMap<String, AgentAcc> = HashMap::new();
     struct MateAcc {
         latest_ts: i64,
         name: String,
@@ -1655,18 +1681,18 @@ pub fn compute_insights_in_memory(
         };
         if !m.map_id.is_empty() {
             let e = map_acc.entry(m.map_id.clone()).or_default();
-            e.0 += 1;
-            if is_win { e.1 += 1; } else { e.2 += 1; }
-            if let Some(v) = kd { e.3 += v; e.4 += 1; }
+            e.games += 1;
+            if is_win { e.wins += 1; } else { e.losses += 1; }
+            if let Some(v) = kd { e.kd_sum += v; e.kd_cnt += 1; }
         }
         if !m.self_agent_id.is_empty() {
             let e = agent_acc.entry(m.self_agent_id.clone()).or_default();
-            e.0 += 1;
-            if is_win { e.1 += 1; } else { e.2 += 1; }
-            if let Some(k) = m.self_kills { e.3 += k as f64; e.4 += 1; }
-            if let Some(d) = m.self_deaths { e.5 += d as f64; e.6 += 1; }
-            if let Some(a) = m.self_assists { e.7 += a as f64; e.8 += 1; }
-            if let Some(v) = kd { e.9 += v; e.10 += 1; }
+            e.games += 1;
+            if is_win { e.wins += 1; } else { e.losses += 1; }
+            if let Some(k) = m.self_kills { e.kills_sum += k as f64; e.kills_cnt += 1; }
+            if let Some(d) = m.self_deaths { e.deaths_sum += d as f64; e.deaths_cnt += 1; }
+            if let Some(a) = m.self_assists { e.assists_sum += a as f64; e.assists_cnt += 1; }
+            if let Some(v) = kd { e.kd_sum += v; e.kd_cnt += 1; }
         }
         let self_pid = m.players.iter().find(|p| p.is_self).and_then(|p| p.party_id.as_deref());
         let self_party_sz = self_pid.map(|pid| {
@@ -1719,12 +1745,12 @@ pub fn compute_insights_in_memory(
 
     let mut maps: Vec<MapInsight> = map_acc
         .into_iter()
-        .map(|(map_id, (games, wins, losses, kd_sum, kd_cnt))| MapInsight {
+        .map(|(map_id, acc)| MapInsight {
             map_id,
-            games,
-            wins,
-            losses,
-            avg_kd: (kd_cnt > 0).then(|| kd_sum / kd_cnt as f64),
+            games: acc.games,
+            wins: acc.wins,
+            losses: acc.losses,
+            avg_kd: (acc.kd_cnt > 0).then_some(acc.kd_sum / acc.kd_cnt as f64),
         })
         .collect();
     maps.sort_by(|a, b| {
@@ -1737,15 +1763,15 @@ pub fn compute_insights_in_memory(
 
     let mut agents: Vec<AgentInsight> = agent_acc
         .into_iter()
-        .map(|(agent_id, (games, wins, losses, ks, kc, ds, dc, as_, ac, kds, kdc))| AgentInsight {
+        .map(|(agent_id, acc)| AgentInsight {
             agent_id,
-            games,
-            wins,
-            losses,
-            avg_kills: (kc > 0).then(|| ks / kc as f64),
-            avg_deaths: (dc > 0).then(|| ds / dc as f64),
-            avg_assists: (ac > 0).then(|| as_ / ac as f64),
-            avg_kd: (kdc > 0).then(|| kds / kdc as f64),
+            games: acc.games,
+            wins: acc.wins,
+            losses: acc.losses,
+            avg_kills: (acc.kills_cnt > 0).then_some(acc.kills_sum / acc.kills_cnt as f64),
+            avg_deaths: (acc.deaths_cnt > 0).then_some(acc.deaths_sum / acc.deaths_cnt as f64),
+            avg_assists: (acc.assists_cnt > 0).then_some(acc.assists_sum / acc.assists_cnt as f64),
+            avg_kd: (acc.kd_cnt > 0).then_some(acc.kd_sum / acc.kd_cnt as f64),
         })
         .collect();
     agents.sort_by(|a, b| {
@@ -1770,7 +1796,7 @@ pub fn compute_insights_in_memory(
                 losses: acc.losses,
                 duo_games: acc.duo_games,
                 party_games: acc.party_games,
-                avg_kd: (acc.kd_cnt > 0).then(|| acc.kd_sum / acc.kd_cnt as f64),
+                avg_kd: (acc.kd_cnt > 0).then_some(acc.kd_sum / acc.kd_cnt as f64),
             })
         })
         .collect();
