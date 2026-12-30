@@ -1,5 +1,13 @@
 ## Unreleased
 
+### new
+
+- Add **Local Insights** (`Matches | Insights`) inside Match History powered by 100% local SQLite aggregation: Map win-rate bars, Agent performance (Avg K/D/A), and Streamer-Mode-safe Played Together teammate stats, with 1-click drill-in back to filtered matches.
+- Add **Party Control** (`/parties/v1/...`) on the Menu dashboard and Friends list: view party members and ready status, toggle Open/Closed access, generate/copy/disable party codes and `orb://join/<code>` links, join parties by code, and invite online friends directly.
+- Add **Friend Requests** (`/chat/v4/friendrequests`) inside Friends to accept/decline incoming requests, cancel outgoing requests, and add friends by `Name#TAG`.
+- Add **Account Restrictions / Queue Penalty** status (`GET /restrictions/v3/penalties`) with live countdown on the Menu dashboard and Accounts tab.
+- Show signed **Competitive RR deltas** (`+19 RR` / `-14 RR`) in Match History rows and detail headers, global **`Ctrl+F`** search focus across all searchable pages, and a **Whisper → Encounter Inspector** jump button.
+
 ### ui & ux
 
 - Unify centered, minimalist empty states across Live Match, Friends, and Shop (`Waiting for Riot Client` with a single `Launch Riot Client` action).

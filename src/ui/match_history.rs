@@ -2,7 +2,7 @@ use chrono::{DateTime, Local, Utc};
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, col, el, icon, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
-    Placement, Popover, ScrollBar, TextInput,
+    Placement, Popover, ScrollBar, SegmentedControl, TextInput,
 };
 use rune_theme_opencode::icons as oc_icons;
 
@@ -109,24 +109,49 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         );
     }
 
+    let mode_tabs = SegmentedControl::new(
+        &["Matches", "Insights"],
+        Some(usize::from(s.history_insights_tab)),
+    )
+    .key("history-mode")
+    .label("History view")
+    .as_tabs()
+    .width(Some(184.0))
+    .no_focus_follows()
+    .on_pick(|s: &mut AppState, idx: usize, _| {
+        let next = idx == 1;
+        if s.history_insights_tab != next {
+            s.history_insights_tab = next;
+            if next {
+                s.insights_drill_return = None;
+                s.trigger_history_insights();
+            }
+        }
+    })
+    .build(k);
+
     let toolbar = row()
         .justify_between()
         .center_y()
-        .gap(12.0)
+        .gap(10.0)
         .child(
             row()
+                .grow(1.0)
+                .min_w(0.0)
                 .gap(8.0)
                 .center_y()
                 .child(
-                    TextInput::new(&s.history_search_edit)
-                        .label("Search match history")
-                        .width(Some(360.0))
-                        .placeholder("Search in English (e.g. ranked wins on Haven)…")
-                        .on_edit(|s: &mut AppState| &mut s.history_search_edit)
-                        .on_change(|s: &mut AppState, _| s.trigger_history_query())
-                        .on_submit(|s: &mut AppState, _| s.commit_history_search_bar())
-                        .build(k)
-                        .key("search-history"),
+                    el().grow(1.0).min_w(220.0).max_w(420.0).child(
+                        TextInput::new(&s.history_search_edit)
+                            .label("Search match history")
+                            .width(None)
+                            .placeholder("Search in English (e.g. ranked wins on Haven)…")
+                            .on_edit(|s: &mut AppState| &mut s.history_search_edit)
+                            .on_change(|s: &mut AppState, _| s.trigger_history_query())
+                            .on_submit(|s: &mut AppState, _| s.commit_history_search_bar())
+                            .build(k)
+                            .key("search-history"),
+                    ),
                 )
                 .child(
                     Badge::new("English only")
@@ -135,7 +160,30 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 )
                 .child(add_filter_btn),
         )
-        .child(right_summary);
+        .child(mode_tabs);
+
+    let mut summary_strip = row().justify_between().center_y().gap(10.0);
+    if !s.history_insights_tab && s.insights_drill_return.is_some() {
+        summary_strip = summary_strip.child(
+            Button::new("Back to Insights")
+                .icon(&oc_icons::ARROW_LEFT)
+                .variant(ButtonVariant::Ghost)
+                .press_on_return(true)
+                .on_press(|s: &mut AppState| {
+                    if let Some((prev_rules, prev_text)) = s.insights_drill_return.take() {
+                        s.history_rules = prev_rules;
+                        s.history_search_edit = TextEdit::new(prev_text);
+                        s.history_insights_tab = true;
+                        s.trigger_history_query();
+                    }
+                })
+                .build(k)
+                .key("back-to-insights"),
+        );
+    } else {
+        summary_strip = summary_strip.child(el());
+    }
+    summary_strip = summary_strip.child(right_summary);
 
     let suggestions = crate::filter::suggest_history_queries(
         &s.history_search_edit.text,
@@ -246,21 +294,569 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .padding(m.page_inset)
         .gap(m.group_gap)
         .child(toolbar);
+
+    if s.history_insights_tab {
+        if let Some(chips) = chips_row {
+            root = root.child(chips);
+        }
+        return root.child(view_history_insights(s, has_active_filters, k, m));
+    }
+
+    let mut scroll_inner = col().gap(m.group_gap).child(summary_strip);
     if let Some(sugs) = suggestions_row {
-        root = root.child(sugs);
+        scroll_inner = scroll_inner.child(sugs);
     }
     if let Some(chips) = chips_row {
-        root = root.child(chips);
+        scroll_inner = scroll_inner.child(chips);
     }
+    scroll_inner = scroll_inner.child(list_body);
+
     root.child(
         col()
             .key("match-history-scroll")
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
-            .child(list_body)
+            .child(scroll_inner)
             .scroll_bar(k),
     )
+}
+
+fn view_history_insights(
+    s: &AppState,
+    has_active_filters: bool,
+    k: &Kit,
+    m: DensityMetrics,
+) -> El {
+    let insights_owned = if let Some(cached) = &s.history_insights {
+        Some(cached.clone())
+    } else if s.is_fixture_scene {
+        let query = s.active_history_query();
+        Some(crate::filter::compute_insights_in_memory(
+            &s.recorded_matches,
+            &query,
+            &s.catalog,
+            s.settings.streamer_mode,
+        ))
+    } else {
+        None
+    };
+
+    let mut scroll_inner = col().gap(m.group_gap);
+
+    if s.history_insights_failed {
+        scroll_inner = scroll_inner.child(
+            row()
+                .fill(k.c.layer_01)
+                .border(0.5, k.c.border_muted)
+                .radius(k.radius.lg)
+                .padding(m.page_inset)
+                .justify_between()
+                .center_y()
+                .child(
+                    text("Couldn’t read local history.")
+                        .font(ui_style(k, 13.0))
+                        .color(k.c.text_muted),
+                )
+                .child(
+                    Button::new("Retry")
+                        .variant(ButtonVariant::Neutral)
+                        .on_press(|s: &mut AppState| s.trigger_history_insights())
+                        .build(k),
+                ),
+        );
+    } else if s.history_insights_loading && insights_owned.is_none() {
+        scroll_inner = scroll_inner.child(
+            el().fill(k.c.layer_01)
+                .border(0.5, k.c.border_muted)
+                .radius(k.radius.lg)
+                .padding(m.page_inset)
+                .child(
+                    text("Reading local matches…")
+                        .font(ui_style(k, 13.0))
+                        .color(k.c.text_muted),
+                ),
+        );
+    } else if let Some(ins) = insights_owned {
+        if ins.decided_games == 0 {
+            let msg = if s.recorded_matches.is_empty() && !has_active_filters {
+                "No matches recorded yet. Keep Orb open while you play."
+            } else {
+                "No decided team games in this selection."
+            };
+            let mut empty = row()
+                .fill(k.c.layer_01)
+                .border(0.5, k.c.border_muted)
+                .radius(k.radius.lg)
+                .padding(m.page_inset)
+                .justify_between()
+                .center_y()
+                .child(text(msg).font(ui_style(k, 13.0)).color(k.c.text_muted));
+            if has_active_filters {
+                empty = empty.child(
+                    Button::new("Clear filters")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut AppState| s.clear_history_filters())
+                        .build(k),
+                );
+            }
+            scroll_inner = scroll_inner.child(empty);
+        } else {
+            let scope_word = if has_active_filters {
+                "Filtered"
+            } else {
+                "All accounts"
+            };
+            let mut scope_row = row().justify_between().center_y().child(
+                text(format!(
+                    "{} decided games · {scope_word} · Local",
+                    ins.decided_games
+                ))
+                .font(tabular_style(k, 12.0))
+                .color(k.c.text_faint),
+            );
+            if has_active_filters {
+                scope_row = scope_row.child(
+                    Button::new("Clear")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut AppState| s.clear_history_filters())
+                        .build(k),
+                );
+            }
+            scroll_inner = scroll_inner.child(scope_row);
+
+            let mut any_small_sample = false;
+
+            // 1. Maps section
+            if !ins.maps.is_empty() {
+                let total = ins.maps.len();
+                let show_count = if s.insights_expand_maps { total } else { total.min(3) };
+                let mut rows_card = col()
+                    .fill(k.c.layer_01)
+                    .border(0.5, k.c.border_muted)
+                    .radius(k.radius.lg)
+                    .clip_soft(0.0);
+                for (idx, item) in ins.maps.iter().take(show_count).enumerate() {
+                    if idx > 0 {
+                        rows_card = rows_card
+                            .child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                    }
+                    let small = item.games < 3;
+                    if small {
+                        any_small_sample = true;
+                    }
+                    let map_name = s
+                        .resolve_map_name(&item.map_id)
+                        .unwrap_or_else(|| "Unknown map".to_string());
+                    let wr_frac = item.win_rate_frac();
+                    let bar_fill = if small {
+                        k.c.text_faint
+                    } else {
+                        k.c.text_accent
+                    };
+                    let mut track = el()
+                        .w(180.0)
+                        .h(4.0)
+                        .radius(2.0)
+                        .fill(k.c.layer_03)
+                        .clip_rounded(2.0);
+                    if wr_frac > 0.0 {
+                        track = track.child(
+                            el().h(4.0)
+                                .w_frac(wr_frac)
+                                .radius(2.0)
+                                .fill(bar_fill),
+                        );
+                    }
+                    let map_id_drill = item.map_id.clone();
+                    let map_lbl_drill = map_name.clone();
+                    let kd_txt = item
+                        .avg_kd
+                        .map(|v| format!("{v:.2}"))
+                        .unwrap_or_else(|| "—".to_string());
+                    rows_card = rows_card.child(
+                        insights_ledger_row(
+                            format!("insight-map-{}", item.map_id),
+                            text(map_name)
+                                .min_w(0.0)
+                                .shrink()
+                                .truncate()
+                                .font(ui_medium_style(k, 13.0))
+                                .color(if small { k.c.text_muted } else { k.c.text_base }),
+                            track,
+                            item.games,
+                            item.wins,
+                            item.losses,
+                            item.win_rate_pct(),
+                            kd_txt,
+                            small,
+                            Some(Box::new(move |s: &mut AppState| {
+                                drill_into_insights_rule(
+                                    s,
+                                    FilterRule::Map {
+                                        op: SetOp::IsAnyOf,
+                                        map_ids: vec![map_id_drill.clone()],
+                                        labels: vec![map_lbl_drill.clone()],
+                                    },
+                                );
+                            })),
+                            k,
+                            m,
+                        ),
+                    );
+                }
+                scroll_inner = scroll_inner.child(insights_section_block(
+                    "Maps",
+                    "Win rate",
+                    total,
+                    s.insights_expand_maps,
+                    |s: &mut AppState| s.insights_expand_maps = !s.insights_expand_maps,
+                    rows_card,
+                    k,
+                    m,
+                ));
+            }
+
+            // 2. Agents section
+            if !ins.agents.is_empty() {
+                let total = ins.agents.len();
+                let show_count = if s.insights_expand_agents { total } else { total.min(3) };
+                let mut rows_card = col()
+                    .fill(k.c.layer_01)
+                    .border(0.5, k.c.border_muted)
+                    .radius(k.radius.lg)
+                    .clip_soft(0.0);
+                for (idx, item) in ins.agents.iter().take(show_count).enumerate() {
+                    if idx > 0 {
+                        rows_card = rows_card
+                            .child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                    }
+                    let small = item.games < 3;
+                    if small {
+                        any_small_sample = true;
+                    }
+                    let agent_name = s
+                        .resolve_agent_name(&item.agent_id)
+                        .unwrap_or_else(|| "Unknown agent".to_string());
+                    let kda_txt = match (item.avg_kills, item.avg_deaths, item.avg_assists) {
+                        (Some(ki), Some(de), Some(asst)) => format!("{ki:.1} / {de:.1} / {asst:.1}"),
+                        _ => "—".to_string(),
+                    };
+                    let kd_txt = item
+                        .avg_kd
+                        .map(|v| format!("{v:.2}"))
+                        .unwrap_or_else(|| "—".to_string());
+                    let agent_id_drill = item.agent_id.clone();
+                    let agent_lbl_drill = agent_name.clone();
+                    let leading = row()
+                        .gap(8.0)
+                        .center_y()
+                        .min_w(0.0)
+                        .shrink()
+                        .child(agent_portrait(
+                            k,
+                            s.agent_image(&item.agent_id),
+                            m.portrait_size,
+                        ))
+                        .child(
+                            text(agent_name)
+                                .min_w(0.0)
+                                .shrink()
+                                .truncate()
+                                .font(ui_medium_style(k, 13.0))
+                                .color(if small { k.c.text_muted } else { k.c.text_base }),
+                        );
+                    rows_card = rows_card.child(
+                        insights_ledger_row(
+                            format!("insight-agent-{}", item.agent_id),
+                            leading,
+                            text(kda_txt)
+                                .font(tabular_style(k, 12.0))
+                                .color(k.c.text_muted),
+                            item.games,
+                            item.wins,
+                            item.losses,
+                            item.win_rate_pct(),
+                            kd_txt,
+                            small,
+                            Some(Box::new(move |s: &mut AppState| {
+                                drill_into_insights_rule(
+                                    s,
+                                    FilterRule::Agent {
+                                        relation: AgentRelation::Me,
+                                        op: SetOp::IsAnyOf,
+                                        agent_ids: vec![agent_id_drill.clone()],
+                                        labels: vec![agent_lbl_drill.clone()],
+                                    },
+                                );
+                            })),
+                            k,
+                            m,
+                        ),
+                    );
+                }
+                scroll_inner = scroll_inner.child(insights_section_block(
+                    "Agents",
+                    "Avg K/D/A",
+                    total,
+                    s.insights_expand_agents,
+                    |s: &mut AppState| s.insights_expand_agents = !s.insights_expand_agents,
+                    rows_card,
+                    k,
+                    m,
+                ));
+            }
+
+            // 3. Played together section (informational, Streamer-Mode safe)
+            let mates_card = if ins.teammates.is_empty() {
+                el().fill(k.c.layer_01)
+                    .border(0.5, k.c.border_muted)
+                    .radius(k.radius.lg)
+                    .padding(m.page_inset)
+                    .child(
+                        text("No visible teammates in these games.")
+                            .font(ui_style(k, 12.5))
+                            .color(k.c.text_faint),
+                    )
+            } else {
+                let total = ins.teammates.len();
+                let show_count = if s.insights_expand_teammates {
+                    total
+                } else {
+                    total.min(3)
+                };
+                let mut rows_card = col()
+                    .fill(k.c.layer_01)
+                    .border(0.5, k.c.border_muted)
+                    .radius(k.radius.lg)
+                    .clip_soft(0.0);
+                for (idx, item) in ins.teammates.iter().take(show_count).enumerate() {
+                    if idx > 0 {
+                        rows_card = rows_card
+                            .child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                    }
+                    let small = item.games < 3;
+                    if small {
+                        any_small_sample = true;
+                    }
+                    let kd_txt = item
+                        .avg_kd
+                        .map(|v| format!("{v:.2}"))
+                        .unwrap_or_else(|| "—".to_string());
+                    rows_card = rows_card.child(insights_ledger_row(
+                        format!("insight-mate-{}", item.puuid),
+                        text(&item.display_name)
+                            .min_w(0.0)
+                            .shrink()
+                            .truncate()
+                            .font(ui_medium_style(k, 13.0))
+                            .color(if small { k.c.text_muted } else { k.c.text_base }),
+                        text(item.context_label())
+                            .font(ui_style(k, 12.0))
+                            .color(k.c.text_muted),
+                        item.games,
+                        item.wins,
+                        item.losses,
+                        item.win_rate_pct(),
+                        kd_txt,
+                        small,
+                        None,
+                        k,
+                        m,
+                    ));
+                }
+                rows_card
+            };
+            scroll_inner = scroll_inner.child(insights_section_block(
+                "Played together",
+                "Party",
+                ins.teammates.len(),
+                s.insights_expand_teammates,
+                |s: &mut AppState| s.insights_expand_teammates = !s.insights_expand_teammates,
+                mates_card,
+                k,
+                m,
+            ));
+
+            if any_small_sample {
+                scroll_inner = scroll_inner.child(
+                    text("Muted rows have fewer than 3 games.")
+                        .font(ui_style(k, 11.5))
+                        .color(k.c.text_faint),
+                );
+            }
+        }
+    }
+
+    col()
+        .key("match-insights-scroll")
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(scroll_inner)
+        .scroll_bar(k)
+}
+
+fn insights_section_block(
+    title: &str,
+    context_col: &str,
+    total: usize,
+    expanded: bool,
+    on_toggle: impl Fn(&mut AppState) + 'static,
+    card: El,
+    k: &Kit,
+    m: DensityMetrics,
+) -> El {
+    let mut left_hdr = row().grow(1.0).min_w(0.0).gap(8.0).center_y().child(
+        text(title)
+            .font(ui_medium_style(k, 14.0))
+            .color(k.c.text_base),
+    );
+    if total > 3 {
+        let lbl = if expanded {
+            "Less".to_string()
+        } else {
+            format!("All {total}")
+        };
+        left_hdr = left_hdr.child(
+            Button::new(lbl)
+                .variant(ButtonVariant::Ghost)
+                .press_on_return(true)
+                .on_press(on_toggle)
+                .build(k),
+        );
+    }
+
+    let hdr = row()
+        .h(28.0)
+        .px(m.cell_inset)
+        .gap(10.0)
+        .center_y()
+        .child(left_hdr)
+        .child(
+            el().w(180.0)
+                .child(text(context_col).font(ui_style(k, 11.5)).color(k.c.text_faint)),
+        )
+        .child(
+            row()
+                .w(60.0)
+                .justify_end()
+                .child(text("Games").font(ui_style(k, 11.5)).color(k.c.text_faint)),
+        )
+        .child(
+            row()
+                .w(84.0)
+                .justify_end()
+                .child(text("W–L").font(ui_style(k, 11.5)).color(k.c.text_faint)),
+        )
+        .child(
+            row()
+                .w(64.0)
+                .justify_end()
+                .child(text("WR").font(ui_style(k, 11.5)).color(k.c.text_faint)),
+        )
+        .child(
+            row()
+                .w(64.0)
+                .justify_end()
+                .child(text("Avg K/D").font(ui_style(k, 11.5)).color(k.c.text_faint)),
+        );
+
+    col().gap(4.0).child(hdr).child(card)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insights_ledger_row(
+    key: String,
+    leading: El,
+    context: El,
+    games: usize,
+    wins: usize,
+    losses: usize,
+    wr_pct: u32,
+    kd_txt: String,
+    small: bool,
+    on_drill: Option<Box<dyn Fn(&mut AppState) + 'static>>,
+    k: &Kit,
+    m: DensityMetrics,
+) -> El {
+    let num_col = if small { k.c.text_muted } else { k.c.text_base };
+    let mut r = row()
+        .key(key)
+        .min_h(m.roster_row_h)
+        .px(m.cell_inset)
+        .py(6.0)
+        .gap(10.0)
+        .center_y()
+        .child(el().grow(1.0).min_w(0.0).shrink().child(leading))
+        .child(el().w(180.0).center_y().child(context))
+        .child(
+            row()
+                .w(60.0)
+                .justify_end()
+                .child(text(games.to_string()).font(tabular_style(k, 13.0)).color(num_col)),
+        )
+        .child(
+            row()
+                .w(84.0)
+                .justify_end()
+                .child(text(format!("{wins}–{losses}")).font(tabular_style(k, 13.0)).color(num_col)),
+        )
+        .child(
+            row()
+                .w(64.0)
+                .justify_end()
+                .child(text(format!("{wr_pct}%")).font(tabular_style(k, 13.0)).color(num_col)),
+        )
+        .child(
+            row()
+                .w(64.0)
+                .justify_end()
+                .child(text(kd_txt).font(tabular_style(k, 13.0)).color(k.c.text_muted)),
+        );
+    if let Some(cb) = on_drill {
+        r = r
+            .focusable(true)
+            .hover(k.c.hover)
+            .on_press(move |s: &mut AppState| cb(s));
+    }
+    r
+}
+
+fn drill_into_insights_rule(s: &mut AppState, target: FilterRule) {
+    s.insights_drill_return = Some((s.history_rules.clone(), s.history_search_edit.text.clone()));
+    if !s
+        .history_rules
+        .iter()
+        .any(|r| matches!(r, FilterRule::DecidedTeamOnly))
+    {
+        s.history_rules.push(FilterRule::DecidedTeamOnly);
+    }
+    match &target {
+        FilterRule::Map { .. } => {
+            s.history_rules
+                .retain(|r| !matches!(r, FilterRule::Map { op: SetOp::IsAnyOf, .. }));
+        }
+        FilterRule::Agent {
+            relation: AgentRelation::Me,
+            ..
+        } => {
+            s.history_rules.retain(|r| {
+                !matches!(
+                    r,
+                    FilterRule::Agent {
+                        relation: AgentRelation::Me,
+                        op: SetOp::IsAnyOf,
+                        ..
+                    }
+                )
+            });
+        }
+        _ => {}
+    }
+    s.history_rules.push(target);
+    s.history_insights_tab = false;
+    s.trigger_history_query();
 }
 
 fn filter_chip(idx: usize, rule: &FilterRule, k: &Kit) -> El {

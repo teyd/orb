@@ -2684,6 +2684,9 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
     }),
     ("match_history", scene_match_history),
     ("match_history_detail", scene_match_history_detail),
+    ("insights", scene_insights),
+    ("menu_party", scene_menu_party),
+    ("friend_requests", scene_friend_requests),
     ("custom_2v2", scene_custom_2v2),
     ("deathmatch", scene_deathmatch),
     ("missing_names", scene_missing_names),
@@ -3566,6 +3569,100 @@ fn scene_match_history(s: &mut AppState) {
 fn scene_match_history_detail(s: &mut AppState) {
     scene_match_history(s);
     s.selected_recorded_match = Some("00000000-0000-4000-8000-000000000001:self-1".into());
+}
+
+fn scene_insights(s: &mut AppState) {
+    scene_match_history(s);
+    // Add extra synthetic matches so Maps, Agents, and Played Together show both >=3 and <3 samples.
+    let base = s.recorded_matches.clone();
+    for i in 0..3 {
+        let mut m = base[0].clone();
+        m.match_id = format!("ins-ascent-{i}");
+        m.started_at -= (i as i64 + 1) * 7_200;
+        s.recorded_matches.push(m);
+    }
+    for i in 0..2 {
+        let mut m = base[1].clone();
+        m.match_id = format!("ins-haven-{i}");
+        m.outcome = MatchOutcome::Win;
+        m.ally_rounds = Some(13);
+        m.enemy_rounds = Some(8);
+        m.started_at -= (i as i64 + 1) * 9_000;
+        s.recorded_matches.push(m);
+    }
+    s.history_insights_tab = true;
+    s.trigger_history_insights();
+}
+
+fn scene_menu_party(s: &mut AppState) {
+    scene_menu(s);
+    let now = Utc::now().timestamp();
+    s.account_penalties = vec![crate::models::AccountPenalty {
+        id: "pen-1".into(),
+        reason: "QUEUE_DODGE".into(),
+        label: "Competitive queue restricted".into(),
+        is_queue_restriction: true,
+        is_indefinite: false,
+        expires_at: Some(now + 848),
+    }];
+    s.party = Some(crate::models::PartyState {
+        party_id: "party-demo-1".into(),
+        accessibility: Some(crate::models::PartyAccessibility::Closed),
+        queue_id: "competitive".into(),
+        max_size: Some(5),
+        invite_code: Some("ORB79K".into()),
+        can_manage: true,
+        members: vec![
+            crate::models::PartyMember {
+                puuid: "self-1".into(),
+                riot_id: Some("Nova#EUW".into()),
+                is_self: true,
+                is_leader: true,
+                is_ready: Some(true),
+                incognito: Some(false),
+            },
+            crate::models::PartyMember {
+                puuid: "p-5".into(),
+                riot_id: Some("Moss#FOX".into()),
+                is_self: false,
+                is_leader: false,
+                is_ready: Some(true),
+                incognito: Some(false),
+            },
+            crate::models::PartyMember {
+                puuid: "p-3".into(),
+                riot_id: Some("Finn#ONE".into()),
+                is_self: false,
+                is_leader: false,
+                is_ready: Some(false),
+                incognito: Some(false),
+            },
+        ],
+    });
+    s.party_manage_open = true;
+    s.settings.streamer_mode = false;
+}
+
+fn scene_friend_requests(s: &mut AppState) {
+    scene_friends(s);
+    s.friend_requests = vec![
+        crate::models::FriendRequest {
+            pid: "in-1@eu1.pvp.net".into(),
+            puuid: "req-1".into(),
+            game_name: "Kestrel".into(),
+            tag_line: "EUW".into(),
+            direction: crate::models::FriendRequestDirection::Incoming,
+        },
+        crate::models::FriendRequest {
+            pid: "out-1@eu1.pvp.net".into(),
+            puuid: "req-2".into(),
+            game_name: "Vesper".into(),
+            tag_line: "DE".into(),
+            direction: crate::models::FriendRequestDirection::Outgoing,
+        },
+    ];
+    s.friend_requests_status = FriendsStatus::Loaded;
+    s.friend_requests_open = true;
 }
 
 #[cfg(test)]
