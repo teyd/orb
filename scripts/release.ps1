@@ -28,7 +28,9 @@ try {
     }
 
     Invoke-OrbCargo build --release --locked --bin orb --target-dir target --timings
+    Invoke-OrbCargo build --release --locked -p orb-setup --bin orb-setup --target-dir target
     $exe = Get-Item target/release/orb.exe
+    $stub = Get-Item target/release/orb-setup.exe
     $actualVersion = & $exe.FullName --version | Out-String
     if ($LASTEXITCODE -or $actualVersion.Trim() -cne "Orb $version") { throw 'Wrong version in orb.exe.' }
 
@@ -40,25 +42,36 @@ try {
     $setupPath = Join-Path $dist 'Orb-Setup.exe'
     & $tar --zstd -cf $tarPath -C $exe.DirectoryName orb.exe
     if ($LASTEXITCODE) { throw 'Cannot create update bundle.' }
-    Invoke-OrbCargo run --locked --profile ci-test --example windows_setup '--' $exe.FullName $tarPath $setupPath "$work/setup"
+    Invoke-OrbCargo run --locked --profile ci-test --example windows_setup '--' $stub.FullName $exe.FullName $tarPath $setupPath "$work/setup"
 
     $manifestPath = Join-Path $dist 'latest.json'
     $url = "https://github.com/$repo/releases/download/v$version/$bundle"
+    $vParts = $version.Split('.') | ForEach-Object { [uint64]$_ }
+    $sequence = ($vParts[0] * 1000000) + ($vParts[1] * 1000) + $vParts[2]
     [ordered]@{
         schema = 1
-        version = $version
-        platforms = @{
-            'windows-x86_64' = [ordered]@{
-                url = $url
-                sha256 = (Get-FileHash $tarPath).Hash.ToLowerInvariant()
-                size = (Get-Item $tarPath).Length
+        app = 'Orb'
+        artifact = 'orb'
+        channel = 'stable'
+        sequence = $sequence
+        release = [ordered]@{
+            version = $version
+            rollout_percent = 100
+            required = $false
+            targets = @{
+                'windows-x86_64' = [ordered]@{
+                    url = $url
+                    sha256 = (Get-FileHash $tarPath).Hash.ToLowerInvariant()
+                    size = (Get-Item $tarPath).Length
+                }
             }
         }
-    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
+    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
 
+    Invoke-OrbCargo run --locked --profile ci-test --example windows_setup '--' --verify-manifest $manifestPath $version
     $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
-    $entry = $manifest.platforms.'windows-x86_64'
-    if ($manifest.schema -ne 1 -or $manifest.version -cne $version -or
+    $entry = $manifest.release.targets.'windows-x86_64'
+    if ($manifest.schema -ne 1 -or $manifest.release.version -cne $version -or
         $entry.url -cne $url -or $entry.size -ne (Get-Item $tarPath).Length -or
         $entry.sha256 -ne (Get-FileHash $tarPath).Hash) { throw 'Invalid latest.json.' }
     $magic = Get-Content $tarPath -AsByteStream -TotalCount 4

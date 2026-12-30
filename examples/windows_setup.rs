@@ -1,17 +1,42 @@
 use std::{env, fs, path::Path};
 
+use rune_update::feed::{CheckCtx, FeedOutcome, StaticJsonFeed};
+use rune_update::model::{BuildChannel, InstallKind, TargetArch, TargetOs, TargetPlatform};
+use rune_update::transport::{HttpRequest, HttpResponse, Transport, TransportError};
 use rune_update::win_install::{
     ProductSpec, SetupMeta, append_overlay, extract_overlay_payload, read_overlay_from_path,
 };
 
+struct NoopTransport;
+
+impl Transport for NoopTransport {
+    fn get(&self, _req: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        Err(TransportError::Network(
+            "offline manifest validation".to_string(),
+        ))
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let [exe, bundle, output, scratch] = args.as_slice() else {
-        return Err("usage: windows_setup orb.exe archive.tar.zst Orb-Setup.exe scratch".into());
+    if let [cmd, manifest_path, expected_version] = args.as_slice()
+        && cmd == "--verify-manifest"
+    {
+        return verify_manifest(
+            Path::new(manifest_path),
+            &expected_version.to_string_lossy(),
+        );
+    }
+
+    let [stub_exe, app_exe, bundle, output, scratch] = args.as_slice() else {
+        return Err(
+            "usage: windows_setup orb-setup.exe orb.exe archive.tar.zst Orb-Setup.exe scratch\n       windows_setup --verify-manifest latest.json <version>"
+                .into(),
+        );
     };
-    let mut image = fs::read(exe)?;
+    let mut image = fs::read(stub_exe)?;
     if !image.windows(16).any(|w| w == b"RNWININSTALL_V1\0") {
-        return Err("orb.exe lacks Rune Windows installation support".into());
+        return Err("orb-setup.exe lacks Rune Windows installation support".into());
     }
     let spec = ProductSpec::new("Orb", "teyd.Orb", "orb.exe", env!("CARGO_PKG_VERSION"))
         .with_scheme("teyd-orb")
@@ -31,10 +56,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir(dir)?;
     extract_overlay_payload(&mut fs::File::open(path)?, &info, dir)?;
     let installed = dir.join("orb.exe");
-    if fs::read_dir(dir)?.count() != 1 || fs::read(&installed)? != fs::read(exe)? {
+    if fs::read_dir(dir)?.count() != 1 || fs::read(&installed)? != fs::read(app_exe)? {
         return Err("installer content mismatch".into());
     }
     fs::remove_file(installed)?;
     fs::remove_dir(dir)?;
     Ok(())
+}
+
+fn verify_manifest(path: &Path, expected_version: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let body = fs::read_to_string(path)?;
+    let feed =
+        StaticJsonFeed::new("https://github.com/teyd/orb/releases/latest/download/latest.json");
+    let transport = NoopTransport;
+    let ctx = CheckCtx {
+        transport: &transport,
+        platform: TargetPlatform {
+            os: TargetOs::Windows,
+            arch: TargetArch::X86_64,
+            install: InstallKind::WindowsBundle,
+        },
+        current_version: "0.0.1",
+        installed_sha256: None,
+        build_channel: BuildChannel::Stable,
+        feed_channel: "stable",
+        rollout_bucket: 0,
+        preferred_targets: &[],
+        cache: None,
+    };
+    match feed.parse_body(&body, &ctx, false)? {
+        FeedOutcome::Available(cand) => {
+            if cand.offer.version != expected_version {
+                return Err(format!(
+                    "manifest version mismatch: expected {expected_version}, got {}",
+                    cand.offer.version
+                )
+                .into());
+            }
+            if cand.app != "Orb" || cand.artifact != "orb" || cand.channel != "stable" {
+                return Err("manifest app/artifact/channel mismatch".into());
+            }
+            if cand.target_key != "windows-x86_64" {
+                return Err(format!("unexpected target key: {}", cand.target_key).into());
+            }
+            Ok(())
+        }
+        other => Err(format!("expected Available outcome, got {other:?}").into()),
+    }
 }

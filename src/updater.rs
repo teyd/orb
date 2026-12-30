@@ -88,9 +88,27 @@ fn build_platform() -> Option<Arc<dyn Platform>> {
 }
 
 #[derive(Deserialize)]
+struct LatestManifestRelease {
+    #[serde(default)]
+    version: String,
+}
+
+#[derive(Deserialize)]
 struct LatestManifest {
     #[serde(default)]
     version: String,
+    #[serde(default)]
+    release: Option<LatestManifestRelease>,
+}
+
+impl LatestManifest {
+    fn resolved_version(&self) -> &str {
+        self.release
+            .as_ref()
+            .map(|r| r.version.as_str())
+            .filter(|v| !v.is_empty())
+            .unwrap_or(self.version.as_str())
+    }
 }
 
 pub fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
@@ -101,6 +119,41 @@ pub fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
     let minor = parts.next()?.parse().ok()?;
     let patch = parts.next()?.parse().ok()?;
     Some((major, minor, patch))
+}
+
+pub fn manifest_sequence_for_version(version: &str) -> Option<u64> {
+    let (major, minor, patch) = parse_semver_tuple(version)?;
+    Some(major * 1_000_000 + minor * 1_000 + patch)
+}
+
+pub fn build_latest_manifest_json(
+    version: &str,
+    url: &str,
+    sha256: &str,
+    size: u64,
+) -> Result<String, String> {
+    let sequence = manifest_sequence_for_version(version)
+        .ok_or_else(|| format!("Invalid semver version: {version}"))?;
+    let payload = serde_json::json!({
+        "schema": 1,
+        "app": "Orb",
+        "artifact": "orb",
+        "channel": "stable",
+        "sequence": sequence,
+        "release": {
+            "version": version,
+            "rollout_percent": 100,
+            "required": false,
+            "targets": {
+                "windows-x86_64": {
+                    "url": url,
+                    "sha256": sha256.to_ascii_lowercase(),
+                    "size": size
+                }
+            }
+        }
+    });
+    serde_json::to_string_pretty(&payload).map_err(|e| format!("Failed to serialize manifest: {e}"))
 }
 
 pub fn is_newer_version(remote: &str, local: &str) -> bool {
@@ -135,10 +188,14 @@ async fn check_portable_feed(http: &reqwest::Client) -> UpdateState {
         Ok(f) => f,
         Err(e) => return UpdateState::Error(format!("Invalid release manifest: {e}")),
     };
+    let remote_version = manifest.resolved_version();
+    if remote_version.is_empty() {
+        return UpdateState::Error("Invalid release manifest: missing version".to_string());
+    }
 
-    if is_newer_version(&manifest.version, env!("CARGO_PKG_VERSION")) {
+    if is_newer_version(remote_version, env!("CARGO_PKG_VERSION")) {
         UpdateState::Available {
-            version: manifest.version,
+            version: remote_version.to_string(),
             installed: false,
         }
     } else {
@@ -247,6 +304,18 @@ pub fn apply_update_and_restart_blocking(info: Option<&PendingUpdate>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rune_update::feed::{CheckCtx, FeedOutcome, StaticJsonFeed};
+    use rune_update::model::{BuildChannel, InstallKind, TargetArch, TargetOs, TargetPlatform};
+    use rune_update::transport::{HttpRequest, HttpResponse, Transport, TransportError};
+
+    struct DummyTransport;
+    impl Transport for DummyTransport {
+        fn get(&self, _req: &HttpRequest) -> Result<HttpResponse, TransportError> {
+            Err(TransportError::Network(
+                "unused in parse_body test".to_string(),
+            ))
+        }
+    }
 
     #[test]
     fn compares_semver_versions_correctly() {
@@ -254,5 +323,56 @@ mod tests {
         assert!(is_newer_version("v0.6.0", "0.5.9"));
         assert!(!is_newer_version("0.5.2", "0.5.2"));
         assert!(!is_newer_version("0.5.1", "0.5.2"));
+    }
+
+    #[test]
+    fn generated_schema_v1_manifest_parses_with_rune_update_and_portable_fallback() {
+        let sha = "a".repeat(64);
+        let url =
+            "https://github.com/teyd/orb/releases/download/v0.9.5/orb-0.9.5-windows-x64.tar.zst";
+        let body = build_latest_manifest_json("0.9.5", url, &sha, 14_800_000).unwrap();
+
+        let feed = StaticJsonFeed::new(format!("{UPDATE_FEED_URL}/latest.json"));
+        let transport = DummyTransport;
+        let platform = TargetPlatform {
+            os: TargetOs::Windows,
+            arch: TargetArch::X86_64,
+            install: InstallKind::WindowsBundle,
+        };
+        let ctx = CheckCtx {
+            transport: &transport,
+            platform,
+            current_version: "0.9.4",
+            installed_sha256: None,
+            build_channel: BuildChannel::Stable,
+            feed_channel: "stable",
+            rollout_bucket: 0,
+            preferred_targets: &[],
+            cache: None,
+        };
+        match feed.parse_body(&body, &ctx, false).unwrap() {
+            FeedOutcome::Available(cand) => {
+                assert_eq!(cand.app, "Orb");
+                assert_eq!(cand.artifact, "orb");
+                assert_eq!(cand.channel, "stable");
+                assert_eq!(cand.offer.version, "0.9.5");
+                assert_eq!(cand.offer.sequence, Some(9_005));
+                assert_eq!(cand.target_key, "windows-x86_64");
+                assert_eq!(cand.offer.payload.as_ref().unwrap().url, url);
+            }
+            other => panic!("expected Available, got {other:?}"),
+        }
+
+        let same_ctx = CheckCtx {
+            current_version: "0.9.5",
+            ..ctx
+        };
+        assert!(matches!(
+            feed.parse_body(&body, &same_ctx, false).unwrap(),
+            FeedOutcome::UpToDate
+        ));
+
+        let portable: LatestManifest = serde_json::from_str(&body).unwrap();
+        assert_eq!(portable.resolved_version(), "0.9.5");
     }
 }
