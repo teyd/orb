@@ -91,35 +91,33 @@ cargo test --test sqlite_scale_bench -- --nocapture
 
 Dataset: 50,000 players (10,000 with alias history, 500 flagged in `dodge_list`), 5,000 finalized recorded matches (50,000 `recorded_match_players` rows). Unoptimized `test` profile on Windows `x86_64-pc-windows-msvc` (bundled SQLite 3.49.1, WAL mode, `mmap_size = 0`, `journal_size_limit = 8 MiB`, `wal_autocheckpoint = 1000`, `cache_size = -1000`).
 
-### Targets vs. Measured Latencies & Query Plans
+### Filter System v2 results
 
-| Query | Target p95 | Measured Median | Measured p95 | Query Plan |
-| --- | ---: | ---: | ---: | --- |
-| Unfiltered recent (`limit 150`) | <= 50 ms | 17.30 ms | 19.77 ms | `SCAN m USING COVERING INDEX idx_recorded_matches_started` |
-| Ranked wins on Haven | <= 40 ms | 7.68 ms | 8.20 ms | `SEARCH m USING INDEX idx_rm_queue_map_started (queue_id=?) \| USE TEMP B-TREE FOR ORDER BY` |
-| Jett games with 20+ kills | <= 40 ms | 27.58 ms | 32.43 ms | `SCAN m USING INDEX idx_recorded_matches_started` |
-| Flagged players in last 30d | <= 60 ms | 7.89 ms | 10.30 ms | `SEARCH m USING COVERING INDEX idx_recorded_matches_started (started_at>?) \| SEARCH rmp (...) \| SEARCH dl USING COVERING INDEX sqlite_autoindex_dodge_list_1 (puuid=?)` |
-| Overtime Duo matches | <= 40 ms | 31.86 ms | 35.27 ms | `SCAN m USING INDEX idx_recorded_matches_started` |
-| Quick text player search | <= 80 ms | 76.85 ms | 88.85 ms | `SCAN m USING INDEX idx_recorded_matches_started \| SEARCH rmp (...)` |
-| Player filter (ally + rename history) | <= 120 ms | 129.60 ms | 139.90 ms | `SEARCH rmp (...) \| SEARCH pl USING INDEX sqlite_autoindex_players_1 (puuid=?) \| SCAN pl USING INDEX idx_players_lower_puuid \| SEARCH h USING COVERING INDEX sqlite_autoindex_riot_id_history_1 (puuid=?)` |
-| `query_history_insights` (all 5k) | <= 120 ms | 150.77 ms | 159.21 ms | Single-pass `recorded_matches` scan + `LEFT JOIN recorded_match_players` |
-| `list_all_players(500)` @ 50k | <= 30 ms | 0.89 ms | 0.97 ms | `idx_players_last_seen` |
-| `list_dodged_players()` @ 500 | <= 20 ms | 0.38 ms | 0.43 ms | `dodge_list JOIN players` |
+Run `cargo test-scale` on Windows. The standard test profile optimizes dependencies. The separate `ci-test` profile builds dependencies without optimization for faster compilation. Timings are local observations and vary with machine load.
 
-### Storage, WAL, and SQLite Heap Memory
+| Operation | Target p95 | Median | p95 |
+| --- | ---: | ---: | ---: |
+| Recent matches (150) | 50 ms | 19.32 ms | 23.80 ms |
+| Ranked wins on Haven | 40 ms | 9.31 ms | 10.73 ms |
+| Jett with 20+ kills | 40 ms | 25.33 ms | 27.24 ms |
+| Flagged players in the last 30 days | 60 ms | 15.68 ms | 16.09 ms |
+| Overtime duo matches | 40 ms | 29.65 ms | 31.83 ms |
+| Quick text player search | 80 ms | 49.37 ms | 64.95 ms |
+| Ally and rename history | 120 ms | 84.63 ms | 103.57 ms |
+| Insights across 5,000 matches | 120 ms | 107.51 ms | 112.33 ms |
+| Latest 500 players | 30 ms | 0.98 ms | 1.30 ms |
+| Dodge List | 20 ms | 0.40 ms | 0.63 ms |
 
-| Metric | Target | Measured |
-| --- | ---: | ---: |
-| Bulk seed time (50k players + 5k matches) | < 5,000 ms | 976.1 ms |
-| Final DB size (14,335 x 4,096 B pages) | < 100 MiB | 56.00 MiB |
-| WAL checkpoint (`TRUNCATE`) | < 25 ms | 0.53 ms (0 B remaining) |
-| SQLite heap RAM (peak during queries) | < 16 MiB | 2.13 MiB |
-| SQLite heap RAM (after `shrink_memory()`) | < 2 MiB | 0.09 MiB |
+In the same checkout, the unoptimized CI run measured 156.25 ms p95 for Insights and 109.12 ms for ally and rename history. The test verifies correctness and reports performance without enforcing timing thresholds.
 
-Notes on index usage:
-- Removing `lower(...)` around `m.queue_id` enabled `SEARCH m USING INDEX idx_rm_queue_map_started (queue_id=?)`, reducing `Ranked wins on Haven` median latency from 23.29 ms to 7.68 ms (~3.0x faster).
-- Splitting the `FilterRule::Player` `players` / `riot_id_history` lookup into indexed `pl.puuid = rmp.player_puuid`, partial-indexed legacy fallback `idx_players_lower_puuid`, and covering `riot_id_history(puuid)` lookups eliminated full 50k-row table scans per player row.
-- Combining `decided_games`, Maps, and Agents into a single `recorded_matches` pass and replacing the per-row correlated subquery with a `LEFT JOIN` cut redundant scans in `query_history_insights`.
+The database occupied 56 MiB after checkpointing. SQLite heap usage peaked at 2.13 MiB and fell to 0.09 MiB after shrinking.
+
+### Query plans
+
+- Queue filters resolve case variants once and use `idx_rm_queue_map_started` to find matching games.
+- Dodge List filters start from flagged PUUIDs and use `idx_rmp_player_match` to build matching game and account pairs.
+- Player filters collect matching current and previous IDs once per statement. Privacy checks still apply to each recorded player.
+- Insights looks up the current account’s party before iterating teammates. The SQL join order avoids repeating that lookup for each teammate.
 
 ## References
 

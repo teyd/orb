@@ -1,12 +1,14 @@
 # Match History Natural-Language Search
 
-## Scope & Language Policy
+Search runs locally using the [English parser](../src/filter.rs) and parameterized SQLite queries. The result count and Insights cover the full matching history. Matches displays the first 150 rows after sorting.
 
-Match History search in Orb is **permanently English-only** (`English only` badge displayed beside the search field).
+## Using filters and saved views
 
-- **100% local & offline:** Implemented as a deterministic, rule-based Rust parser in [`src/filter.rs`](../src/filter.rs).
-- **Zero AI / cloud / extra downloads:** No LLM, no remote API calls, and no bundled ML weights.
-- **No legacy `key:value` syntax in user input:** Colon/operator syntax (`map:ascent`, `q:ranked`, `kd>=1.5`, `vs:alice`) is removed from user-facing search input by default. The underlying `FilterRule` AST, parameterized SQLite Schema v3 compiler, and removable filter chips are reused directly.
+- Type **ranked wins best kd** and press Enter. Orb turns the queue and outcome into chips and orders the matching games by K/D. Use **Views** to change the order or name and save the current filters, search text and order. The × beside a saved view deletes it.
+- Select a chip value to replace it, its operator to change the comparison, or × to remove the condition. Use **+ Filter** for multiple selections. For a numeric filter, type a threshold in the picker to see both comparison directions.
+- When a combination has no results, Orb checks up to four of the most recent rules individually. If dropping a rule restores results, the action removes only that rule.
+- Saved views live in the local profile’s config.toml. Their names and search terms are stored as entered. Streamer Mode applies to matches when the view runs.
+- Player filters also check PUUIDs and known aliases. Incognito players and players with unknown privacy status are excluded from these lookups in Streamer Mode.
 
 ## Supported Natural-Language Phrases
 
@@ -18,6 +20,9 @@ Match History search in Orb is **permanently English-only** (`English only` badg
 | Agent (dynamic catalog) | `Jett games`, `playing Jett`, `ally Sage`, `against Reyna`, `Jtet` (typo-tolerant) | `FilterRule::Agent` |
 | Player | `with Alice#EUW`, `against Bob`, `Nova#EUW` | `FilterRule::Player` / `quick_text` |
 | Kills / K/D / Score diff | `20+ kills`, `over 1.5 kd`, `at least 20 kills`, `under 10 kills`, `close games`, `blowouts` | `FilterRule::Numeric` |
+| Server | `server Frankfurt` | `FilterRule::Server` |
+| Performance | `10+ assists`, `under 15 deaths`, `20+ rr` | `FilterRule::Numeric` |
+| Order | `oldest first`, `newest first`, `highest kills`, `best kd`, `highest rr`, `sort:kd` | `HistorySort` |
 | Overtime | `overtime`, `ot`, `no overtime` | `FilterRule::Overtime` |
 | Party | `solo`, `duo`, `trio`, `5-stack`, `five stack`, `stacked` | `FilterRule::Party` |
 | Dodge List | `flagged`, `dodged`, `flagged ally`, `flagged enemy`, `no flagged` | `FilterRule::Dodge` |

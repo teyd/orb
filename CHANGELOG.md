@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Edit Match History chips, save named views and sort by newest, oldest, kills, K/D or RR change. Search by server, deaths, assists and RR. When a combination returns no results, Orb can suggest a single filter to remove.
+- Find older matches using player aliases and PUUIDs while respecting Streamer Mode. Open match details directly from sorted results beyond the recent match cache.
+
 - Keep Friends, Requests, Whispers, Blocklist and Shop current automatically. Retry failed reads inline or use F5. Preserve messages, drafts and send errors when a read fails.
 
 - Show the Riot blocklist when the client returns both a current and a legacy player name.
