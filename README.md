@@ -4,8 +4,8 @@
 </h1>
 
 <p align="center">
-  A native Windows companion for VALORANT.<br>
-  See who's in your match, how they play, and whether you've met before.
+  A native companion for VALORANT.<br>
+  See who's in your match, their Act stats, and whether you've met before.
 </p>
 
 <p align="center">
@@ -14,13 +14,13 @@
   · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-![Orb showing both teams on Ascent and a Sage player's recent results, rank and match statistics](docs/screenshots/ingame.png)
+![Orb showing both teams on Ascent with ranks, Act winrate, parties and tracker links](docs/screenshots/ingame.png)
 
 ## Get started
 
 1. Install Orb on Windows 10 or 11, or extract the portable ZIP.
 2. Open Orb and start VALORANT. Orb connects through your local Riot Client.
-3. In **Live Match**, select a player to compare their recent results by agent and map.
+3. In **Live Match**, scout ranks, parties, and Act stats or open players on your tracker.
 
 ## Between matches
 
