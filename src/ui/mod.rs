@@ -184,6 +184,9 @@ fn matches_shortcut(ev: &KeyEvent, c: char) -> bool {
 }
 
 fn handle_escape(s: &mut AppState) -> bool {
+    if s.cancel_roster_block() {
+        return true;
+    }
     if s.history_popover.is_some() {
         s.history_popover = None;
         s.history_popover_search = rune::TextEdit::default();
@@ -792,6 +795,7 @@ fn navigate_to(s: &mut AppState, target: Route) {
     s.batch_open_menu = None;
     s.tool_editor = None;
     if s.route != target {
+        s.cancel_roster_block();
         s.close_inspector();
     } else if target == Route::MatchHistory && s.selected_recorded_match.is_some() {
         // Clicking Match History while viewing a match returns to the list.

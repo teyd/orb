@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Block or unblock players on Riot directly from the Live Match table during agent select and in game.
+
 - Install Orb with the native Rune Windows setup executable. Future releases ship the installer and automatic update files without a separate portable ZIP.
 
 - Choose whether Players, Shop, Friends and Blocklist appear in Orb. Turning them off preserves saved matches and Riot account data.

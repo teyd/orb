@@ -10,11 +10,11 @@ use crate::models::{
     compute_party_groups,
 };
 use crate::riot::{RiotCommand, RosterPlayer};
-use crate::ui::state::{AppState, Route};
+use crate::ui::state::{AppState, FriendsStatus, Route};
 use crate::ui::theme::{
-    DensityMetrics, ICON_FLAG, ICON_LIVE, agent_portrait, agent_portrait_pregame, blue_team,
-    disconnected_state_block, party_badge, rank_icon, red_team, split_action_pill, tabular_style,
-    ui_medium_style, ui_style,
+    DensityMetrics, ICON_BLOCK, ICON_FLAG, ICON_LIVE, agent_portrait, agent_portrait_pregame,
+    blue_team, disconnected_state_block, party_badge, rank_icon, red_team, split_action_pill,
+    tabular_style, ui_medium_style, ui_style,
 };
 
 pub fn view_live_match(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
@@ -902,7 +902,7 @@ fn view_pregame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             k,
             m,
         ))
-        .child(roster_header_row(k, m));
+        .child(roster_header_row(s, k, m));
 
     let party_groups = compute_party_groups(
         lm.players
@@ -977,7 +977,7 @@ fn view_ingame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 k,
                 m,
             ))
-            .child(roster_header_row(k, m));
+            .child(roster_header_row(s, k, m));
         for (idx, p) in active_players.iter().enumerate() {
             if idx > 0 {
                 container = container.child(row_divider(k, m.cell_inset));
@@ -1044,7 +1044,7 @@ fn view_ingame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 k,
                 m,
             ))
-            .child(roster_header_row(k, m));
+            .child(roster_header_row(s, k, m));
         for (idx, p) in first_list.iter().enumerate() {
             if idx > 0 {
                 container = container.child(row_divider(k, m.cell_inset));
@@ -1073,7 +1073,7 @@ fn view_ingame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                     k,
                     m,
                 ))
-                .child(roster_header_row(k, m));
+                .child(roster_header_row(s, k, m));
             for (idx, p) in second_list.iter().enumerate() {
                 if idx > 0 {
                     container = container.child(row_divider(k, m.cell_inset));
@@ -1199,7 +1199,15 @@ fn team_section_header(
         .child(right_action)
 }
 
-fn roster_header_row(k: &Kit, m: DensityMetrics) -> El {
+fn action_width(s: &AppState) -> f32 {
+    if s.settings.blocklist_enabled {
+        112.0
+    } else {
+        84.0
+    }
+}
+
+fn roster_header_row(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     row()
         .h(28.0)
         .px(m.cell_inset)
@@ -1254,7 +1262,46 @@ fn roster_header_row(k: &Kit, m: DensityMetrics) -> El {
                 .justify_end()
                 .child(text("Lvl").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
-        .child(el().w(84.0))
+        .child(el().w(action_width(s)))
+}
+
+fn roster_block_button(s: &AppState, p: &RosterPlayer, k: &Kit) -> El {
+    let blocked = s
+        .blocked_players
+        .iter()
+        .any(|entry| entry.puuid.eq_ignore_ascii_case(&p.puuid));
+    let busy = s.block_pending || s.roster_block.as_ref().is_some_and(|a| a.pending);
+    let read_only = crate::runtime::is_dev()
+        && !crate::runtime::social_actions_enabled()
+        && !s.is_fixture_scene;
+    let label = match s.blocklist_status {
+        FriendsStatus::Loading => "Loading Riot blocklist…",
+        FriendsStatus::Loaded if read_only => "Blocking is disabled in read-only mode",
+        FriendsStatus::Loaded if busy => "Updating Riot blocklist…",
+        FriendsStatus::Loaded if blocked => "Unblock on Riot",
+        FriendsStatus::Loaded => "Block on Riot",
+        _ => "Retry loading Riot blocklist",
+    };
+    let mut button = IconButton::new(&ICON_BLOCK)
+        .label(label)
+        .help(label)
+        .variant(if blocked {
+            IconButtonVariant::Danger
+        } else {
+            IconButtonVariant::GhostMuted
+        });
+    match s.blocklist_status {
+        FriendsStatus::Loading => {}
+        FriendsStatus::Loaded if busy || read_only => {}
+        FriendsStatus::Loaded => {
+            let id = p.puuid.clone();
+            button = button
+                .on_press(move |s: &mut AppState| s.roster_block_action(&id, !blocked, false));
+        }
+        _ => button = button.on_press(|s: &mut AppState| s.request_blocklist()),
+    }
+    let key = if blocked { "unblock" } else { "block" };
+    button.build(k).key(format!("roster-{key}-{}", p.puuid))
 }
 
 fn roster_player_row(
@@ -1556,8 +1603,7 @@ fn roster_player_row(
         });
     }
 
-    // Sibling trailing quick actions (Copy, Dodge toggle, Open external)
-    let mut actions = row().w(84.0).justify_end().gap(2.0).center_y();
+    let mut actions = row().w(action_width(s)).justify_end().gap(2.0).center_y();
     if proj.can_copy_id {
         let id_copy = riot_id.clone().unwrap_or_default();
         actions = actions.child(super::theme::copy_button(
@@ -1592,6 +1638,9 @@ fn roster_player_row(
                 .build(k),
         );
     }
+    if s.settings.blocklist_enabled && !p.is_self && !p.puuid.trim().is_empty() {
+        actions = actions.child(roster_block_button(s, p, k));
+    }
     if proj.can_open_external {
         let puuid_btn = p.puuid.clone();
         let riot_id_btn = riot_id.clone();
@@ -1606,6 +1655,45 @@ fn roster_player_row(
                 })
                 .build(k),
         );
+    }
+
+    if let Some(action) = &s.roster_block
+        && action.puuid == p.puuid
+    {
+        let blocked = action.blocked;
+        let id = p.puuid.clone();
+        actions = row().w(action_width(s)).justify_end().center_y().gap(2.0);
+        if action.pending {
+            actions = actions.child(
+                text(if blocked {
+                    "Blocking…"
+                } else {
+                    "Unblocking…"
+                })
+                .font(ui_style(k, 12.0))
+                .color(k.c.text_muted),
+            );
+        } else {
+            actions = actions
+                .child(
+                    Button::new(if blocked { "Block" } else { "Unblock" })
+                        .variant(ButtonVariant::Neutral)
+                        .on_press(move |s: &mut AppState| s.roster_block_action(&id, blocked, true))
+                        .build(k)
+                        .key(format!("confirm-block-{}", p.puuid)),
+                )
+                .child(
+                    IconButton::new(&oc_icons::CLOSE)
+                        .label("Cancel")
+                        .help("Cancel (Esc)")
+                        .variant(IconButtonVariant::GhostMuted)
+                        .on_press(|s: &mut AppState| {
+                            s.cancel_roster_block();
+                        })
+                        .build(k)
+                        .key(format!("cancel-block-{}", p.puuid)),
+                );
+        }
     }
 
     let mut row_el = row()

@@ -210,6 +210,7 @@ pub struct AppState {
     pub blocklist_status: FriendsStatus,
     pub block_input: TextEdit,
     pub block_pending: bool,
+    pub roster_block: Option<RosterBlock>,
     pub block_search: TextEdit,
     pub saved_accounts: Vec<SavedAccount>,
     pub valorant_running: bool,
@@ -352,6 +353,13 @@ impl Default for AppState {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct RosterBlock {
+    pub puuid: String,
+    pub blocked: bool,
+    pub pending: bool,
+}
+
 impl AppState {
     /// Featherweight launch constructor: avoids SQLite, legacy migration, process enumeration,
     /// and PNG decoding before Frame 1 is presented; heavy hydration runs asynchronously from `App::on_ready`.
@@ -383,6 +391,7 @@ impl AppState {
             blocklist_status: FriendsStatus::Idle,
             block_input: TextEdit::default(),
             block_pending: false,
+            roster_block: None,
             block_search: TextEdit::default(),
             saved_accounts: Vec::new(),
             valorant_running: false,
@@ -1196,11 +1205,73 @@ impl AppState {
         }
     }
 
+    pub fn cancel_roster_block(&mut self) -> bool {
+        self.roster_block
+            .take_if(|action| !action.pending)
+            .is_some()
+    }
+
+    pub fn roster_block_action(&mut self, puuid: &str, blocked: bool, confirm: bool) {
+        if !self.settings.blocklist_enabled
+            || self.route != Route::LiveMatch
+            || self.blocklist_status != FriendsStatus::Loaded
+            || self.block_pending
+            || self.roster_block.as_ref().is_some_and(|a| a.pending)
+            || puuid.trim().is_empty()
+            || self
+                .self_puuid
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(puuid))
+            || self.find_roster_player(puuid).is_none_or(|p| p.is_self)
+        {
+            return;
+        }
+        let entry = self
+            .blocked_players
+            .iter()
+            .find(|p| p.puuid.eq_ignore_ascii_case(puuid));
+        if entry.is_some() == blocked {
+            self.cancel_roster_block();
+            return;
+        }
+        if !confirm {
+            self.roster_block = Some(RosterBlock {
+                puuid: puuid.into(),
+                blocked,
+                pending: false,
+            });
+            return;
+        }
+        let Some(action) = &mut self.roster_block else {
+            return;
+        };
+        if action.puuid != puuid || action.blocked != blocked {
+            return;
+        }
+        let pid = entry.map(|p| p.pid.clone()).unwrap_or_default();
+        if self.cmd_tx.as_ref().is_some_and(|tx| {
+            tx.send(RiotCommand::SetRosterBlock {
+                puuid: puuid.into(),
+                blocked,
+                pid,
+            })
+            .is_ok()
+        }) {
+            action.pending = true;
+        } else {
+            self.roster_block = None;
+            self.toast_message = Some("Connect to Riot Client to change your blocklist.".into());
+            self.toast_shown_at = None;
+        }
+    }
+
     pub fn request_blocklist(&mut self) {
         if self.is_fixture_scene || !self.settings.blocklist_enabled {
             return;
         }
-        if self.blocklist_status == FriendsStatus::Loading {
+        if self.blocklist_status == FriendsStatus::Loading
+            || self.roster_block.as_ref().is_some_and(|a| a.pending)
+        {
             return;
         }
         self.blocklist_status = FriendsStatus::Loading;
@@ -1878,6 +1949,7 @@ impl AppState {
     }
 
     fn clear_blocklist_state(&mut self) {
+        self.roster_block = None;
         self.blocked_players.clear();
         self.block_pending = false;
         self.block_input = TextEdit::default();
@@ -1900,6 +1972,12 @@ impl AppState {
         }
         if !self.settings.shop_enabled {
             self.clear_shop_state();
+        }
+        if self.settings.blocklist_enabled
+            && self.live_match.is_some()
+            && self.blocklist_status == FriendsStatus::Idle
+        {
+            self.request_blocklist();
         }
         if !self.settings.players_enabled {
             self.players_renamed_only = false;
@@ -2258,6 +2336,7 @@ impl AppState {
                     }
                     if !matches!(phase, GamePhase::PreGame | GamePhase::InGame) {
                         self.live_match = None;
+                        self.cancel_roster_block();
                         self.notified_match_keys.clear();
                         self.twitch_checked_keys.clear();
                         self.twitch_streams.clear();
@@ -2335,6 +2414,8 @@ impl AppState {
                         .as_ref()
                         .is_none_or(|old| old.match_id != snap.match_id)
                     {
+                        self.cancel_roster_block();
+                        self.request_blocklist();
                         self.twitch_checked_keys.clear();
                         self.twitch_streams.clear();
                         self.notified_match_keys.clear();
@@ -2572,7 +2653,34 @@ impl AppState {
                         Err(message) => message,
                     });
                 }
+                RiotEvent::RosterBlockFinished {
+                    puuid,
+                    blocked,
+                    result,
+                } => {
+                    if !self
+                        .roster_block
+                        .as_ref()
+                        .is_some_and(|a| a.pending && a.puuid == puuid && a.blocked == blocked)
+                    {
+                        continue;
+                    }
+                    self.roster_block = None;
+                    self.toast_shown_at = None;
+                    self.toast_message = Some(match result {
+                        Ok(()) => {
+                            self.request_blocklist();
+                            if blocked {
+                                "Player blocked".into()
+                            } else {
+                                "Player unblocked".into()
+                            }
+                        }
+                        Err(message) => message,
+                    });
+                }
                 RiotEvent::BlocklistLoaded(list) => {
+                    self.cancel_roster_block();
                     self.blocked_players = list;
                     self.blocklist_status = FriendsStatus::Loaded;
                 }
@@ -2899,6 +3007,15 @@ pub static SCENES: &[SceneEntry] = &[
     ("in_queue", scene_in_queue),
     ("pregame", scene_pregame),
     ("ingame", scene_ingame),
+    ("ingame_blocked", |s| {
+        scene_ingame(s);
+        s.blocked_players.push(crate::models::BlockedPlayer {
+            puuid: "p-2".into(),
+            pid: "p-2@chat".into(),
+            game_name: "HiddenPro".into(),
+            tag_line: "EUW".into(),
+        });
+    }),
     ("long_name", |s| {
         scene_ingame(s);
         let player = &mut s.live_match.as_mut().unwrap().players[2];
@@ -3373,6 +3490,7 @@ fn scene_in_queue(s: &mut AppState) {
 
 fn scene_pregame(s: &mut AppState) {
     scene_menu(s);
+    s.blocklist_status = FriendsStatus::Loaded;
     s.phase = GamePhase::PreGame;
     s.live_match = Some(LiveMatchSnapshot {
         match_id: "pg-1".into(),
@@ -3476,6 +3594,7 @@ fn scene_pregame(s: &mut AppState) {
 
 fn scene_ingame(s: &mut AppState) {
     scene_menu(s);
+    s.blocklist_status = FriendsStatus::Loaded;
     s.phase = GamePhase::InGame;
     let mut players = vec![
         make_fixture_player(
@@ -4565,6 +4684,72 @@ fn scene_friend_requests(s: &mut AppState) {
 #[cfg(test)]
 mod block_tests {
     use super::*;
+
+    #[test]
+    fn roster_block_requires_confirmation_and_refreshes_after_success() {
+        let mut s = AppState::default();
+        scene_ingame(&mut s);
+        s.is_fixture_scene = false;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        s.cmd_tx = Some(tx);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        s.events = Some(events.clone());
+        for id in ["self-1", "unknown", ""] {
+            s.roster_block_action(id, true, false);
+            assert!(s.roster_block.is_none());
+        }
+        s.roster_block_action("p-2", true, false);
+        assert!(s.cancel_roster_block());
+        s.roster_block_action("p-2", true, true);
+        assert!(rx.try_recv().is_err());
+        s.roster_block_action("p-2", true, false);
+        s.roster_block_action("p-3", true, true);
+        assert!(rx.try_recv().is_err());
+        for _ in 0..2 {
+            s.roster_block_action("p-2", true, true);
+        }
+        assert!(
+            matches!(rx.try_recv(), Ok(RiotCommand::SetRosterBlock {puuid,blocked:true,pid}) if puuid=="p-2" && pid.is_empty())
+        );
+        assert!(rx.try_recv().is_err());
+        assert!(!s.cancel_roster_block());
+        events.lock().unwrap().push(RiotEvent::RosterBlockFinished {
+            puuid: "p-2".into(),
+            blocked: true,
+            result: Ok(()),
+        });
+        s.drain_riot_events();
+        assert!(matches!(rx.try_recv(), Ok(RiotCommand::LoadBlocklist)));
+        assert_eq!(s.blocklist_status, FriendsStatus::Loading);
+        events.lock().unwrap().push(RiotEvent::BlocklistLoaded(vec![
+            crate::models::BlockedPlayer {
+                puuid: "P-2".into(),
+                pid: "player@chat".into(),
+                game_name: String::new(),
+                tag_line: String::new(),
+            },
+        ]));
+        s.drain_riot_events();
+        for confirm in [false, true] {
+            s.roster_block_action("p-2", false, confirm);
+        }
+        assert!(
+            matches!(rx.try_recv(),Ok(RiotCommand::SetRosterBlock {puuid,blocked:false,pid}) if puuid=="p-2" && pid=="player@chat")
+        );
+        events.lock().unwrap().push(RiotEvent::RosterBlockFinished {
+            puuid: "p-2".into(),
+            blocked: false,
+            result: Err("Rejected".into()),
+        });
+        s.drain_riot_events();
+        assert_eq!(s.toast_message.as_deref(), Some("Rejected"));
+        assert_eq!(s.blocked_players.len(), 1);
+        assert!(s.roster_block.is_none());
+        s.settings.blocklist_enabled = false;
+        s.roster_block_action("p-2", false, false);
+        assert!(s.roster_block.is_none());
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn block_submits_once_and_only_clears_the_successful_target() {

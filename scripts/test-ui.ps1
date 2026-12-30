@@ -50,6 +50,9 @@ try {
     $env:ORB_DEV = 'scene'
     $out = (New-Item -ItemType Directory "artifacts/ui/$([guid]::NewGuid())").FullName
     Test-OrbScene ingame @('orb-sidebar','roster-p-2','roster-self-1') -Without 'HiddenPro'
+    Test-OrbScene ingame_blocked @('roster-unblock-p-2','roster-block-p-3') -Without 'HiddenPro|roster-(un)?block-self-1'
+    Test-OrbScene ingame_blocked @('confirm-block-p-2','cancel-block-p-2') -Script roster-unblock -Without 'HiddenPro'
+    Test-OrbScene pregame @('confirm-block-p-2','cancel-block-p-2') -Script roster-block -Without 'HiddenPro'
     Test-OrbScene riot_client_only @('self-summary-card') -Without 'party-card|Party unavailable|404'
     Test-OrbScene menu_party @('party-card','party-access-seg')
     Test-OrbScene whisper_long_name @('whisper-panel','whisper-encounters')
