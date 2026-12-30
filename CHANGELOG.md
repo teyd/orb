@@ -1,3 +1,11 @@
+## Orb 0.7.0
+
+### new
+
+- Add **Invisible / Mobile Mode** (Deceive-style native Rust local Config + XMPP presence proxy): appear Offline or Mobile to Riot friends without leaving party, agent select, or team chat, with zero memory injection and instant live switching without restarting Riot Client.
+- Add **Native Windows System Tray** (`Shell_NotifyIconW`) with left-click restore, right-click context menu (`Open Orb`, `Online` / `Invisible (Offline)` / `Mobile`, `Quit Orb`), and working `Start Minimized to Tray`.
+- Automatically route Riot Client launches, Account Switches, and Add Account sign-ins through Orb's local presence proxy so Invisible Mode stays active with zero online flash.
+
 ## Orb 0.6.2
 
 ### new
