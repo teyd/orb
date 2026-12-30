@@ -197,21 +197,26 @@ mod ui {
         PAINTSTRUCT, PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DispatchMessageW, DrawIconEx,
-        GetMessageW, GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTSIZE, LoadIconW, LoadImageW,
-        MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW,
-        SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SetTimer, ShowWindow, TranslateMessage, WM_CLOSE,
-        WM_DESTROY, WM_PAINT, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST,
-        WS_POPUP,
+        GetClientRect, GetMessageW, GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTSIZE, LoadIconW,
+        LoadImageW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
+        RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SetTimer, ShowWindow,
+        TranslateMessage, WM_CLOSE, WM_DESTROY, WM_PAINT, WM_TIMER, WM_USER, WNDCLASSEXW,
+        WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
     const WM_APP_UPDATE: u32 = WM_USER + 1;
     const TIMER_REVEAL: usize = 1;
     const REVEAL_DELAY_MS: u32 = 250;
 
-    const WIN_W: i32 = 408;
-    const WIN_H: i32 = 136;
+    const LOGICAL_W: i32 = 408;
+    const LOGICAL_H: i32 = 136;
+
+    fn scale_px(logical: i32, dpi: u32) -> i32 {
+        ((logical as i64 * dpi.max(96) as i64) + 48) as i32 / 96
+    }
 
     const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
         (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
@@ -323,8 +328,17 @@ mod ui {
             let class_name = wide("OrbSetupDarkProgress");
             let title_w = wide("Orb Setup");
 
+            let sys_dpi = GetDpiForSystem().max(96);
+            let icon_px = scale_px(32, sys_dpi);
             const ICON_RES_ID: *const u16 = std::ptr::without_provenance(1);
-            let icon = LoadImageW(hinst, ICON_RES_ID, IMAGE_ICON, 32, 32, LR_DEFAULTSIZE) as HICON;
+            let icon = LoadImageW(
+                hinst,
+                ICON_RES_ID,
+                IMAGE_ICON,
+                icon_px,
+                icon_px,
+                LR_DEFAULTSIZE,
+            ) as HICON;
             if let Ok(mut guard) = state.lock() {
                 guard.icon = icon as isize;
             }
@@ -345,10 +359,12 @@ mod ui {
             };
             RegisterClassExW(&wc);
 
+            let win_w = scale_px(LOGICAL_W, sys_dpi);
+            let win_h = scale_px(LOGICAL_H, sys_dpi);
             let screen_w = GetSystemMetrics(SM_CXSCREEN);
             let screen_h = GetSystemMetrics(SM_CYSCREEN);
-            let x = (screen_w - WIN_W) / 2;
-            let y = (screen_h - WIN_H) / 2;
+            let x = (screen_w - win_w) / 2;
+            let y = (screen_h - win_h) / 2;
 
             let state_ptr = Arc::into_raw(state);
             let hwnd = CreateWindowExW(
@@ -358,8 +374,8 @@ mod ui {
                 WS_POPUP,
                 x,
                 y,
-                WIN_W,
-                WIN_H,
+                win_w,
+                win_h,
                 null_mut(),
                 null_mut(),
                 hinst,
@@ -451,7 +467,7 @@ mod ui {
                     if !ptr.is_null()
                         && let Ok(guard) = (*ptr).lock()
                     {
-                        paint_window(hdc, &guard);
+                        paint_window(hwnd, hdc, &guard);
                     }
                     EndPaint(hwnd, &ps);
                     0
@@ -469,14 +485,24 @@ mod ui {
         }
     }
 
-    unsafe fn paint_window(hdc: windows_sys::Win32::Graphics::Gdi::HDC, state: &UiState) {
+    unsafe fn paint_window(
+        hwnd: HWND,
+        hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+        state: &UiState,
+    ) {
         unsafe {
-            let full = RECT {
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let s = |v: i32| scale_px(v, dpi);
+            let mut full = RECT {
                 left: 0,
                 top: 0,
-                right: WIN_W,
-                bottom: WIN_H,
+                right: s(LOGICAL_W),
+                bottom: s(LOGICAL_H),
             };
+            let _ = GetClientRect(hwnd, &mut full);
+            let win_w = full.right - full.left;
+            let win_h = full.bottom - full.top;
+
             let bg_brush = CreateSolidBrush(BG_SURFACE);
             FillRect(hdc, &full, bg_brush);
             DeleteObject(bg_brush);
@@ -485,20 +511,21 @@ mod ui {
             let border_pen = CreatePen(PS_SOLID, 1, BORDER_SUBTLE);
             let old_pen = SelectObject(hdc, border_pen);
             let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-            RoundRect(hdc, 0, 0, WIN_W - 1, WIN_H - 1, 14, 14);
+            RoundRect(hdc, 0, 0, win_w - 1, win_h - 1, s(14), s(14));
             SelectObject(hdc, old_brush);
             SelectObject(hdc, old_pen);
             DeleteObject(border_pen);
 
             // App icon
             if state.icon != 0 {
+                let icon_sz = s(32);
                 DrawIconEx(
                     hdc,
-                    24,
-                    24,
+                    s(24),
+                    s(24),
                     state.icon as HICON,
-                    32,
-                    32,
+                    icon_sz,
+                    icon_sz,
                     0,
                     null_mut(),
                     DI_NORMAL,
@@ -508,27 +535,27 @@ mod ui {
             SetBkMode(hdc, TRANSPARENT as i32);
 
             // Title
-            let title_font = make_font(17, 600);
+            let title_font = make_font(s(17), 600);
             let old_font = SelectObject(hdc, title_font);
             SetTextColor(hdc, TEXT_PRIMARY);
             let mut title_rect = RECT {
-                left: 68,
-                top: 22,
-                right: WIN_W - 24,
-                bottom: 46,
+                left: s(68),
+                top: s(22),
+                right: win_w - s(24),
+                bottom: s(46),
             };
             let title_w = wide(&state.title);
             DrawTextW(hdc, title_w.as_ptr(), -1, &mut title_rect, 0);
 
             // Status subtitle + percent
-            let sub_font = make_font(13, 400);
+            let sub_font = make_font(s(13), 400);
             SelectObject(hdc, sub_font);
             SetTextColor(hdc, TEXT_MUTED);
             let mut sub_rect = RECT {
-                left: 68,
-                top: 45,
-                right: WIN_W - 64,
-                bottom: 66,
+                left: s(68),
+                top: s(45),
+                right: win_w - s(64),
+                bottom: s(66),
             };
             let status_w = wide(&state.status);
             DrawTextW(hdc, status_w.as_ptr(), -1, &mut sub_rect, 0);
@@ -536,10 +563,10 @@ mod ui {
             let pct_str = format!("{}%", state.percent);
             let pct_w = wide(&pct_str);
             let mut pct_rect = RECT {
-                left: WIN_W - 64,
-                top: 45,
-                right: WIN_W - 24,
-                bottom: 66,
+                left: win_w - s(64),
+                top: s(45),
+                right: win_w - s(24),
+                bottom: s(66),
             };
             DrawTextW(
                 hdc,
@@ -554,16 +581,19 @@ mod ui {
             DeleteObject(sub_font);
 
             // Progress bar track
-            let bar_left = 24;
-            let bar_right = WIN_W - 24;
-            let bar_top = 88;
-            let bar_bottom = 96;
+            let bar_left = s(24);
+            let bar_right = win_w - s(24);
+            let bar_top = s(88);
+            let bar_bottom = s(96);
+            let bar_radius = s(8);
 
             let track_pen = CreatePen(PS_SOLID, 1, TRACK_BG);
             let track_brush = CreateSolidBrush(TRACK_BG);
             let old_p = SelectObject(hdc, track_pen);
             let old_b = SelectObject(hdc, track_brush);
-            RoundRect(hdc, bar_left, bar_top, bar_right, bar_bottom, 8, 8);
+            RoundRect(
+                hdc, bar_left, bar_top, bar_right, bar_bottom, bar_radius, bar_radius,
+            );
             SelectObject(hdc, old_b);
             SelectObject(hdc, old_p);
             DeleteObject(track_brush);
@@ -571,7 +601,7 @@ mod ui {
 
             // Progress bar fill
             let bar_w = bar_right - bar_left;
-            let fill_w = ((bar_w as u32 * state.percent as u32) / 100).max(8) as i32;
+            let fill_w = ((bar_w as u32 * state.percent as u32) / 100).max(s(8) as u32) as i32;
             let fill_pen = CreatePen(PS_SOLID, 1, ACCENT_FILL);
             let fill_brush = CreateSolidBrush(ACCENT_FILL);
             let old_p2 = SelectObject(hdc, fill_pen);
@@ -582,8 +612,8 @@ mod ui {
                 bar_top,
                 (bar_left + fill_w).min(bar_right),
                 bar_bottom,
-                8,
-                8,
+                bar_radius,
+                bar_radius,
             );
             SelectObject(hdc, old_b2);
             SelectObject(hdc, old_p2);
