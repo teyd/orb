@@ -259,6 +259,7 @@ pub struct AppState {
     pub config_path_display: String,
     pub db_path_display: String,
     pub presence_proxy_sessions: usize,
+    pub presence_proxy_tls_rejected: bool,
     pub presence_proxy_port: Option<u16>,
     pub tray_handle: Option<crate::tray::TrayHandle>,
     pub notified_match_keys: HashSet<String>,
@@ -267,6 +268,7 @@ pub struct AppState {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum FriendsStatus {
+    ChatStopped,
     ChatUnavailable,
     #[default]
     Idle,
@@ -397,6 +399,7 @@ impl AppState {
             config_path_display,
             db_path_display,
             presence_proxy_sessions: 0,
+            presence_proxy_tls_rejected: false,
             presence_proxy_port: None,
             tray_handle: None,
             notified_match_keys: HashSet::new(),
@@ -432,6 +435,8 @@ impl AppState {
                         let _ = cmd_tx_tray.send(RiotCommand::SetPresenceMode(mode));
                     }
                     crate::tray::TrayAction::Quit => {
+                        let _ = cmd_tx_tray.send(RiotCommand::Shutdown);
+                        std::thread::sleep(std::time::Duration::from_millis(120));
                         std::process::exit(0);
                     }
                 }
@@ -457,13 +462,15 @@ impl AppState {
         if let Some(tx) = &self.cmd_tx {
             let _ = tx.send(RiotCommand::SetPresenceMode(mode));
         }
-        if self.presence_proxy_sessions > 0 {
+        if self.presence_proxy_sessions > 0 && !self.presence_proxy_tls_rejected {
             self.toast_message = Some(format!("Chat status set to {}", mode.label()));
         } else if mode != crate::models::PresenceMode::Online {
             self.toast_message = Some(format!(
                 "{} selected — relaunch Riot Client from Friends to activate",
                 mode.label()
             ));
+        } else {
+            self.toast_message = Some("Online (direct) selected".to_string());
         }
     }
 
@@ -1750,6 +1757,9 @@ impl AppState {
                     self.friends = friends;
                     self.friends_status = FriendsStatus::Loaded;
                 }
+                RiotEvent::FriendsStopped => {
+                    self.friends_status = FriendsStatus::ChatStopped;
+                }
                 RiotEvent::FriendsUnavailable => {
                     self.friends_status = FriendsStatus::ChatUnavailable;
                 }
@@ -1767,6 +1777,9 @@ impl AppState {
                 RiotEvent::BlocklistLoaded(list) => {
                     self.blocked_players = list;
                     self.blocklist_status = FriendsStatus::Loaded;
+                }
+                RiotEvent::BlocklistStopped => {
+                    self.blocklist_status = FriendsStatus::ChatStopped;
                 }
                 RiotEvent::BlocklistUnavailable => {
                     self.blocklist_status = FriendsStatus::ChatUnavailable;
@@ -1826,10 +1839,12 @@ impl AppState {
                 }
                 RiotEvent::PresenceProxyStatus {
                     active_sessions,
+                    local_tls_rejected,
                     config_port,
                     mode,
                 } => {
                     self.presence_proxy_sessions = active_sessions;
+                    self.presence_proxy_tls_rejected = local_tls_rejected;
                     self.presence_proxy_port = config_port;
                     if self.settings.presence_mode != mode {
                         self.settings.presence_mode = mode;

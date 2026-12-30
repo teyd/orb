@@ -34,7 +34,11 @@ pub fn view_blocklist(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             ));
     }
 
-    if s.blocklist_status == FriendsStatus::ChatUnavailable && s.blocked_players.is_empty() {
+    if matches!(
+        s.blocklist_status,
+        FriendsStatus::ChatStopped | FriendsStatus::ChatUnavailable
+    ) && s.blocked_players.is_empty()
+    {
         return super::friends::chat_unavailable(s, k, m, true);
     }
 

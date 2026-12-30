@@ -14,6 +14,12 @@ use crate::ui::theme::{
 };
 
 pub(super) fn chat_unavailable(s: &AppState, k: &Kit, m: DensityMetrics, blocklist: bool) -> El {
+    let status = if blocklist {
+        s.blocklist_status
+    } else {
+        s.friends_status
+    };
+    let is_stopped_404 = status == FriendsStatus::ChatStopped;
     let mut actions = vec![
         Button::new("Retry")
             .variant(ButtonVariant::Neutral)
@@ -26,22 +32,56 @@ pub(super) fn chat_unavailable(s: &AppState, k: &Kit, m: DensityMetrics, blockli
             })
             .build(k),
     ];
-    let message = if s.presence_proxy_sessions > 0 {
-        "Wait for chat to reconnect in Riot Client, then retry."
+
+    let (title, message) = if is_stopped_404 {
+        (
+            "Riot chat is paused (HTTP 404)",
+            "Riot Client stops local chat when minimized to the background or before VALORANT launches. Reopen Riot Client or start VALORANT, then retry.",
+        )
+    } else if s.presence_proxy_tls_rejected {
+        if matches!(s.phase, GamePhase::WaitingForValorant { .. }) {
+            actions.push(
+                Button::new("Relaunch Direct (Online)")
+                    .variant(ButtonVariant::Contrast)
+                    .on_press(|s: &mut AppState| {
+                        s.set_presence_mode(PresenceMode::Online);
+                        if let Some(tx) = &s.cmd_tx {
+                            let _ = tx.send(RiotCommand::RelaunchRiotDirect);
+                        }
+                    })
+                    .build(k),
+            );
+        }
+        (
+            "Riot chat is disconnected (HTTP 503)",
+            "Riot Client rejected the local proxy TLS certificate. Relaunch Riot Client directly in Online mode to restore chat.",
+        )
+    } else if s.presence_proxy_sessions > 0 {
+        (
+            "Riot chat is disconnected (HTTP 503)",
+            "Wait for chat to reconnect in Riot Client, then retry.",
+        )
     } else if matches!(s.phase, GamePhase::WaitingForValorant { .. }) {
         actions.push(
-            Button::new("Relaunch Riot Client")
-                .variant(ButtonVariant::Ghost)
+            Button::new("Relaunch Riot Client (Online)")
+                .variant(ButtonVariant::Contrast)
                 .on_press(|s: &mut AppState| {
+                    s.set_presence_mode(PresenceMode::Online);
                     if let Some(tx) = &s.cmd_tx {
-                        let _ = tx.send(RiotCommand::RelaunchRiotProxied);
+                        let _ = tx.send(RiotCommand::RelaunchRiotDirect);
                     }
                 })
                 .build(k),
         );
-        "If Orb restarted while Riot Client was open, relaunch Riot Client to reconnect."
+        (
+            "Riot chat is disconnected (HTTP 503)",
+            "Riot Client could not reach chat (for example, after an Orb restart). Relaunch Riot Client directly in Online mode to reconnect.",
+        )
     } else {
-        "Retry when chat reconnects. If Orb restarted, close VALORANT and relaunch Riot Client from Orb."
+        (
+            "Riot chat is disconnected (HTTP 503)",
+            "Retry when chat reconnects. If Orb restarted while proxied, close VALORANT and relaunch Riot Client in Online mode.",
+        )
     };
     col()
         .key(if blocklist { "blocklist-view" } else { "friends-view" })
@@ -51,7 +91,7 @@ pub(super) fn chat_unavailable(s: &AppState, k: &Kit, m: DensityMetrics, blockli
         .child(disconnected_state_block(
             k,
             if blocklist { &super::theme::ICON_BLOCK } else { &ICON_FRIENDS },
-            "Riot chat is unavailable",
+            title,
             message,
             actions,
         ))
@@ -85,7 +125,9 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 
     if s.friends.is_empty() {
         let (title, desc, actions) = match s.friends_status {
-            FriendsStatus::ChatUnavailable => return chat_unavailable(s, k, m, false),
+            FriendsStatus::ChatStopped | FriendsStatus::ChatUnavailable => {
+                return chat_unavailable(s, k, m, false);
+            }
             FriendsStatus::Loading => (
                 "Loading friends…",
                 "Reading your friends list from Riot Client.",
@@ -327,7 +369,12 @@ fn friend_rows_card(items: &[&FriendEntry], s: &AppState, k: &Kit, m: DensityMet
 
 fn presence_status_card(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let cur = s.settings.presence_mode;
-    let proxied = s.presence_proxy_sessions > 0;
+    let chat_broken = matches!(
+        s.friends_status,
+        FriendsStatus::ChatUnavailable | FriendsStatus::ChatStopped
+    );
+    let proxied_healthy =
+        s.presence_proxy_sessions > 0 && !s.presence_proxy_tls_rejected && !chat_broken;
     let valorant_active = matches!(
         s.phase,
         GamePhase::Menu | GamePhase::InQueue { .. } | GamePhase::PreGame | GamePhase::InGame | GamePhase::PostGame
@@ -351,9 +398,32 @@ fn presence_status_card(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         })
         .build(k);
 
-    let status_pill = if proxied {
+    let status_pill = if s.presence_proxy_tls_rejected && cur != PresenceMode::Online {
+        let mut status_row = row()
+            .gap(8.0)
+            .center_y()
+            .child(
+                Badge::new("Local TLS rejected")
+                    .variant(BadgeVariant::Warning)
+                    .build(k),
+            );
+        if !valorant_active {
+            status_row = status_row.child(
+                Button::new("Relaunch Direct (Online)")
+                    .variant(ButtonVariant::Neutral)
+                    .on_press(|s: &mut AppState| {
+                        s.set_presence_mode(PresenceMode::Online);
+                        if let Some(tx) = &s.cmd_tx {
+                            let _ = tx.send(RiotCommand::RelaunchRiotDirect);
+                        }
+                    })
+                    .build(k),
+            );
+        }
+        status_row
+    } else if proxied_healthy {
         let label = match cur {
-            PresenceMode::Online => "Online (active)",
+            PresenceMode::Online => "Online (proxied)",
             PresenceMode::Offline => "Invisible active",
             PresenceMode::Mobile => "Mobile active",
         };
@@ -378,9 +448,9 @@ fn presence_status_card(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         }
         btn.build(k)
     } else {
-        text("Appear offline or mobile without leaving party chat.")
-            .font(ui_style(k, 12.0))
-            .color(k.c.text_faint)
+        Badge::new("Direct (Online)")
+            .variant(BadgeVariant::Subtle)
+            .build(k)
     };
 
     row()
