@@ -23,6 +23,18 @@ pub struct ConfigFile {
 }
 
 impl ConfigFile {
+    fn profile_settings(mut settings: AppSettings) -> AppSettings {
+        if crate::runtime::read_only() {
+            settings.auto_updates = false;
+            settings.autostart = false;
+        }
+        if crate::runtime::force_live_diagnostics() {
+            settings.diagnostic_logging = Some(true);
+            settings.dev_capture_enabled = true;
+        }
+        settings
+    }
+
     /// Default Windows config path: `%APPDATA%\Orb\config.toml` (or `OrbDev` in dev mode).
     pub fn default_path() -> PathBuf {
         let base = std::env::var_os("APPDATA")
@@ -47,14 +59,13 @@ impl ConfigFile {
     /// Load `config.toml`, creating a clean default file if it does not exist yet.
     pub fn load_or_create(&self) -> Result<AppSettings> {
         // The first window reads settings before the background database import runs.
-        if !crate::runtime::is_dev()
-            && !crate::runtime::is_tooling()
+        if !crate::runtime::read_only()
             && self.path.ends_with("Orb/config.toml")
         {
             crate::migration::import_settings(&self.path)?;
         }
         if !self.path.exists() {
-            let defaults = AppSettings::default();
+            let defaults = Self::profile_settings(AppSettings::default());
             self.save(&defaults)?;
             return Ok(defaults);
         }
@@ -64,7 +75,7 @@ impl ConfigFile {
     pub fn load(&self) -> Result<AppSettings> {
         let raw = std::fs::read_to_string(&self.path)?;
         let parsed: AppSettings = toml::from_str(&raw)?;
-        Ok(parsed)
+        Ok(Self::profile_settings(parsed))
     }
 
     /// Atomically write formatted TOML with a short header comment.

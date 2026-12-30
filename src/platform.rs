@@ -4,6 +4,9 @@ use std::process::Command;
 /// Open an HTTPS URL in the user's default Windows browser using native `ShellExecuteExW`
 /// (zero intermediate `rundll32.exe` processes, zero console flashes).
 pub fn open_external_url(url: &str) -> Result<(), String> {
+    if crate::runtime::is_offline() {
+        return Err("External links are disabled in offline scenes.".into());
+    }
     if !url.starts_with("https://") {
         return Err("Only https:// URLs can be opened".to_string());
     }
@@ -35,6 +38,9 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
 /// Open a batch of validated `https://` URLs on a background thread with staggered pacing
 /// (450 ms after the first tab so a cold browser initializes cleanly, then 160 ms between tabs).
 pub fn open_external_urls_batch(urls: Vec<String>) -> Result<usize, String> {
+    if crate::runtime::is_offline() {
+        return Err("External links are disabled in offline scenes.".into());
+    }
     let valid: Vec<String> = urls
         .into_iter()
         .filter(|u| u.starts_with("https://"))
@@ -58,6 +64,9 @@ pub fn open_external_urls_batch(urls: Vec<String>) -> Result<usize, String> {
 
 /// Open a local folder in Windows Explorer.
 pub fn open_folder_in_explorer(path: &Path) -> Result<(), String> {
+    if crate::runtime::is_offline() {
+        return Err("Explorer is disabled in offline scenes.".into());
+    }
     let target = if path.is_file() {
         path.parent().unwrap_or(path)
     } else {
@@ -81,7 +90,7 @@ pub fn open_folder_in_explorer(path: &Path) -> Result<(), String> {
 /// Send an optional count-only Windows desktop toast via `rune-notify` (never includes names/notes).
 /// Lazily registers Windows notification identity on first toast to avoid loading WinRT/Shell COM DLLs on launch.
 pub fn send_dodge_match_toast(flagged_count: usize) {
-    if flagged_count == 0 || crate::runtime::is_dev() || crate::runtime::is_tooling() {
+    if flagged_count == 0 || crate::runtime::read_only() {
         return;
     }
     static REGISTERED: std::sync::Once = std::sync::Once::new();
@@ -99,6 +108,10 @@ pub fn send_dodge_match_toast(flagged_count: usize) {
 
 /// Copy UTF-8 text into the Windows clipboard (`CF_UNICODETEXT`).
 pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    if crate::runtime::is_offline() {
+        // Simulate feedback during scripted clicks without changing the user's clipboard.
+        return Ok(());
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::GlobalFree;
@@ -627,8 +640,7 @@ pub fn prepare_clean_riot_login() -> Result<(), String> {
 
 /// Configure Windows sign-in autostart via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 pub fn set_autostart(enabled: bool) -> Result<(), String> {
-    if crate::runtime::is_dev() || crate::runtime::is_tooling() {
-        let _ = enabled;
+    if crate::runtime::read_only() {
         return Err("Windows autostart is disabled in Orb Dev.".to_string());
     }
     #[cfg(windows)]

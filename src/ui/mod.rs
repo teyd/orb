@@ -36,6 +36,33 @@ use crate::ui::theme::{
     ICON_SHOP, ICON_USERS, app_kit, tabular_style, ui_medium_style, ui_style,
 };
 
+/// Sample only frames Rune already decided to draw. No polling timer or extra redraws.
+#[cfg(feature = "perf-monitor")]
+pub fn monitor_frames(app: rune::App<AppState>) -> rune::App<AppState> {
+    use rune_perf_monitor::{MonitorConfig, WindowMonitor};
+    use std::time::Duration;
+
+    if !crate::runtime::is_dev() {
+        return app;
+    }
+    let config = MonitorConfig { export_capacity: 0, ..Default::default() };
+    let mut monitor = WindowMonitor::new(config).expect("valid monitor configuration");
+    monitor.set_visible(true);
+    let mut last_report = None;
+    app.on_frame_observation_when(monitor.gate(), move |event| {
+        let encoded = matches!(event, rune::FrameObservation::Encoded(_));
+        monitor.observe(event);
+        if encoded
+            && let Some(frame) = monitor.latest_frame()
+            && let Some(work) = frame.work
+            && last_report.is_none_or(|last| frame.at.duration_since(last) >= Duration::from_secs(1))
+        {
+            last_report = Some(frame.at);
+            eprintln!("[Orb Dev] frame {} | work {work:.2?} | input p95 {:?}", frame.seq, monitor.input_to_frame_p95());
+        }
+    })
+}
+
 pub fn setup(s: &mut AppState, waker: Waker) {
     s.waker = Some(waker.clone());
     // Headless fixture scenes hydrate icons synchronously so `--snap` captures real PNGs.
@@ -671,7 +698,7 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .px(10.0)
                 .center_y()
                 .child(icon(&theme::BRAND_MARK, 21.0).color(k.c.text_base))
-                .child(text(crate::APP_NAME).font(ui_medium_style(k, 15.0)).color(k.c.text_base)),
+                .child(text(crate::runtime::app_display_name()).font(ui_medium_style(k, 15.0)).color(k.c.text_base)),
         )
         .child(nav_item(
             "Live Match",

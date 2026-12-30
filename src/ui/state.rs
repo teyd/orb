@@ -476,7 +476,7 @@ impl AppState {
         }
         if let Some(waker) = self.waker.clone() {
             let auto_updates_enabled =
-                self.settings.auto_updates && !crate::runtime::is_dev() && !crate::runtime::is_tooling();
+                self.settings.auto_updates && !crate::runtime::read_only();
             let dev_capture_enabled =
                 self.settings.dev_capture_enabled || crate::runtime::force_live_diagnostics();
             let (tx, events) = crate::riot::spawn_riot_service(
@@ -3135,8 +3135,9 @@ fn init_fixture_base(s: &mut AppState) {
     s.settings = AppSettings::default();
     s.catalog.manifest_id = "1559405B13B67E2B".into();
     s.catalog.riot_client_version = "release-13.11-shipping-8-6022148".into();
-    s.config_path_display = r"C:\Users\Admin\AppData\Roaming\Orb\config.toml".into();
-    s.db_path_display = r"C:\Users\Admin\AppData\Local\Orb\data.db".into();
+    let app = crate::runtime::data_dir_name();
+    s.config_path_display = format!(r"%APPDATA%\{app}\config.toml");
+    s.db_path_display = format!(r"%LOCALAPPDATA%\{app}\data.db");
 }
 
 fn scene_waiting(s: &mut AppState) {

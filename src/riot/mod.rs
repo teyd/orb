@@ -395,7 +395,7 @@ pub fn spawn_riot_service(
         .name("orb-riot-rt".to_string())
         .spawn(move || {
             // Run one-time legacy data import (stable only) and initial SQLite hydration off the UI thread after Frame 1.
-            if !crate::runtime::is_dev() && !crate::runtime::is_tooling() {
+            if !crate::runtime::read_only() {
                 let _ = crate::migration::import_legacy_data();
             }
 
@@ -727,7 +727,7 @@ async fn run_service_loop(
 ) {
     let read_only = crate::runtime::read_only();
     let force_live_diag = crate::runtime::force_live_diagnostics();
-    let updates_allowed = !crate::runtime::is_dev() && !crate::runtime::is_tooling();
+    let updates_allowed = !read_only;
     auto_updates_enabled = auto_updates_enabled && updates_allowed;
     let dev_capture = if dev_capture_initial || force_live_diag {
         DevCaptureSink::open_default().unwrap_or_else(|_| DevCaptureSink::disabled())
@@ -780,7 +780,7 @@ async fn run_service_loop(
 
     // Schedule one-shot background static catalog check 1.2s after boot so Frame 1 and local
     // Riot Client detection are never delayed by remote HTTPS or TLS root loading.
-    let mut catalog_sync_done = false;
+    let mut catalog_sync_done = crate::runtime::is_benchmark();
     let catalog_sync_timer = tokio::time::sleep(Duration::from_millis(1200));
     tokio::pin!(catalog_sync_timer);
 
@@ -841,7 +841,7 @@ async fn run_service_loop(
             );
         }
         // Attempt auto-auth whenever disconnected.
-        if active_auth.is_none()
+        if !crate::runtime::is_benchmark() && active_auth.is_none()
             && let Ok(lockfile) = LockfileData::read_default()
             && let Ok(local) = LocalRiotClient::new(lockfile.clone())
             && let Some(remote) = get_remote(&mut remote_slot)

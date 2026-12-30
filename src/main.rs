@@ -15,17 +15,15 @@ fn main() {
     }
 
     // Recognize all Rune tooling CLI flags before any updater handoff, mutex, logging, or config I/O.
-    let has_tooling_flags = orb::runtime::has_tooling_cli_flags();
-    if has_tooling_flags && !cfg!(feature = "tooling") {
-        eprintln!("Orb scene and screenshot commands require --features tooling.");
+    if let Err(message) = orb::runtime::initialize() {
+        eprintln!("{message}");
         std::process::exit(2);
     }
 
-    let tooling_run = orb::runtime::is_tooling();
-    let dev_run = orb::runtime::is_dev();
+    let tooling_run = orb::runtime::is_offline();
 
     // Handle out-of-process `rune-update --apply-update` handoff before GUI startup (stable only).
-    if !tooling_run && !dev_run {
+    if !orb::runtime::read_only() {
         rune_update::apply::run_if_asked(|| Some(orb::updater::updater_data_dir()));
     }
 
@@ -84,6 +82,8 @@ fn main() {
             false
         });
 
+    #[cfg(feature = "perf-monitor")]
+    let app = orb::ui::monitor_frames(app);
     let handle = app.handle();
     app.on_ready(move |_| {
         if !orb::runtime::is_offline() {
