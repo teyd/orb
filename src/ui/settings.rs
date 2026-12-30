@@ -886,6 +886,27 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         );
     }
 
+    rows.push(setting_toggle_row(
+        "Ignore yourself in Open All / Open Team",
+        "Skip your own profile when opening everyone or your team in an external tracker.",
+        s.settings.bulk_open_ignore_self,
+        |s: &mut AppState| {
+            s.settings.bulk_open_ignore_self = !s.settings.bulk_open_ignore_self;
+            s.persist_settings();
+        },
+        k,
+    ));
+    rows.push(setting_toggle_row(
+        "Ignore your party in Open All / Open Team",
+        "Skip teammates who queued in your party (duo/stack) when bulk-opening tracker profiles.",
+        s.settings.bulk_open_ignore_party,
+        |s: &mut AppState| {
+            s.settings.bulk_open_ignore_party = !s.settings.bulk_open_ignore_party;
+            s.persist_settings();
+        },
+        k,
+    ));
+
     settings_card("External Links", k, m, rows)
 }
 

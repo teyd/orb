@@ -122,6 +122,8 @@ pub fn build_ai_agent_prompt(config_path: &str) -> String {
          - `rename_history_enabled`: bool (track Riot ID changes by immutable PUUID)\n\
          - `dodge_toast_enabled`: bool (count-only Windows toast when a flagged player is in your match)\n\
          - players_enabled, shop_enabled, friends_enabled, blocklist_enabled: bool (default true)\n\
+         - `bulk_open_ignore_self`: bool (default true; skip yourself in Open All / Open Team)\n\
+         - `bulk_open_ignore_party`: bool (default true; skip your party members in Open All / Open Team)\n\
          \n\
          External profile and match links (`[[external_tools]]` array of tables):\n\
          - Each entry has: `id`, `name`, `url_template`, `match_url_template`, `enabled`, `is_builtin`.\n\

@@ -330,7 +330,6 @@ pub enum CopyTarget {
     DiagnosticsPrompt,
     ConfigPrompt,
     PartyCode,
-    PartyLink,
     Inspector(String),
     Roster(String),
 }
@@ -383,14 +382,11 @@ pub fn copy_button(
     }
     let labeled = matches!(
         target,
-        CopyTarget::DiagnosticsPrompt
-            | CopyTarget::ConfigPrompt
-            | CopyTarget::PartyCode
-            | CopyTarget::PartyLink
+        CopyTarget::DiagnosticsPrompt | CopyTarget::ConfigPrompt | CopyTarget::PartyCode
     );
     let fixed_w = match target {
         CopyTarget::DiagnosticsPrompt | CopyTarget::ConfigPrompt => Some(196.0),
-        CopyTarget::PartyCode | CopyTarget::PartyLink => Some(104.0),
+        CopyTarget::PartyCode => Some(104.0),
         _ => None,
     };
     let copied = s.copy_feedback.target.as_ref() == Some(&target);

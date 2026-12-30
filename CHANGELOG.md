@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Exclude the currently active live match from the `Seen` column so first-time players in a fresh lobby show `—` instead of `1×`.
+- Exclude yourself and your party (duo/stack) from `Open All` / `Open Team` / `Open Allies` by default, with configurable toggles under Settings → External Links.
+- Remove the custom `orb://join/<code>` party link button in favor of Riot's native 6-character party code (`Copy code`).
+
 ## Orb 0.9.5
 
 ### new

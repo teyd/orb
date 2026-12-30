@@ -437,7 +437,7 @@ fn view_party_card(s: &AppState, k: &Kit, m: DensityMetrics) -> Option<El> {
                 TextInput::new(&s.party_join_input)
                     .label("Party code")
                     .width(None)
-                    .placeholder("Party code or orb://join/…")
+                    .placeholder("Enter 6-character party code")
                     .on_edit(|s: &mut AppState| &mut s.party_join_input)
                     .on_submit(|s: &mut AppState, _| s.submit_join_party_by_code(false))
                     .build(k)
@@ -601,7 +601,6 @@ fn view_party_card(s: &AppState, k: &Kit, m: DensityMetrics) -> Option<El> {
                     code.clone()
                 };
                 let raw_code = code.clone();
-                let link_code = format!("orb://join/{code}");
                 let mut actions = row()
                     .gap(6.0)
                     .center_y()
@@ -611,13 +610,6 @@ fn view_party_card(s: &AppState, k: &Kit, m: DensityMetrics) -> Option<El> {
                         crate::ui::theme::CopyTarget::PartyCode,
                         "Copy code",
                         move || raw_code.clone(),
-                    ))
-                    .child(crate::ui::theme::copy_button(
-                        k,
-                        s,
-                        crate::ui::theme::CopyTarget::PartyLink,
-                        "Copy link",
-                        move || link_code.clone(),
                     ));
                 if party.can_manage {
                     actions = actions.child(
@@ -768,10 +760,11 @@ fn view_map_banner(
 }
 
 fn launchable_count(s: &AppState, players: &[&RosterPlayer]) -> usize {
+    let self_party_id = s.self_live_party_id();
     players
         .iter()
         .filter(|p| {
-            if p.role != ParticipantRole::Player {
+            if p.role != ParticipantRole::Player || s.is_excluded_from_bulk_open(p, self_party_id) {
                 return false;
             }
             let riot_id = s.player_name(&p.puuid, p.record.as_ref().map(|r| r.riot_id()));
@@ -1253,7 +1246,7 @@ fn roster_header_row(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             row()
                 .w(44.0)
                 .justify_end()
-                .help("Locally recorded matches with this player")
+                .help("Previous locally recorded matches with this player")
                 .child(text("Seen").font(ui_style(k, 11.0)).color(k.c.text_faint)),
         )
         .child(

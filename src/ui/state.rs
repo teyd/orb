@@ -791,7 +791,7 @@ impl AppState {
             return;
         }
         let Some(code) = Self::parse_party_join_code(&self.party_join_input.text) else {
-            self.party_error = Some("Enter a valid party code or orb://join/<code> link.".into());
+            self.party_error = Some("Enter a valid 6-character party code.".into());
             return;
         };
         let in_multi_party = self.party.as_ref().is_some_and(|p| p.members.len() > 1);
@@ -2154,16 +2154,63 @@ impl AppState {
         self.inspector = Some(ins);
     }
 
-    /// Count how many locally recorded matches include `puuid` as another player (zero I/O).
+    /// Count how many previous locally recorded matches include `puuid` as another player
+    /// (zero I/O; excludes the currently active live match so fresh lobbies show `—`).
     pub fn local_seen_count(&self, puuid: &str) -> usize {
+        let active_match_id = self.live_match.as_ref().map(|m| m.match_id.as_str());
         self.recorded_matches
             .iter()
             .filter(|m| {
+                if active_match_id.is_some_and(|active| !active.is_empty() && m.match_id == active)
+                {
+                    return false;
+                }
                 m.players
                     .iter()
                     .any(|p| !p.is_self && p.puuid.eq_ignore_ascii_case(puuid))
             })
             .count()
+    }
+
+    /// Return the current user's party ID in the active live match, if known.
+    pub fn self_live_party_id(&self) -> Option<&str> {
+        self.live_match
+            .as_ref()
+            .and_then(|lm| lm.players.iter().find(|p| p.is_self))
+            .and_then(|p| p.party_id.as_deref())
+            .filter(|id| !id.is_empty())
+    }
+
+    /// Whether a roster player should be skipped by `Open All` / `Open Team` / `Open Allies`
+    /// based on the user's self/party bulk-open exclusion settings.
+    pub fn is_excluded_from_bulk_open(
+        &self,
+        p: &crate::riot::RosterPlayer,
+        self_party_id: Option<&str>,
+    ) -> bool {
+        let is_self = p.is_self
+            || self
+                .self_puuid
+                .as_deref()
+                .is_some_and(|sp| sp.eq_ignore_ascii_case(&p.puuid));
+        if is_self {
+            return self.settings.bulk_open_ignore_self;
+        }
+        if !self.settings.bulk_open_ignore_party {
+            return false;
+        }
+        if let (Some(my_party), Some(their_party)) = (self_party_id, p.party_id.as_deref())
+            && !their_party.is_empty()
+            && my_party.eq_ignore_ascii_case(their_party)
+        {
+            return true;
+        }
+        self.party.as_ref().is_some_and(|party| {
+            party
+                .members
+                .iter()
+                .any(|m| m.puuid.eq_ignore_ascii_case(&p.puuid))
+        })
     }
 
     /// Open a single player in the chosen enabled external tool (respecting Streamer Mode).
@@ -2229,10 +2276,13 @@ impl AppState {
             self.settings_category = SettingsCategory::ExternalLinks;
             return;
         };
+        let self_party_id = self.self_live_party_id().map(str::to_string);
         let mut urls = Vec::new();
         let mut skipped = 0usize;
         for p in players {
-            if p.role != crate::models::ParticipantRole::Player {
+            if p.role != crate::models::ParticipantRole::Player
+                || self.is_excluded_from_bulk_open(p, self_party_id.as_deref())
+            {
                 continue;
             }
             let riot_id = p
@@ -5429,6 +5479,73 @@ mod whisper_tests {
         s.refresh_self_recent_matches();
         assert!(!s.self_recent_matches.is_empty());
         assert!(s.self_recent_matches.len() <= 10);
+    }
+
+    #[test]
+    fn local_seen_count_excludes_current_live_match() {
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        let recorded = synthetic_recorded_matches();
+        let active = recorded[0].clone();
+        let target_puuid = active
+            .players
+            .iter()
+            .find(|p| !p.is_self)
+            .unwrap()
+            .puuid
+            .clone();
+        s.recorded_matches = vec![active.clone()];
+        assert_eq!(s.local_seen_count(&target_puuid), 1);
+
+        s.live_match = Some(LiveMatchSnapshot {
+            match_id: active.match_id.clone(),
+            map_id: active.map_id.clone(),
+            queue_id: active.queue_id.clone(),
+            mode_id: String::new(),
+            server_label: String::new(),
+            is_ffa: false,
+            is_custom: false,
+            self_team: TeamSide::Blue,
+            players: Vec::new(),
+            enemy_lock_count: None,
+        });
+        assert_eq!(s.local_seen_count(&target_puuid), 0);
+    }
+
+    #[test]
+    fn bulk_open_excludes_self_and_party_by_default_and_respects_toggles() {
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        assert!(s.settings.bulk_open_ignore_self);
+        assert!(s.settings.bulk_open_ignore_party);
+
+        let make_player = |puuid: &str, is_self: bool, party_id: Option<&str>| RosterPlayer {
+            puuid: puuid.to_string(),
+            team: TeamSide::Blue,
+            role: ParticipantRole::Player,
+            is_self,
+            character_id: String::new(),
+            selection_state: SelectionState::Locked,
+            incognito: Some(false),
+            hide_account_level: Some(false),
+            account_level: Some(100),
+            party_id: party_id.map(str::to_string),
+            current_rank: None,
+            peak_rank: None,
+            mmr_loading: false,
+            record: None,
+        };
+
+        let me = make_player("me-1", true, Some("party-a"));
+        let duo = make_player("duo-1", false, Some("party-a"));
+        let random = make_player("rand-1", false, Some("party-b"));
+
+        assert!(s.is_excluded_from_bulk_open(&me, Some("party-a")));
+        assert!(s.is_excluded_from_bulk_open(&duo, Some("party-a")));
+        assert!(!s.is_excluded_from_bulk_open(&random, Some("party-a")));
+
+        s.settings.bulk_open_ignore_self = false;
+        s.settings.bulk_open_ignore_party = false;
+        assert!(!s.is_excluded_from_bulk_open(&me, Some("party-a")));
+        assert!(!s.is_excluded_from_bulk_open(&duo, Some("party-a")));
     }
 
     #[test]

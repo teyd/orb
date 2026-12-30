@@ -755,6 +755,8 @@ pub struct AppSettings {
     pub shop_enabled: bool,
     pub friends_enabled: bool,
     pub blocklist_enabled: bool,
+    pub bulk_open_ignore_self: bool,
+    pub bulk_open_ignore_party: bool,
     pub external_tools: Vec<ExternalTool>,
 }
 
@@ -786,6 +788,8 @@ impl Default for AppSettings {
             shop_enabled: true,
             friends_enabled: true,
             blocklist_enabled: true,
+            bulk_open_ignore_self: true,
+            bulk_open_ignore_party: true,
             external_tools: ExternalTool::defaults(),
         }
     }
