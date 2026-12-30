@@ -1,0 +1,19 @@
+#!/bin/sh
+# Local checks only. Pushing a version tag also rehearses the Windows package.
+set -eu
+check=false
+release=false
+while read -r local_ref local_oid remote_ref remote_oid
+do
+    [ "$local_ref" = "(delete)" ] && continue
+    check=true
+    case "$remote_ref" in
+        refs/tags/v*) release=true ;;
+    esac
+done
+if "$release"; then
+    pwsh -NoProfile -File scripts/check.ps1 -Full
+    pwsh -NoProfile -File scripts/release.ps1 -DryRun
+elif "$check"; then
+    pwsh -NoProfile -File scripts/check.ps1
+fi
