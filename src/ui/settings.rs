@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use rune::{Color, Cursor, El, ScrollSpec, TextEdit, WindowBackdrop, col, el, icon, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, IconButton, IconButtonVariant, Kit,
+    Badge, BadgeVariant, Button, ButtonVariant, IconButton, IconButtonVariant, Kit, ScrollBar,
     SortableDragPresentation, SortableItem, SortableKeyboardMode, SortableList, SortableMove,
     Switch, TextInput,
 };
@@ -63,11 +63,13 @@ pub fn view_settings(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .child(cat_list)
         .child(
             col()
+                .key("settings-detail-scroll")
                 .grow(1.0)
                 .min_w(0.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .child(detail),
+                .child(detail)
+                .scroll_bar(k),
         )
 }
 
