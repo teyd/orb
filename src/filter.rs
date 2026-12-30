@@ -1464,8 +1464,12 @@ pub fn compile_match_filter(
                      WHERE rmp.match_id = m.match_id AND rmp.self_puuid = m.self_puuid \
                        AND rmp.role = 'Player' {rel_cond} {privacy_cond} \
                        AND (lower(rmp.riot_id) LIKE {pat} ESCAPE '\\' \
+                            OR lower(rmp.player_puuid) LIKE {pat} ESCAPE '\\' \
+                            OR EXISTS (SELECT 1 FROM players pl \
+                                       WHERE lower(pl.puuid) = lower(rmp.player_puuid) \
+                                         AND lower(pl.game_name || '#' || pl.tag_line) LIKE {pat} ESCAPE '\\') \
                             OR EXISTS (SELECT 1 FROM riot_id_history h \
-                                       WHERE h.puuid = rmp.player_puuid \
+                                       WHERE lower(h.puuid) = lower(rmp.player_puuid) \
                                          AND lower(h.game_name || '#' || h.tag_line) LIKE {pat} ESCAPE '\\')))"
                 ));
             }
@@ -1839,7 +1843,9 @@ fn matches_in_memory(
                         PlayerRelation::AgainstEnemy => rec.is_ffa || p.team != rec.self_team,
                         PlayerRelation::Any => true,
                     };
-                    rel_ok && p.riot_id.as_deref().unwrap_or("").to_ascii_lowercase().contains(&q)
+                    rel_ok
+                        && (p.riot_id.as_deref().unwrap_or("").to_ascii_lowercase().contains(&q)
+                            || p.puuid.to_ascii_lowercase().contains(&q))
                 })
             }
             FilterRule::Numeric { metric, op } => {
