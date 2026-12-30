@@ -51,7 +51,7 @@ Enable the local pre-push hook once per clone with `git config --local core.hook
 
 ## Verify a release locally
 
-1. Run `./scripts/release.ps1 -DryRun` with a Windows tar build that supports Zstandard. The script builds the Windows executable, checks its version, extracts both packages, compares their contents and verifies the update manifest under `artifacts/release/`. It never tags or uploads files.
+1. Run `./scripts/release.ps1 -DryRun` with Windows bsdtar with libzstd support. The script builds the Windows executable, checks its version, extracts both packages, compares their contents and verifies the update manifest under `artifacts/release/`. It never tags or uploads files.
 2. Run `./scripts/bench.ps1 -Runs 3` after the dry run for startup, CPU and memory. This opens and closes benchmark windows with a temporary profile. The installed Orb can stay open. Use `-Legacy` for older binaries without profile support.
 3. On a test PC, extract the ZIP, start Orb and verify the Orbit icon, window, tray menu, minimize, restore and exit at 100% and 150% scaling.
 4. Check the actual release build on a test account. Verify Riot Client alone, VALORANT startup, agent select, match recording, reconnect and account changes. Check streamer masking in results and links. Only exercise chat and account mutations with consenting test accounts.

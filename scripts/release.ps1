@@ -10,6 +10,14 @@ $ErrorActionPreference = 'Stop'
 Push-Location "$PSScriptRoot/.."
 try {
     Initialize-OrbBuild
+    # Git for Windows prepends GNU tar in hooks. It treats drive letters as remote hosts.
+    $tarCandidates = @((Join-Path ([Environment]::SystemDirectory) 'tar.exe'))
+    $tarCandidates += (Get-Command tar.exe,bsdtar.exe -All -ErrorAction SilentlyContinue).Source
+    $tar = $tarCandidates | Where-Object {
+        $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) -and
+            ((& $_ --version) -match 'bsdtar .*libzstd')
+    } | Select-Object -First 1
+    if (!$tar) { throw 'Windows packaging requires bsdtar with libzstd support.' }
     $metadata = Invoke-OrbCargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json
     $version = ($metadata.packages | Where-Object name -eq 'orb').version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Orb version.' }
@@ -30,8 +38,8 @@ try {
     $bundle = "orb-$version-windows-x64.tar.zst"
     $tarPath = Join-Path $dist $bundle
     $zipPath = Join-Path $dist "Orb-$version-win-x64.zip"
-    tar --zstd -cf $tarPath -C $exe.DirectoryName orb.exe
-    if ($LASTEXITCODE) { throw 'Cannot create update bundle. Check tar --version for zstd support.' }
+    & $tar --zstd -cf $tarPath -C $exe.DirectoryName orb.exe
+    if ($LASTEXITCODE) { throw 'Cannot create update bundle.' }
     Compress-Archive -LiteralPath $exe.FullName -DestinationPath $zipPath -Force
 
     $manifestPath = Join-Path $dist 'latest.json'
@@ -55,7 +63,7 @@ try {
         $entry.sha256 -ne (Get-FileHash $tarPath).Hash) { throw 'Invalid latest.json.' }
     $magic = Get-Content $tarPath -AsByteStream -TotalCount 4
     if (($magic -join ',') -ne '40,181,47,253') { throw 'Update bundle is not Zstandard.' }
-    tar -xf $tarPath -C $work
+    & $tar -xf $tarPath -C $work
     if ($LASTEXITCODE) { throw 'Cannot extract update bundle.' }
     Expand-Archive -LiteralPath $zipPath -DestinationPath "$work/zip"
     foreach ($path in "$work/orb.exe","$work/zip/orb.exe") {
