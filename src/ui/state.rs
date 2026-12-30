@@ -2734,6 +2734,16 @@ pub static SCENES: &[(&str, fn(&mut AppState))] = &[
         s.shop_status = ShopStatus::Failed;
     }),
     ("friends", scene_friends),
+    ("friends_products", |s| {
+        scene_friends(s);
+        s.friends_offline_open = true;
+        for (index, product) in [(2, "League of Legends"), (3, "Riot Client")] {
+            let friend = &mut s.friends[index];
+            friend.status = FriendStatus::OtherGame;
+            friend.activity_detail = product.into();
+            friend.party_info = None;
+        }
+    }),
     ("whisper_long_name", |s| {
         scene_friends(s);
         s.friends_offline_open = true;

@@ -2590,6 +2590,11 @@ async fn run_local_ws_listener(
                 if !is_self {
                     continue;
                 }
+                let product = p.get("product").and_then(|x| x.as_str()).unwrap_or_default();
+                let state = p.get("state").and_then(|x| x.as_str()).unwrap_or_default();
+                if !product.eq_ignore_ascii_case("valorant") || is_offline_presence_state(state) {
+                    continue;
+                }
                 if let Some(priv_b64) = p.get("private").and_then(|x| x.as_str())
                     && let Some(parsed) = parse_valorant_private_presence(priv_b64)
                 {
@@ -2661,7 +2666,8 @@ async fn detect_menu_or_queue_phase(self_puuid: &str) -> GamePhase {
     {
         for p in presences.presences {
             if p.puuid.eq_ignore_ascii_case(self_puuid)
-                && p.product == "valorant"
+                && p.product.eq_ignore_ascii_case("valorant")
+                && !is_offline_presence(&p)
                 && let Some(priv_b64) = p.private.as_deref()
                 && let Some(parsed) = parse_valorant_private_presence(priv_b64)
             {
@@ -2839,88 +2845,176 @@ fn build_coregame_snapshot(
     }
 }
 
-async fn load_friends_with_presences(
-    local: &LocalRiotClient,
-    catalog: &StaticCatalog,
-) -> Result<Vec<FriendEntry>, local::LocalError> {
-    let (friends_res, presences_res) = tokio::join!(local.fetch_friends(), local.fetch_presences());
-    let friends = friends_res?;
-    if friends.friends.is_empty() {
-        presences_res?;
-        return Ok(Vec::new());
+fn is_offline_presence_state(state: &str) -> bool {
+    let trimmed = state.trim();
+    trimmed.eq_ignore_ascii_case("offline") || trimmed.eq_ignore_ascii_case("mobile")
+}
+
+fn is_offline_presence(pr: &local::LocalPresence) -> bool {
+    is_offline_presence_state(&pr.state)
+        || pr.product.trim().eq_ignore_ascii_case("riot_mobile")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ProductKind {
+    Valorant,
+    KnownGame,
+    UnknownProduct,
+    RiotClient,
+    Empty,
+}
+
+fn classify_other_product(product: &str) -> (ProductKind, &'static str) {
+    match product.trim().to_ascii_lowercase().as_str() {
+        "valorant" => (ProductKind::Valorant, "VALORANT"),
+        "league_of_legends" | "lol" => (ProductKind::KnownGame, "League of Legends"),
+        "tft" | "teamfight_tactics" => (ProductKind::KnownGame, "Teamfight Tactics"),
+        "bacon" | "lor" | "legends_of_runeterra" => (ProductKind::KnownGame, "Legends of Runeterra"),
+        "wildrift" | "wild_rift" => (ProductKind::KnownGame, "Wild Rift"),
+        "lion" | "2xko" => (ProductKind::KnownGame, "2XKO"),
+        "keystone" | "riot_client" | "riot-client" | "riotclient" => {
+            (ProductKind::RiotClient, "Riot Client")
+        }
+        "" => (ProductKind::Empty, "Online"),
+        _ => (ProductKind::UnknownProduct, "Online"),
     }
-    let presence_map: HashMap<String, local::LocalPresence> = presences_res
-        .map(|p| {
-            p.presences
-                .into_iter()
-                .map(|pr| (pr.puuid.to_ascii_lowercase(), pr))
-                .collect()
-        })
-        .unwrap_or_default();
+}
+
+struct ClassifiedPresence {
+    status: FriendStatus,
+    activity_detail: String,
+    party_info: Option<(u32, u32)>,
+    product: ProductKind,
+    has_private: bool,
+}
+
+impl ClassifiedPresence {
+    // Break ties on the displayed values so the result is independent of wire order.
+    fn priority(&self) -> (u8, ProductKind, bool, bool, &str, Option<(u32, u32)>) {
+        let activity = match self.status {
+            FriendStatus::InGame => 0,
+            FriendStatus::AgentSelect => 1,
+            FriendStatus::InMenus | FriendStatus::OtherGame => 2,
+            FriendStatus::Away => 3,
+            FriendStatus::Offline => 4,
+        };
+        (
+            activity,
+            self.product,
+            !self.has_private,
+            self.party_info.is_none(),
+            &self.activity_detail,
+            self.party_info,
+        )
+    }
+}
+
+fn classify_friend_presence(
+    pr: &local::LocalPresence,
+    catalog: &StaticCatalog,
+) -> Option<ClassifiedPresence> {
+    if is_offline_presence(pr) {
+        return None;
+    }
+
+    let is_away = pr.state.trim().eq_ignore_ascii_case("away");
+    let (product_kind, product_label) = classify_other_product(&pr.product);
+    let mut has_private = false;
+
+    let (status, activity_detail, party_info) = if product_kind == ProductKind::Valorant {
+        if let Some(parsed) = pr
+            .private
+            .as_deref()
+            .and_then(parse_valorant_private_presence)
+        {
+            has_private = true;
+            let party = match (parsed.party_size, parsed.max_party_size) {
+                (Some(s), Some(m)) if m > 1 => Some((s, m)),
+                _ => None,
+            };
+            match parsed.session_loop_state.as_deref() {
+                Some("INGAME") => {
+                    let map = parsed
+                        .map_id
+                        .as_deref()
+                        .and_then(|m| catalog.map_name(m))
+                        .unwrap_or("Match");
+                    let detail = match (parsed.ally_score, parsed.enemy_score) {
+                        (Some(a), Some(e)) => format!("In-Game · {map} · {a}–{e}"),
+                        _ => format!("In-Game · {map}"),
+                    };
+                    (FriendStatus::InGame, detail, party)
+                }
+                Some("PREGAME") => (FriendStatus::AgentSelect, "Agent Select".to_string(), party),
+                _ if is_away || parsed.is_idle => (FriendStatus::Away, "Away".to_string(), party),
+                _ => {
+                    let q = parsed
+                        .queue_id
+                        .as_deref()
+                        .map(|q| catalog.queue_display_name(q, "", false))
+                        .filter(|s| !s.is_empty());
+                    let detail = match (q, party) {
+                        (Some(q), Some((s, m))) => format!("{q} · Party {s}/{m}"),
+                        (None, Some((s, m))) => format!("In Menus · Party {s}/{m}"),
+                        (Some(q), None) => format!("In Menus · {q}"),
+                        (None, None) => "In Menus".to_string(),
+                    };
+                    (FriendStatus::InMenus, detail, party)
+                }
+            }
+        } else if is_away {
+            (FriendStatus::Away, "Away".to_string(), None)
+        } else {
+            (FriendStatus::InMenus, "In Menus".to_string(), None)
+        }
+    } else if is_away {
+        (FriendStatus::Away, "Away".to_string(), None)
+    } else {
+        (FriendStatus::OtherGame, product_label.to_string(), None)
+    };
+
+    Some(ClassifiedPresence {
+        status,
+        activity_detail,
+        party_info,
+        product: product_kind,
+        has_private,
+    })
+}
+
+fn build_friend_entries(
+    friends: Vec<local::LocalFriend>,
+    presences: Vec<local::LocalPresence>,
+    catalog: &StaticCatalog,
+) -> Vec<FriendEntry> {
+    let mut presence_map: HashMap<String, ClassifiedPresence> = HashMap::new();
+    for pr in presences {
+        let Some(candidate) = classify_friend_presence(&pr, catalog) else {
+            continue;
+        };
+        if pr.puuid.is_empty() {
+            continue;
+        }
+        let key = pr.puuid.to_ascii_lowercase();
+        match presence_map.get_mut(&key) {
+            Some(existing) if candidate.priority() < existing.priority() => *existing = candidate,
+            Some(_) => {}
+            None => {
+                presence_map.insert(key, candidate);
+            }
+        }
+    }
 
     let mut list: Vec<FriendEntry> = friends
-        .friends
         .into_iter()
         .map(|f| {
             let key = f.puuid.to_ascii_lowercase();
-            let (status, activity_detail, party_info) = if let Some(pr) = presence_map.get(&key) {
-                if pr.product == "valorant" {
-                    if let Some(parsed) = pr
-                        .private
-                        .as_deref()
-                        .and_then(parse_valorant_private_presence)
-                    {
-                        let party = match (parsed.party_size, parsed.max_party_size) {
-                            (Some(s), Some(m)) if m > 1 => Some((s, m)),
-                            _ => None,
-                        };
-                        match parsed.session_loop_state.as_deref() {
-                            Some("INGAME") => {
-                                let map = parsed
-                                    .map_id
-                                    .as_deref()
-                                    .and_then(|m| catalog.map_name(m))
-                                    .unwrap_or("Match");
-                                let detail = match (parsed.ally_score, parsed.enemy_score) {
-                                    (Some(a), Some(e)) => format!("In-Game · {map} · {a}–{e}"),
-                                    _ => format!("In-Game · {map}"),
-                                };
-                                (FriendStatus::InGame, detail, party)
-                            }
-                            Some("PREGAME") => {
-                                (FriendStatus::AgentSelect, "Agent Select".to_string(), party)
-                            }
-                            _ if pr.state == "away" || parsed.is_idle => {
-                                (FriendStatus::Away, "Away".to_string(), party)
-                            }
-                            _ => {
-                                let q = parsed
-                                    .queue_id
-                                    .as_deref()
-                                    .map(|q| catalog.queue_display_name(q, "", false))
-                                    .filter(|s| !s.is_empty());
-                                let detail = match (q, party) {
-                                    (Some(q), Some((s, m))) => format!("{q} · Party {s}/{m}"),
-                                    (None, Some((s, m))) => format!("In Menus · Party {s}/{m}"),
-                                    (Some(q), None) => format!("In Menus · {q}"),
-                                    (None, None) => "In Menus".to_string(),
-                                };
-                                (FriendStatus::InMenus, detail, party)
-                            }
-                        }
-                    } else if pr.state == "away" {
-                        (FriendStatus::Away, "Away".to_string(), None)
-                    } else {
-                        (FriendStatus::InMenus, "In Menus".to_string(), None)
-                    }
-                } else if pr.state == "away" {
-                    (FriendStatus::Away, "Away".to_string(), None)
+            let (status, activity_detail, party_info) =
+                if let Some(pr) = presence_map.get(&key) {
+                    (pr.status, pr.activity_detail.clone(), pr.party_info)
                 } else {
-                    (FriendStatus::OtherGame, "Riot Client".to_string(), None)
-                }
-            } else {
-                (FriendStatus::Offline, "Offline".to_string(), None)
-            };
+                    (FriendStatus::Offline, "Offline".to_string(), None)
+                };
 
             FriendEntry {
                 puuid: f.puuid,
@@ -2939,7 +3033,21 @@ async fn load_friends_with_presences(
             .cmp(&b.status)
             .then_with(|| a.game_name.to_ascii_lowercase().cmp(&b.game_name.to_ascii_lowercase()))
     });
-    Ok(list)
+    list
+}
+
+async fn load_friends_with_presences(
+    local: &LocalRiotClient,
+    catalog: &StaticCatalog,
+) -> Result<Vec<FriendEntry>, local::LocalError> {
+    let (friends_res, presences_res) = tokio::join!(local.fetch_friends(), local.fetch_presences());
+    let friends = friends_res?;
+    if friends.friends.is_empty() {
+        presences_res?;
+        return Ok(Vec::new());
+    }
+    let presences = presences_res.map(|p| p.presences).unwrap_or_default();
+    Ok(build_friend_entries(friends.friends, presences, catalog))
 }
 
 fn map_whisper_messages(
@@ -3245,7 +3353,8 @@ async fn fetch_local_party_map(local: &LocalRiotClient) -> HashMap<String, Strin
     };
     let mut map = HashMap::new();
     for pr in resp.presences {
-        if pr.product == "valorant"
+        if pr.product.eq_ignore_ascii_case("valorant")
+            && !is_offline_presence(&pr)
             && let Some(parsed) = pr.private.as_deref().and_then(parse_valorant_private_presence)
             && let Some(pid) = parsed.party_id
         {
@@ -4072,6 +4181,134 @@ async fn load_party_with_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn friend(puuid: &str, name: &str) -> local::LocalFriend {
+        local::LocalFriend {
+            puuid: puuid.into(),
+            pid: format!("{puuid}@eu1.pvp.net"),
+            game_name: name.into(),
+            game_tag: "EUW".into(),
+            note: String::new(),
+        }
+    }
+
+    fn presence(puuid: &str, product: &str, state: &str, private: Option<&str>) -> local::LocalPresence {
+        local::LocalPresence {
+            puuid: puuid.into(),
+            product: product.into(),
+            state: state.into(),
+            private: private.map(ToOwned::to_owned),
+        }
+    }
+
+    #[test]
+    fn mobile_and_offline_presences_are_treated_as_offline() {
+        let catalog = StaticCatalog::default();
+        let friends = vec![
+            friend("p-mobile", "Mob"),
+            friend("p-offline", "Off"),
+            friend("p-riot-mob", "RMob"),
+        ];
+        let presences = vec![
+            presence("p-mobile", "valorant", "mobile", None),
+            presence("p-offline", "league_of_legends", "offline", None),
+            presence("p-riot-mob", "riot_mobile", "chat", None),
+        ];
+
+        let entries = build_friend_entries(friends, presences, &catalog);
+        assert_eq!(entries.len(), 3);
+        for e in &entries {
+            assert_eq!(e.status, FriendStatus::Offline, "expected offline for {}", e.game_name);
+            assert_eq!(e.activity_detail, "Offline");
+        }
+    }
+
+    #[test]
+    fn duplicate_presences_select_active_product_deterministically_regardless_of_order() {
+        use base64::Engine as _;
+        let catalog = StaticCatalog::default();
+        let ingame_b64 = base64::engine::general_purpose::STANDARD
+            .encode(r#"{"sessionLoopState":"INGAME","partySize":2,"maxPartySize":5}"#);
+
+        // Case 1: VALORANT In-Game beats Riot Client, mobile, and offline in either order.
+        let forward = vec![
+            presence("p-val", "keystone", "chat", None),
+            presence("p-val", "valorant", "mobile", None),
+            presence("p-val", "valorant", "chat", Some(&ingame_b64)),
+            presence("p-val", "valorant", "offline", None),
+        ];
+        let mut reversed = forward.clone();
+        reversed.reverse();
+
+        let e_fwd = build_friend_entries(vec![friend("p-val", "Val")], forward, &catalog);
+        let e_rev = build_friend_entries(vec![friend("p-val", "Val")], reversed, &catalog);
+        assert_eq!(e_fwd, e_rev);
+        assert_eq!(e_fwd[0].status, FriendStatus::InGame);
+        assert_eq!(e_fwd[0].party_info, Some((2, 5)));
+
+        // Case 2: Known other game beats Riot Client and Away in either order.
+        let lol_fwd = vec![
+            presence("p-lol", "keystone", "chat", None),
+            presence("p-lol", "league_of_legends", "away", None),
+            presence("p-lol", "league_of_legends", "chat", None),
+        ];
+        let mut lol_rev = lol_fwd.clone();
+        lol_rev.reverse();
+        let l_fwd = build_friend_entries(vec![friend("p-lol", "Lol")], lol_fwd, &catalog);
+        let l_rev = build_friend_entries(vec![friend("p-lol", "Lol")], lol_rev, &catalog);
+        assert_eq!(l_fwd, l_rev);
+        assert_eq!(l_fwd[0].status, FriendStatus::OtherGame);
+        assert_eq!(l_fwd[0].activity_detail, "League of Legends");
+
+        // Case 3: Two equal-tier known games still resolve deterministically across orders.
+        let tie_a = vec![
+            presence("p-tie", "league_of_legends", "chat", None),
+            presence("p-tie", "bacon", "chat", None),
+        ];
+        let tie_b = vec![
+            presence("p-tie", "bacon", "chat", None),
+            presence("p-tie", "league_of_legends", "chat", None),
+        ];
+        assert_eq!(
+            build_friend_entries(vec![friend("p-tie", "Tie")], tie_a, &catalog),
+            build_friend_entries(vec![friend("p-tie", "Tie")], tie_b, &catalog),
+        );
+    }
+
+    #[test]
+    fn other_games_are_labeled_accurately_and_unknowns_are_not_mislabeled_as_riot_client() {
+        let catalog = StaticCatalog::default();
+        let cases = [
+            ("p-lol", "Lol", "league_of_legends", "League of Legends"),
+            ("p-tft", "Tft", "tft", "Teamfight Tactics"),
+            ("p-lor", "Lor", "bacon", "Legends of Runeterra"),
+            ("p-wr", "Wr", "wildrift", "Wild Rift"),
+            ("p-2xko", "Two", "lion", "2XKO"),
+            ("p-rc", "Rc", "keystone", "Riot Client"),
+            ("p-rc2", "Rc2", "riot_client", "Riot Client"),
+            ("p-unk", "Unk", "mystery_future_title", "Online"),
+            ("p-empty", "Emp", "", "Online"),
+        ];
+
+        let friends: Vec<_> = cases.iter().map(|(id, name, _, _)| friend(id, name)).collect();
+        let presences: Vec<_> = cases
+            .iter()
+            .map(|(id, _, prod, _)| presence(id, prod, "chat", None))
+            .collect();
+
+        let entries = build_friend_entries(friends, presences, &catalog);
+        for (id, _, prod, expected) in cases {
+            let entry = entries.iter().find(|e| e.puuid == id).unwrap();
+            assert_eq!(entry.status, FriendStatus::OtherGame);
+            assert_eq!(
+                entry.activity_detail, expected,
+                "product `{prod}` should label as `{expected}`"
+            );
+            if prod == "mystery_future_title" || prod.is_empty() {
+                assert_ne!(entry.activity_detail, "Riot Client");
+            }
+        }
+    }
 
     #[test]
     fn session_identity_rejects_logout_and_account_changes() {
