@@ -25,5 +25,8 @@ Keep commits small and bundle related fixes and improvements into fewer, more su
 - **Data & Persistence:** Shared cross-account SQLite (`rusqlite` bundled, WAL mode) keyed by immutable Riot `puuid`, storing Riot ID rename history, Dodge List entries/notes, immutable match detail cache, `valorant-api.com` static cache (keyed by `manifestId`), and user settings.
 - **Auto-Updates:** Official Rune updater (`rune-update` with `.tar.zst` + `latest.json` GitHub Releases feed).
 
+## SQLite review
+Use the [Database Deslop skill](.agents/skills/database-deslop/SKILL.md) and its SQLite guide for schema and query changes. Cover migrations, rollback, foreign keys and search parity with synthetic fixtures in the regular test suite.
+
 ## Documentation
 See [`docs/`](docs/) for verified API specifications, UI/UX architecture, and benchmarks. Keep `docs/` clean and factual: only keep lasting technical reference docs — do not leave ephemeral per-release plans or temporary specs in `docs/`.
