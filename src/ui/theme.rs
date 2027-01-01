@@ -150,12 +150,6 @@ pub static ICON_GRIP: Icon = Icon {
     body: r#"<circle cx="5.5" cy="4" r="1.25" fill="currentColor"/><circle cx="10.5" cy="4" r="1.25" fill="currentColor"/><circle cx="5.5" cy="8" r="1.25" fill="currentColor"/><circle cx="10.5" cy="8" r="1.25" fill="currentColor"/><circle cx="5.5" cy="12" r="1.25" fill="currentColor"/><circle cx="10.5" cy="12" r="1.25" fill="currentColor"/>"#,
 };
 
-pub static ICON_UNLOCK: Icon = Icon {
-    name: "orb-unlock",
-    view: 16.0,
-    body: r#"<rect x="3" y="7.25" width="10" height="6.75" rx="1.75" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M5.5 7.25V5a2.5 2.5 0 0 1 4.85-.85" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>"#,
-};
-
 pub static ICON_LIVE: Icon = Icon {
     name: "orb-live",
     view: 16.0,
@@ -706,4 +700,122 @@ pub fn penalties_strip(s: &super::state::AppState, k: &Kit, prefix: Option<&str>
     }
 
     Some(box_el)
+}
+
+pub fn surface_card_col(k: &Kit) -> El {
+    col()
+        .fill(k.c.layer_01)
+        .border(0.5, k.c.border_muted)
+        .radius(k.radius.lg)
+}
+
+pub fn plain_section_header(title: &str, k: &Kit, m: DensityMetrics) -> El {
+    row()
+        .h(28.0)
+        .px(m.cell_inset)
+        .center_y()
+        .fill(k.c.layer_02)
+        .child(
+            text(title)
+                .font(ui_medium_style(k, 12.0))
+                .color(k.c.text_muted),
+        )
+}
+
+pub fn riot_id_label(name: &str, tag: &str, k: &Kit) -> El {
+    row()
+        .min_w(0.0)
+        .shrink()
+        .center_y()
+        .child(
+            text(name)
+                .min_w(0.0)
+                .shrink()
+                .truncate()
+                .font(ui_medium_style(k, 13.0))
+                .color(k.c.text_base),
+        )
+        .child(
+            text(format!("#{tag}"))
+                .font(ui_style(k, 12.0))
+                .color(k.c.text_faint),
+        )
+}
+
+pub fn projected_name_label(
+    proj: &crate::models::ProjectedIdentity,
+    masked_gap: f32,
+    k: &Kit,
+) -> El {
+    if proj.is_masked {
+        row()
+            .min_w(0.0)
+            .shrink()
+            .gap(masked_gap)
+            .center_y()
+            .child(
+                text(&proj.display_name)
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
+                    .font(ui_style(k, 13.0))
+                    .color(k.c.text_muted),
+            )
+            .child(icon(&oc_icons::OUTLINE_EYE_SLASH, 13.0).color(k.c.text_faint))
+    } else if let Some((name, tag)) = proj.display_name.split_once('#') {
+        riot_id_label(name, tag, k)
+    } else {
+        row().min_w(0.0).shrink().center_y().child(
+            text(&proj.display_name)
+                .min_w(0.0)
+                .shrink()
+                .truncate()
+                .font(ui_medium_style(k, 13.0))
+                .color(k.c.text_base),
+        )
+    }
+}
+
+pub fn rank_tier_cell(
+    s: &super::state::AppState,
+    tier: Option<u32>,
+    k: &Kit,
+    m: DensityMetrics,
+) -> El {
+    match tier {
+        Some(t) if t > 2 => row()
+            .w(110.0)
+            .gap(4.0)
+            .center_y()
+            .child(rank_icon(
+                k,
+                s.tier_image(t),
+                m.tier_size,
+                crate::models::tier_short_name(t),
+            ))
+            .child(
+                text(crate::models::tier_full_name(t))
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
+                    .font(ui_style(k, 12.0))
+                    .color(k.c.text_base),
+            ),
+        Some(_) => row()
+            .w(110.0)
+            .gap(4.0)
+            .center_y()
+            .child(rank_icon(k, s.tier_image(0), m.tier_size, "—"))
+            .child(
+                text("Unranked")
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
+                    .font(ui_style(k, 12.0))
+                    .color(k.c.text_faint),
+            ),
+        None => el()
+            .w(110.0)
+            .child(text("—").font(ui_style(k, 12.0)).color(k.c.text_faint)),
+    }
 }

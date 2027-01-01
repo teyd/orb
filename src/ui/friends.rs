@@ -570,159 +570,113 @@ fn view_friend_requests(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         );
     } else {
         if !incoming.is_empty() {
-            let mut card = col()
-                .fill(k.c.layer_01)
-                .border(0.5, k.c.border_muted)
-                .radius(k.radius.lg)
-                .clip_soft(0.0);
-            for (idx, req) in incoming.iter().enumerate() {
-                if idx > 0 {
-                    card = card.child(
-                        super::theme::divider_h(k)
-                            .key(format!("freq-in-sep-{}", req.pid))
-                            .mx(m.cell_inset),
-                    );
-                }
-                let busy = s.friend_request_pending_pids.contains(&req.pid);
-                let req_acc = (*req).clone();
-                let pid_dec = req.pid.clone();
-                card = card.child(
+            page = page.child(friend_request_section(
+                "Incoming",
+                "freq-in",
+                &incoming,
+                s,
+                k,
+                m,
+                |req, busy| {
+                    let req_acc = req.clone();
+                    let pid_dec = req.pid.clone();
                     row()
-                        .key(format!("freq-in-{}", req.pid))
-                        .min_h(m.roster_row_h)
-                        .px(m.cell_inset)
-                        .py(6.0)
-                        .justify_between()
+                        .gap(8.0)
                         .center_y()
-                        .gap(10.0)
                         .child(
-                            row()
-                                .min_w(0.0)
-                                .shrink()
-                                .center_y()
-                                .child(
-                                    text(&req.game_name)
-                                        .min_w(0.0)
-                                        .shrink()
-                                        .truncate()
-                                        .font(ui_medium_style(k, 13.0))
-                                        .color(k.c.text_base),
-                                )
-                                .child(
-                                    text(format!("#{}", req.tag_line))
-                                        .font(ui_style(k, 12.0))
-                                        .color(k.c.text_faint),
-                                ),
+                            Button::new("Accept")
+                                .variant(ButtonVariant::Neutral)
+                                .disabled(busy)
+                                .press_on_return(true)
+                                .on_press(move |s: &mut AppState| {
+                                    s.accept_friend_request(&req_acc);
+                                })
+                                .build(k),
                         )
                         .child(
-                            row()
-                                .gap(8.0)
-                                .center_y()
-                                .child(
-                                    Button::new("Accept")
-                                        .variant(ButtonVariant::Neutral)
-                                        .disabled(busy)
-                                        .press_on_return(true)
-                                        .on_press(move |s: &mut AppState| {
-                                            s.accept_friend_request(&req_acc);
-                                        })
-                                        .build(k),
-                                )
-                                .child(
-                                    Button::new("Decline")
-                                        .variant(ButtonVariant::Ghost)
-                                        .disabled(busy)
-                                        .press_on_return(true)
-                                        .on_press(move |s: &mut AppState| {
-                                            s.delete_friend_request(&pid_dec);
-                                        })
-                                        .build(k),
-                                ),
-                        ),
-                );
-            }
-            page = page.child(
-                col()
-                    .gap(6.0)
-                    .child(
-                        text(format!("Incoming ({})", incoming.len()))
-                            .font(ui_medium_style(k, 12.0))
-                            .color(k.c.text_muted),
-                    )
-                    .child(card),
-            );
-        }
-
-        if !outgoing.is_empty() {
-            let mut card = col()
-                .fill(k.c.layer_01)
-                .border(0.5, k.c.border_muted)
-                .radius(k.radius.lg)
-                .clip_soft(0.0);
-            for (idx, req) in outgoing.iter().enumerate() {
-                if idx > 0 {
-                    card = card.child(
-                        super::theme::divider_h(k)
-                            .key(format!("freq-out-sep-{}", req.pid))
-                            .mx(m.cell_inset),
-                    );
-                }
-                let busy = s.friend_request_pending_pids.contains(&req.pid);
-                let pid_cancel = req.pid.clone();
-                card = card.child(
-                    row()
-                        .key(format!("freq-out-{}", req.pid))
-                        .min_h(m.roster_row_h)
-                        .px(m.cell_inset)
-                        .py(6.0)
-                        .justify_between()
-                        .center_y()
-                        .gap(10.0)
-                        .child(
-                            row()
-                                .min_w(0.0)
-                                .shrink()
-                                .center_y()
-                                .child(
-                                    text(&req.game_name)
-                                        .min_w(0.0)
-                                        .shrink()
-                                        .truncate()
-                                        .font(ui_medium_style(k, 13.0))
-                                        .color(k.c.text_base),
-                                )
-                                .child(
-                                    text(format!("#{}", req.tag_line))
-                                        .font(ui_style(k, 12.0))
-                                        .color(k.c.text_faint),
-                                ),
-                        )
-                        .child(
-                            Button::new("Cancel")
+                            Button::new("Decline")
                                 .variant(ButtonVariant::Ghost)
                                 .disabled(busy)
                                 .press_on_return(true)
                                 .on_press(move |s: &mut AppState| {
-                                    s.delete_friend_request(&pid_cancel);
+                                    s.delete_friend_request(&pid_dec);
                                 })
                                 .build(k),
-                        ),
-                );
-            }
-            page = page.child(
-                col()
-                    .gap(6.0)
-                    .child(
-                        text(format!("Outgoing ({})", outgoing.len()))
-                            .font(ui_medium_style(k, 12.0))
-                            .color(k.c.text_muted),
-                    )
-                    .child(card),
-            );
+                        )
+                },
+            ));
+        }
+
+        if !outgoing.is_empty() {
+            page = page.child(friend_request_section(
+                "Outgoing",
+                "freq-out",
+                &outgoing,
+                s,
+                k,
+                m,
+                |req, busy| {
+                    let pid_cancel = req.pid.clone();
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Ghost)
+                        .disabled(busy)
+                        .press_on_return(true)
+                        .on_press(move |s: &mut AppState| {
+                            s.delete_friend_request(&pid_cancel);
+                        })
+                        .build(k)
+                },
+            ));
         }
     }
 
     page.scroll_bar(k)
+}
+
+fn friend_request_section(
+    title: &str,
+    key_prefix: &str,
+    items: &[&crate::models::FriendRequest],
+    s: &AppState,
+    k: &Kit,
+    m: DensityMetrics,
+    mut build_actions: impl FnMut(&crate::models::FriendRequest, bool) -> El,
+) -> El {
+    let mut card = super::theme::surface_card_col(k).clip_soft(0.0);
+    for (idx, req) in items.iter().enumerate() {
+        if idx > 0 {
+            card = card.child(
+                super::theme::divider_h(k)
+                    .key(format!("{key_prefix}-sep-{}", req.pid))
+                    .mx(m.cell_inset),
+            );
+        }
+        let busy = s.friend_request_pending_pids.contains(&req.pid);
+        card = card.child(
+            row()
+                .key(format!("{key_prefix}-{}", req.pid))
+                .min_h(m.roster_row_h)
+                .px(m.cell_inset)
+                .py(6.0)
+                .justify_between()
+                .center_y()
+                .gap(10.0)
+                .child(super::theme::riot_id_label(
+                    &req.game_name,
+                    &req.tag_line,
+                    k,
+                ))
+                .child(build_actions(req, busy)),
+        );
+    }
+    col()
+        .gap(6.0)
+        .child(
+            text(format!("{title} ({})", items.len()))
+                .font(ui_medium_style(k, 12.0))
+                .color(k.c.text_muted),
+        )
+        .child(card)
 }
 
 /// Right-side Whisper chat drawer shown when a friend is selected on the Friends page.

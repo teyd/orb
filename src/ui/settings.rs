@@ -232,10 +232,10 @@ fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     )
 }
 
-fn view_appearance(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
-    let mat_row = row()
+fn setting_row(title: &str, desc: El, trailing: El, gap: f32, k: &Kit) -> El {
+    row()
         .py(4.0)
-        .gap(20.0)
+        .gap(gap)
         .justify_between()
         .center_y()
         .child(
@@ -244,51 +244,78 @@ fn view_appearance(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .min_w(0.0)
                 .gap(3.0)
                 .child(
-                    text("Window Material")
+                    text(title)
                         .font(ui_medium_style(k, 13.5))
                         .color(k.c.text_base),
                 )
-                .child(
-                    text("Solid Dark renders crisp neutral surfaces; Mica applies translucent Windows 11 backdrop to the outer shell.")
-                        .wrap()
-                        .font(ui_style(k, 12.0))
-                        .color(k.c.text_muted),
-                ),
+                .child(desc),
         )
-        .child(
-            row()
-                .gap(6.0)
-                .child(
-                    Button::new(WindowMaterial::SolidDark.label())
-                        .variant(if s.settings.window_material == WindowMaterial::SolidDark {
-                            ButtonVariant::Neutral
-                        } else {
-                            ButtonVariant::Ghost
-                        })
-                        .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
-                            s.settings.window_material = WindowMaterial::SolidDark;
-                            s.applied_backdrop = Some(WindowMaterial::SolidDark);
-                            tx.set_window_backdrop(WindowBackdrop::None);
-                            s.persist_settings();
-                        })
-                        .build(k),
-                )
-                .child(
-                    Button::new(WindowMaterial::Mica.label())
-                        .variant(if s.settings.window_material == WindowMaterial::Mica {
-                            ButtonVariant::Neutral
-                        } else {
-                            ButtonVariant::Ghost
-                        })
-                        .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
-                            s.settings.window_material = WindowMaterial::Mica;
-                            s.applied_backdrop = Some(WindowMaterial::Mica);
-                            tx.set_window_backdrop(WindowBackdrop::Mica);
-                            s.persist_settings();
-                        })
-                        .build(k),
-                ),
-        );
+        .child(trailing)
+}
+
+fn feature_toggle_row(
+    title: &str,
+    desc: &str,
+    checked: bool,
+    field: fn(&mut crate::models::AppSettings) -> &mut bool,
+    k: &Kit,
+) -> El {
+    setting_toggle_row(
+        title,
+        desc,
+        checked,
+        move |s: &mut AppState| {
+            let slot = field(&mut s.settings);
+            *slot = !*slot;
+            s.apply_feature_settings();
+            s.persist_settings();
+        },
+        k,
+    )
+}
+
+fn view_appearance(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
+    let mat_row = setting_row(
+        "Window Material",
+        text("Solid Dark renders crisp neutral surfaces; Mica applies translucent Windows 11 backdrop to the outer shell.")
+            .wrap()
+            .font(ui_style(k, 12.0))
+            .color(k.c.text_muted),
+        row()
+            .gap(6.0)
+            .child(
+                Button::new(WindowMaterial::SolidDark.label())
+                    .variant(if s.settings.window_material == WindowMaterial::SolidDark {
+                        ButtonVariant::Neutral
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
+                        s.settings.window_material = WindowMaterial::SolidDark;
+                        s.applied_backdrop = Some(WindowMaterial::SolidDark);
+                        tx.set_window_backdrop(WindowBackdrop::None);
+                        s.persist_settings();
+                    })
+                    .build(k),
+            )
+            .child(
+                Button::new(WindowMaterial::Mica.label())
+                    .variant(if s.settings.window_material == WindowMaterial::Mica {
+                        ButtonVariant::Neutral
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
+                        s.settings.window_material = WindowMaterial::Mica;
+                        s.applied_backdrop = Some(WindowMaterial::Mica);
+                        tx.set_window_backdrop(WindowBackdrop::Mica);
+                        s.persist_settings();
+                    })
+                    .build(k),
+            ),
+        20.0,
+        k,
+    );
 
     let mut fonts = row().gap(6.0).center_y();
     for font in UiFont::ALL {
@@ -308,80 +335,53 @@ fn view_appearance(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .build(k),
         );
     }
-    let font_row = row()
-        .py(4.0)
-        .gap(16.0)
-        .center_y()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .child(
-                    text("Interface Font")
-                        .font(ui_medium_style(k, 13.5))
-                        .color(k.c.text_base),
-                )
-                .child(
-                    text("Ascent  ·  13–9  ·  248 ACS  ·  26% HS")
-                        .font(crate::ui::theme::tabular_style(k, 12.0))
-                        .color(k.c.text_muted),
-                ),
-        )
-        .child(fonts);
+    let font_row = setting_row(
+        "Interface Font",
+        text("Ascent  ·  13–9  ·  248 ACS  ·  26% HS")
+            .font(crate::ui::theme::tabular_style(k, 12.0))
+            .color(k.c.text_muted),
+        fonts,
+        16.0,
+        k,
+    );
 
-    let density_row = row()
-        .py(4.0)
-        .gap(20.0)
-        .justify_between()
-        .center_y()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .child(
-                    text("UI Density")
-                        .font(ui_medium_style(k, 13.5))
-                        .color(k.c.text_base),
-                )
-                .child(
-                    text("Compact fits all 10 match rows comfortably without scrolling.")
-                        .wrap()
-                        .font(ui_style(k, 12.0))
-                        .color(k.c.text_muted),
-                ),
-        )
-        .child(
-            row()
-                .gap(6.0)
-                .child(
-                    Button::new(UiDensity::Compact.label())
-                        .variant(if s.settings.ui_density == UiDensity::Compact {
-                            ButtonVariant::Neutral
-                        } else {
-                            ButtonVariant::Ghost
-                        })
-                        .on_press(|s: &mut AppState| {
-                            s.settings.ui_density = UiDensity::Compact;
-                            s.persist_settings();
-                        })
-                        .build(k),
-                )
-                .child(
-                    Button::new(UiDensity::Comfortable.label())
-                        .variant(if s.settings.ui_density == UiDensity::Comfortable {
-                            ButtonVariant::Neutral
-                        } else {
-                            ButtonVariant::Ghost
-                        })
-                        .on_press(|s: &mut AppState| {
-                            s.settings.ui_density = UiDensity::Comfortable;
-                            s.persist_settings();
-                        })
-                        .build(k),
-                ),
-        );
+    let density_row = setting_row(
+        "UI Density",
+        text("Compact fits all 10 match rows comfortably without scrolling.")
+            .wrap()
+            .font(ui_style(k, 12.0))
+            .color(k.c.text_muted),
+        row()
+            .gap(6.0)
+            .child(
+                Button::new(UiDensity::Compact.label())
+                    .variant(if s.settings.ui_density == UiDensity::Compact {
+                        ButtonVariant::Neutral
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .on_press(|s: &mut AppState| {
+                        s.settings.ui_density = UiDensity::Compact;
+                        s.persist_settings();
+                    })
+                    .build(k),
+            )
+            .child(
+                Button::new(UiDensity::Comfortable.label())
+                    .variant(if s.settings.ui_density == UiDensity::Comfortable {
+                        ButtonVariant::Neutral
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .on_press(|s: &mut AppState| {
+                        s.settings.ui_density = UiDensity::Comfortable;
+                        s.persist_settings();
+                    })
+                    .build(k),
+            ),
+        20.0,
+        k,
+    );
 
     settings_card(
         "Appearance & Privacy",
@@ -431,71 +431,47 @@ fn view_features(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         k,
         m,
         vec![
-            setting_toggle_row(
+            feature_toggle_row(
                 "Players",
                 "Show the directory of players you’ve met. Saved encounters stay on this PC.",
                 s.settings.players_enabled,
-                |s| {
-                    s.settings.players_enabled = !s.settings.players_enabled;
-                    s.apply_feature_settings();
-                    s.persist_settings();
-                },
+                |st| &mut st.players_enabled,
                 k,
             ),
-            setting_toggle_row(
+            feature_toggle_row(
                 "Shop",
                 "Load your daily offers and Night Market when you open the shop.",
                 s.settings.shop_enabled,
-                |s| {
-                    s.settings.shop_enabled = !s.settings.shop_enabled;
-                    s.apply_feature_settings();
-                    s.persist_settings();
-                },
+                |st| &mut st.shop_enabled,
                 k,
             ),
-            setting_toggle_row(
+            feature_toggle_row(
                 "Friends",
                 "Show friends, friend requests and whispers.",
                 s.settings.friends_enabled,
-                |s| {
-                    s.settings.friends_enabled = !s.settings.friends_enabled;
-                    s.apply_feature_settings();
-                    s.persist_settings();
-                },
+                |st| &mut st.friends_enabled,
                 k,
             ),
-            setting_toggle_row(
+            feature_toggle_row(
                 "Blocklist",
                 "Manage blocked players on your Riot account. Turning this off keeps existing blocks.",
                 s.settings.blocklist_enabled,
-                |s| {
-                    s.settings.blocklist_enabled = !s.settings.blocklist_enabled;
-                    s.apply_feature_settings();
-                    s.persist_settings();
-                },
+                |st| &mut st.blocklist_enabled,
                 k,
             ),
-            setting_toggle_row(
+            feature_toggle_row(
                 "Chat Archive",
                 "Save Team, All, Agent Select, Party, and Whisper chats on this PC so you can search them in Chat. Never uploaded.",
                 s.settings.chat_enabled,
-                |s| {
-                    s.settings.chat_enabled = !s.settings.chat_enabled;
-                    s.apply_feature_settings();
-                    s.persist_settings();
-                },
+                |st| &mut st.chat_enabled,
                 k,
             ),
             accounts,
-            setting_toggle_row(
+            feature_toggle_row(
                 "Dodge List",
                 "Keep private notes about players across accounts. Saved notes stay on this PC.",
                 s.settings.dodge_list_enabled,
-                |s: &mut AppState| {
-                    s.settings.dodge_list_enabled = !s.settings.dodge_list_enabled;
-                    s.apply_feature_settings();
-                    s.persist_settings();
-                },
+                |st| &mut st.dodge_list_enabled,
                 k,
             ),
             setting_toggle_row(

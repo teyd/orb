@@ -1082,7 +1082,7 @@ fn view_ingame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     if !coaches_and_obs.is_empty() {
         container = container
             .child(row_divider(k, 0.0))
-            .child(plain_section_header(
+            .child(super::theme::plain_section_header(
                 &format!("Coaches & Observers ({})", coaches_and_obs.len()),
                 k,
                 m,
@@ -1096,19 +1096,6 @@ fn view_ingame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     }
 
     col().gap(m.group_gap).child(banner).child(container)
-}
-
-fn plain_section_header(title: &str, k: &Kit, m: DensityMetrics) -> El {
-    row()
-        .h(28.0)
-        .px(m.cell_inset)
-        .center_y()
-        .fill(k.c.layer_02)
-        .child(
-            text(title)
-                .font(ui_medium_style(k, 12.0))
-                .color(k.c.text_muted),
-        )
 }
 
 fn coach_observer_row(s: &AppState, p: &RosterPlayer, k: &Kit, m: DensityMetrics) -> El {
@@ -1335,43 +1322,7 @@ fn roster_player_row(
     };
     let agent_cell = el().w(36.0).center_y().child(portrait);
 
-    let mut name_text = row().min_w(0.0).shrink().gap(4.0).center_y().clip_soft(0.0);
-    if proj.is_masked {
-        name_text = name_text
-            .child(
-                text(&proj.display_name)
-                    .min_w(0.0)
-                    .shrink()
-                    .truncate()
-                    .font(ui_style(k, 13.0))
-                    .color(k.c.text_muted),
-            )
-            .child(icon(&oc_icons::OUTLINE_EYE_SLASH, 13.0).color(k.c.text_faint));
-    } else if let Some((name_part, tag_part)) = proj.display_name.split_once('#') {
-        name_text = name_text
-            .child(
-                text(name_part)
-                    .min_w(0.0)
-                    .shrink()
-                    .truncate()
-                    .font(ui_medium_style(k, 13.0))
-                    .color(k.c.text_base),
-            )
-            .child(
-                text(format!("#{tag_part}"))
-                    .font(ui_style(k, 12.0))
-                    .color(k.c.text_faint),
-            );
-    } else {
-        name_text = name_text.child(
-            text(&proj.display_name)
-                .min_w(0.0)
-                .shrink()
-                .truncate()
-                .font(ui_medium_style(k, 13.0))
-                .color(k.c.text_base),
-        );
-    }
+    let name_text = super::theme::projected_name_label(&proj, 4.0, k).clip_soft(0.0);
 
     let mut markers = row().gap(5.0).center_y();
     if p.is_self {
@@ -1433,44 +1384,8 @@ fn roster_player_row(
     let current_cell = if p.mmr_loading && p.current_rank.is_none() {
         el().w(110.0)
             .child(text("…").font(ui_style(k, 12.0)).color(k.c.text_faint))
-    } else if let Some(r) = &p.current_rank {
-        if r.is_unranked() {
-            row()
-                .w(110.0)
-                .gap(4.0)
-                .center_y()
-                .child(rank_icon(k, s.tier_image(0), m.tier_size, "—"))
-                .child(
-                    text("Unranked")
-                        .min_w(0.0)
-                        .shrink()
-                        .truncate()
-                        .font(ui_style(k, 12.0))
-                        .color(k.c.text_faint),
-                )
-        } else {
-            row()
-                .w(110.0)
-                .gap(4.0)
-                .center_y()
-                .child(rank_icon(
-                    k,
-                    s.tier_image(r.tier),
-                    m.tier_size,
-                    r.short_name(),
-                ))
-                .child(
-                    text(r.tier_name())
-                        .min_w(0.0)
-                        .shrink()
-                        .truncate()
-                        .font(ui_style(k, 12.0))
-                        .color(k.c.text_base),
-                )
-        }
     } else {
-        el().w(110.0)
-            .child(text("—").font(ui_style(k, 12.0)).color(k.c.text_faint))
+        super::theme::rank_tier_cell(s, p.current_rank.as_ref().map(|r| r.tier), k, m)
     };
 
     let rr_text = p

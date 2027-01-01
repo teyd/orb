@@ -20,8 +20,8 @@ use crate::models::{
 use crate::ui::live_preview::{LiveChipProps, enter_pin_hint, live_chip, understood_card};
 use crate::ui::state::{AppState, HistoryFilterFacet, HistoryFilterStep, Route};
 use crate::ui::theme::{
-    DensityMetrics, agent_portrait, blue_team, divider_h, divider_v, party_badge, rank_icon,
-    red_team, selected_row_bg, tabular_style, ui_medium_style, ui_style,
+    DensityMetrics, agent_portrait, blue_team, divider_h, divider_v, party_badge, red_team,
+    selected_row_bg, tabular_style, ui_medium_style, ui_style,
 };
 
 pub fn view_match_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
@@ -743,54 +743,35 @@ fn view_history_insights(s: &AppState, has_active_filters: bool, k: &Kit, m: Den
 
             // 1. Maps section
             if !ins.maps.is_empty() {
-                let total = ins.maps.len();
-                let show_count = if s.insights_expand_maps {
-                    total
-                } else {
-                    total.min(3)
-                };
-                let mut rows_card = col()
-                    .fill(k.c.layer_01)
-                    .border(0.5, k.c.border_muted)
-                    .radius(k.radius.lg)
-                    .clip_soft(0.0);
-                for (idx, item) in ins.maps.iter().take(show_count).enumerate() {
-                    if idx > 0 {
-                        rows_card = rows_card.child(
-                            divider_h(k)
-                                .key(format!("insight-map-sep-{}", item.map_id))
-                                .mx(m.cell_inset),
-                        );
-                    }
-                    let small = item.games < 3;
-                    if small {
-                        any_small_sample = true;
-                    }
-                    let map_name = s
-                        .resolve_map_name(&item.map_id)
-                        .unwrap_or_else(|| "Unknown map".to_string());
-                    let wr_frac = item.win_rate_frac();
-                    let bar_fill = if small {
-                        k.c.text_faint
-                    } else {
-                        k.c.text_accent
-                    };
-                    let mut track = el()
-                        .w(180.0)
-                        .h(4.0)
-                        .radius(2.0)
-                        .fill(k.c.layer_03)
-                        .clip_rounded(2.0);
-                    if wr_frac > 0.0 {
-                        track = track.child(el().h(4.0).w_frac(wr_frac).radius(2.0).fill(bar_fill));
-                    }
-                    let map_id_drill = item.map_id.clone();
-                    let map_lbl_drill = map_name.clone();
-                    let kd_txt = item
-                        .avg_kd
-                        .map(|v| format!("{v:.2}"))
-                        .unwrap_or_else(|| "—".to_string());
-                    rows_card = rows_card.child(insights_ledger_row(
+                let (rows_card, has_small) = insights_ledger_card(
+                    &ins.maps,
+                    s.insights_expand_maps,
+                    "insight-map-sep-",
+                    |item| (&item.map_id, item.games),
+                    k,
+                    m,
+                    |item, small| {
+                        let map_name = s
+                            .resolve_map_name(&item.map_id)
+                            .unwrap_or_else(|| "Unknown map".to_string());
+                        let wr_frac = item.win_rate_frac();
+                        let bar_fill = if small {
+                            k.c.text_faint
+                        } else {
+                            k.c.text_accent
+                        };
+                        let mut track = el()
+                            .w(180.0)
+                            .h(4.0)
+                            .radius(2.0)
+                            .fill(k.c.layer_03)
+                            .clip_rounded(2.0);
+                        if wr_frac > 0.0 {
+                            track =
+                                track.child(el().h(4.0).w_frac(wr_frac).radius(2.0).fill(bar_fill));
+                        }
+                        let map_id_drill = item.map_id.clone();
+                        let map_lbl_drill = map_name.clone();
                         InsightsLedgerRowProps {
                             key: format!("insight-map-{}", item.map_id),
                             leading: text(map_name)
@@ -804,7 +785,7 @@ fn view_history_insights(s: &AppState, has_active_filters: bool, k: &Kit, m: Den
                             wins: item.wins,
                             losses: item.losses,
                             wr_pct: item.win_rate_pct(),
-                            kd_txt,
+                            kd_txt: format_avg_kd(item.avg_kd),
                             small,
                             on_drill: Some(Box::new(move |s: &mut AppState| {
                                 drill_into_insights_rule(
@@ -816,16 +797,15 @@ fn view_history_insights(s: &AppState, has_active_filters: bool, k: &Kit, m: Den
                                     },
                                 );
                             })),
-                        },
-                        k,
-                        m,
-                    ));
-                }
+                        }
+                    },
+                );
+                any_small_sample |= has_small;
                 scroll_inner = scroll_inner.child(insights_section_block(
                     InsightsSectionProps {
                         title: "Maps",
                         context_col: "Win rate",
-                        total,
+                        total: ins.maps.len(),
                         expanded: s.insights_expand_maps,
                         card: rows_card,
                     },
@@ -837,63 +817,43 @@ fn view_history_insights(s: &AppState, has_active_filters: bool, k: &Kit, m: Den
 
             // 2. Agents section
             if !ins.agents.is_empty() {
-                let total = ins.agents.len();
-                let show_count = if s.insights_expand_agents {
-                    total
-                } else {
-                    total.min(3)
-                };
-                let mut rows_card = col()
-                    .fill(k.c.layer_01)
-                    .border(0.5, k.c.border_muted)
-                    .radius(k.radius.lg)
-                    .clip_soft(0.0);
-                for (idx, item) in ins.agents.iter().take(show_count).enumerate() {
-                    if idx > 0 {
-                        rows_card = rows_card.child(
-                            divider_h(k)
-                                .key(format!("insight-agent-sep-{}", item.agent_id))
-                                .mx(m.cell_inset),
-                        );
-                    }
-                    let small = item.games < 3;
-                    if small {
-                        any_small_sample = true;
-                    }
-                    let agent_name = s
-                        .resolve_agent_name(&item.agent_id)
-                        .unwrap_or_else(|| "Unknown agent".to_string());
-                    let kda_txt = match (item.avg_kills, item.avg_deaths, item.avg_assists) {
-                        (Some(ki), Some(de), Some(asst)) => {
-                            format!("{ki:.1} / {de:.1} / {asst:.1}")
-                        }
-                        _ => "—".to_string(),
-                    };
-                    let kd_txt = item
-                        .avg_kd
-                        .map(|v| format!("{v:.2}"))
-                        .unwrap_or_else(|| "—".to_string());
-                    let agent_id_drill = item.agent_id.clone();
-                    let agent_lbl_drill = agent_name.clone();
-                    let leading = row()
-                        .gap(8.0)
-                        .center_y()
-                        .min_w(0.0)
-                        .shrink()
-                        .child(agent_portrait(
-                            k,
-                            s.agent_image(&item.agent_id),
-                            m.portrait_size,
-                        ))
-                        .child(
-                            text(agent_name)
-                                .min_w(0.0)
-                                .shrink()
-                                .truncate()
-                                .font(ui_medium_style(k, 13.0))
-                                .color(if small { k.c.text_muted } else { k.c.text_base }),
-                        );
-                    rows_card = rows_card.child(insights_ledger_row(
+                let (rows_card, has_small) = insights_ledger_card(
+                    &ins.agents,
+                    s.insights_expand_agents,
+                    "insight-agent-sep-",
+                    |item| (&item.agent_id, item.games),
+                    k,
+                    m,
+                    |item, small| {
+                        let agent_name = s
+                            .resolve_agent_name(&item.agent_id)
+                            .unwrap_or_else(|| "Unknown agent".to_string());
+                        let kda_txt = match (item.avg_kills, item.avg_deaths, item.avg_assists) {
+                            (Some(ki), Some(de), Some(asst)) => {
+                                format!("{ki:.1} / {de:.1} / {asst:.1}")
+                            }
+                            _ => "—".to_string(),
+                        };
+                        let agent_id_drill = item.agent_id.clone();
+                        let agent_lbl_drill = agent_name.clone();
+                        let leading = row()
+                            .gap(8.0)
+                            .center_y()
+                            .min_w(0.0)
+                            .shrink()
+                            .child(agent_portrait(
+                                k,
+                                s.agent_image(&item.agent_id),
+                                m.portrait_size,
+                            ))
+                            .child(
+                                text(agent_name)
+                                    .min_w(0.0)
+                                    .shrink()
+                                    .truncate()
+                                    .font(ui_medium_style(k, 13.0))
+                                    .color(if small { k.c.text_muted } else { k.c.text_base }),
+                            );
                         InsightsLedgerRowProps {
                             key: format!("insight-agent-{}", item.agent_id),
                             leading,
@@ -904,7 +864,7 @@ fn view_history_insights(s: &AppState, has_active_filters: bool, k: &Kit, m: Den
                             wins: item.wins,
                             losses: item.losses,
                             wr_pct: item.win_rate_pct(),
-                            kd_txt,
+                            kd_txt: format_avg_kd(item.avg_kd),
                             small,
                             on_drill: Some(Box::new(move |s: &mut AppState| {
                                 drill_into_insights_rule(
@@ -917,16 +877,15 @@ fn view_history_insights(s: &AppState, has_active_filters: bool, k: &Kit, m: Den
                                     },
                                 );
                             })),
-                        },
-                        k,
-                        m,
-                    ));
-                }
+                        }
+                    },
+                );
+                any_small_sample |= has_small;
                 scroll_inner = scroll_inner.child(insights_section_block(
                     InsightsSectionProps {
                         title: "Agents",
                         context_col: "Avg K/D/A",
-                        total,
+                        total: ins.agents.len(),
                         expanded: s.insights_expand_agents,
                         card: rows_card,
                     },
@@ -948,57 +907,34 @@ fn view_history_insights(s: &AppState, has_active_filters: bool, k: &Kit, m: Den
                             .color(k.c.text_faint),
                     )
             } else {
-                let total = ins.teammates.len();
-                let show_count = if s.insights_expand_teammates {
-                    total
-                } else {
-                    total.min(3)
-                };
-                let mut rows_card = col()
-                    .fill(k.c.layer_01)
-                    .border(0.5, k.c.border_muted)
-                    .radius(k.radius.lg)
-                    .clip_soft(0.0);
-                for (idx, item) in ins.teammates.iter().take(show_count).enumerate() {
-                    if idx > 0 {
-                        rows_card = rows_card.child(
-                            divider_h(k)
-                                .key(format!("insight-mate-sep-{}", item.puuid))
-                                .mx(m.cell_inset),
-                        );
-                    }
-                    let small = item.games < 3;
-                    if small {
-                        any_small_sample = true;
-                    }
-                    let kd_txt = item
-                        .avg_kd
-                        .map(|v| format!("{v:.2}"))
-                        .unwrap_or_else(|| "—".to_string());
-                    rows_card = rows_card.child(insights_ledger_row(
-                        InsightsLedgerRowProps {
-                            key: format!("insight-mate-{}", item.puuid),
-                            leading: text(&item.display_name)
-                                .min_w(0.0)
-                                .shrink()
-                                .truncate()
-                                .font(ui_medium_style(k, 13.0))
-                                .color(if small { k.c.text_muted } else { k.c.text_base }),
-                            context: text(item.context_label())
-                                .font(ui_style(k, 12.0))
-                                .color(k.c.text_muted),
-                            games: item.games,
-                            wins: item.wins,
-                            losses: item.losses,
-                            wr_pct: item.win_rate_pct(),
-                            kd_txt,
-                            small,
-                            on_drill: None,
-                        },
-                        k,
-                        m,
-                    ));
-                }
+                let (rows_card, has_small) = insights_ledger_card(
+                    &ins.teammates,
+                    s.insights_expand_teammates,
+                    "insight-mate-sep-",
+                    |item| (&item.puuid, item.games),
+                    k,
+                    m,
+                    |item, small| InsightsLedgerRowProps {
+                        key: format!("insight-mate-{}", item.puuid),
+                        leading: text(&item.display_name)
+                            .min_w(0.0)
+                            .shrink()
+                            .truncate()
+                            .font(ui_medium_style(k, 13.0))
+                            .color(if small { k.c.text_muted } else { k.c.text_base }),
+                        context: text(item.context_label())
+                            .font(ui_style(k, 12.0))
+                            .color(k.c.text_muted),
+                        games: item.games,
+                        wins: item.wins,
+                        losses: item.losses,
+                        wr_pct: item.win_rate_pct(),
+                        kd_txt: format_avg_kd(item.avg_kd),
+                        small,
+                        on_drill: None,
+                    },
+                );
+                any_small_sample |= has_small;
                 rows_card
             };
             scroll_inner = scroll_inner.child(insights_section_block(
@@ -2371,17 +2307,46 @@ fn view_match_detail(s: &AppState, rec: &RecordedMatch, k: &Kit, m: DensityMetri
         .scroll_bar(k)
 }
 
+fn format_avg_kd(avg_kd: Option<f64>) -> String {
+    avg_kd
+        .map(|v| format!("{v:.2}"))
+        .unwrap_or_else(|| "—".to_string())
+}
+
+fn insights_ledger_card<T>(
+    items: &[T],
+    expanded: bool,
+    sep_prefix: &str,
+    meta: impl Fn(&T) -> (&str, usize),
+    k: &Kit,
+    m: DensityMetrics,
+    mut make_props: impl FnMut(&T, bool) -> InsightsLedgerRowProps,
+) -> (El, bool) {
+    let show_count = if expanded {
+        items.len()
+    } else {
+        items.len().min(3)
+    };
+    let mut rows_card = super::theme::surface_card_col(k).clip_soft(0.0);
+    let mut any_small = false;
+    for (idx, item) in items.iter().take(show_count).enumerate() {
+        let (id, games) = meta(item);
+        if idx > 0 {
+            rows_card = rows_card.child(
+                divider_h(k)
+                    .key(format!("{sep_prefix}{id}"))
+                    .mx(m.cell_inset),
+            );
+        }
+        let small = games < 3;
+        any_small |= small;
+        rows_card = rows_card.child(insights_ledger_row(make_props(item, small), k, m));
+    }
+    (rows_card, any_small)
+}
+
 fn plain_header(title: &str, k: &Kit, m: DensityMetrics) -> El {
-    row()
-        .h(28.0)
-        .px(m.cell_inset)
-        .center_y()
-        .fill(k.c.layer_02)
-        .child(
-            text(title)
-                .font(ui_medium_style(k, 12.0))
-                .color(k.c.text_muted),
-        )
+    super::theme::plain_section_header(title, k, m)
 }
 
 fn team_header(title: &str, side: TeamSide, k: &Kit, m: DensityMetrics) -> El {
@@ -2454,51 +2419,12 @@ fn detail_player_row(
         s.settings.streamer_mode,
     );
 
-    let mut name_row = row().grow(1.0).min_w(200.0).gap(6.0).center_y();
-    let name_part = if proj.is_masked {
-        row()
-            .min_w(0.0)
-            .shrink()
-            .gap(5.0)
-            .center_y()
-            .child(
-                text(&proj.display_name)
-                    .min_w(0.0)
-                    .shrink()
-                    .truncate()
-                    .font(ui_style(k, 13.0))
-                    .color(k.c.text_muted),
-            )
-            .child(icon(&oc_icons::OUTLINE_EYE_SLASH, 13.0).color(k.c.text_faint))
-    } else if let Some((name, tag)) = proj.display_name.split_once('#') {
-        row()
-            .min_w(0.0)
-            .shrink()
-            .center_y()
-            .child(
-                text(name)
-                    .min_w(0.0)
-                    .shrink()
-                    .truncate()
-                    .font(ui_medium_style(k, 13.0))
-                    .color(k.c.text_base),
-            )
-            .child(
-                text(format!("#{tag}"))
-                    .font(ui_style(k, 12.0))
-                    .color(k.c.text_faint),
-            )
-    } else {
-        row().min_w(0.0).shrink().center_y().child(
-            text(&proj.display_name)
-                .min_w(0.0)
-                .shrink()
-                .truncate()
-                .font(ui_medium_style(k, 13.0))
-                .color(k.c.text_base),
-        )
-    };
-    name_row = name_row.child(name_part);
+    let mut name_row = row()
+        .grow(1.0)
+        .min_w(200.0)
+        .gap(6.0)
+        .center_y()
+        .child(super::theme::projected_name_label(&proj, 5.0, k));
     if p.is_self {
         name_row = name_row.child(text("You").font(ui_style(k, 11.0)).color(k.c.text_accent));
     }
@@ -2506,41 +2432,7 @@ fn detail_player_row(
         name_row = name_row.child(party_badge(k, group, size));
     }
 
-    let rank_cell = match p.recorded_tier {
-        Some(t) if t > 2 => {
-            let name = crate::models::tier_full_name(t);
-            let short = crate::models::tier_short_name(t);
-            row()
-                .w(110.0)
-                .gap(4.0)
-                .center_y()
-                .child(rank_icon(k, s.tier_image(t), m.tier_size, short))
-                .child(
-                    text(name)
-                        .min_w(0.0)
-                        .shrink()
-                        .truncate()
-                        .font(ui_style(k, 12.0))
-                        .color(k.c.text_base),
-                )
-        }
-        Some(_) => row()
-            .w(110.0)
-            .gap(4.0)
-            .center_y()
-            .child(rank_icon(k, s.tier_image(0), m.tier_size, "—"))
-            .child(
-                text("Unranked")
-                    .min_w(0.0)
-                    .shrink()
-                    .truncate()
-                    .font(ui_style(k, 12.0))
-                    .color(k.c.text_faint),
-            ),
-        None => el()
-            .w(110.0)
-            .child(text("—").font(ui_style(k, 12.0)).color(k.c.text_faint)),
-    };
+    let rank_cell = super::theme::rank_tier_cell(s, p.recorded_tier, k, m);
 
     let kda_str = match (p.kills, p.deaths, p.assists) {
         (Some(ki), Some(de), Some(asst)) => format!("{ki} / {de} / {asst}"),
