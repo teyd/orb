@@ -221,7 +221,15 @@ pub struct PregameMatchResponse {
     pub enemy_team_size: u32,
     #[serde(default)]
     pub enemy_team_lock_count: u32,
+    pub enemy_team: Option<PregameTeamSummary>,
     pub ally_team: Option<PregameTeam>,
+}
+
+/// Count returned slots without collecting opponent identities during agent select.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PregameTeamSummary {
+    #[serde(rename = "Players", default)]
+    pub players: Vec<serde::de::IgnoredAny>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -598,7 +606,11 @@ impl RemoteRiotClient {
         match_id: &str,
     ) -> Result<PregameMatchResponse, RiotApiError> {
         let url = format!("{}/pregame/v1/matches/{}", auth.glz_base(), match_id);
-        self.get_json(&url, auth).await
+        let pg: PregameMatchResponse = self.get_json(&url, auth).await?;
+        if super::dev_sync_logging_enabled() {
+            tracing::debug!(team_size = pg.enemy_team_size, returned_slots = ?pg.enemy_team.as_ref().map(|t| t.players.len()), "pregame opponent availability");
+        }
+        Ok(pg)
     }
 
     pub async fn get_coregame_match_id(
@@ -1973,6 +1985,25 @@ mod tests {
         assert_eq!(groups.get("p-1"), Some(&(1, 2)));
         assert_eq!(groups.get("p-2"), Some(&(1, 2)));
         assert_eq!(groups.get("p-3"), None);
+    }
+
+    #[test]
+    fn pregame_distinguishes_hidden_empty_and_populated_team() {
+        for (team, count) in [
+            (serde_json::Value::Null, None),
+            (serde_json::json!({"Players":[]}), Some(0)),
+            (
+                serde_json::json!({"Players":[{"Subject":"sample"}]}),
+                Some(1),
+            ),
+        ] {
+            let pg: PregameMatchResponse = serde_json::from_value(serde_json::json!({
+                "ID":"test", "EnemyTeamSize":5, "EnemyTeam":team
+            }))
+            .unwrap();
+            assert_eq!(pg.enemy_team.map(|t| t.players.len()), count);
+            assert_eq!(pg.enemy_team_size, 5);
+        }
     }
 
     #[test]

@@ -1757,6 +1757,7 @@ async fn run_service_loop(
                                         &mut session_tasks,
                                         &EnrichContext {
                                             remote: &remote,
+                                            local: &local,
                                             storage: &storage,
                                             auth: &auth,
                                             seasons: &seasons,
@@ -1791,6 +1792,7 @@ async fn run_service_loop(
                                         &mut session_tasks,
                                         &EnrichContext {
                                             remote: &remote,
+                                            local: &local,
                                             storage: &storage,
                                             auth: &auth,
                                             seasons: &seasons,
@@ -1981,6 +1983,7 @@ async fn run_service_loop(
                         });
                     }
                     RiotCommand::ResolveNames(puuids) => {
+                        let local = active_local.clone();
                         let Some(auth) = active_auth.clone() else {
                             continue;
                         };
@@ -2013,7 +2016,10 @@ async fn run_service_loop(
                                 &result,
                                 &cap_c,
                             );
-                            if let Ok(entries) = result {
+                            if let Ok(mut entries) = result {
+                                if let Some(local) = local {
+                                    supplement_names(&local, &unique_puuids, None, &mut entries).await;
+                                }
                                 let (resolved, dirs_ev) = storage_c
                                     .lock()
                                     .map(|mut db| {
@@ -3510,6 +3516,7 @@ async fn run_service_loop(
                                                 &mut session_tasks,
                                                 &EnrichContext {
                                                     remote: &remote,
+                                                    local,
                                                     storage: &storage,
                                                     auth,
                                                     seasons: &seasons,
@@ -3553,6 +3560,7 @@ async fn run_service_loop(
                                                 &mut session_tasks,
                                                 &EnrichContext {
                                                     remote: &remote,
+                                                    local,
                                                     storage: &storage,
                                                     auth,
                                                     seasons: &seasons,
@@ -3820,6 +3828,7 @@ fn refresh_saved_account_session(storage: &Arc<Mutex<Storage>>, puuid: &str) -> 
 }
 
 struct EnrichContext<'a> {
+    local: &'a LocalRiotClient,
     remote: &'a Arc<RemoteRiotClient>,
     storage: &'a Arc<Mutex<Storage>>,
     auth: &'a RiotSessionAuth,
@@ -3853,6 +3862,7 @@ fn dispatch_live_snapshot(
     let is_ffa = snap.is_ffa;
     push_event(ctx.events, ctx.waker, RiotEvent::MatchUpdated(snap));
     enrich_players(
+        ctx.local.clone(),
         session_tasks,
         Arc::clone(ctx.remote),
         Arc::clone(ctx.storage),
@@ -4667,6 +4677,75 @@ fn record_name_service_diagnostics(
     report
 }
 
+fn missing_names(
+    ids: &[String],
+    live: Option<&HashMap<String, Option<bool>>>,
+    entries: &[api::NameServiceEntry],
+) -> Vec<String> {
+    ids.iter()
+        .filter(|id| {
+            if let Some(flags) = live
+                && flags.get(&id.to_ascii_lowercase()) != Some(&Some(false))
+            {
+                return false;
+            }
+            !entries
+                .iter()
+                .any(|e| e.subject.eq_ignore_ascii_case(id) && e.resolved_name_parts().is_some())
+        })
+        .take(20)
+        .cloned()
+        .collect()
+}
+
+async fn supplement_names(
+    local: &LocalRiotClient,
+    ids: &[String],
+    live: Option<&HashMap<String, Option<bool>>>,
+    entries: &mut Vec<api::NameServiceEntry>,
+) {
+    let missing = missing_names(ids, live, entries);
+    if missing.is_empty() {
+        return;
+    }
+    let result = local.lookup_namesets(&missing).await;
+    if dev_sync_logging_enabled() {
+        tracing::info!(
+            live = live.is_some(),
+            requested = missing.len(),
+            resolved = result.as_ref().map_or(0, Vec::len),
+            failed = result.is_err(),
+            "local namesets fallback"
+        );
+    }
+    if let Ok(found) = result {
+        entries.retain(|e| {
+            !found
+                .iter()
+                .any(|n| n.subject.eq_ignore_ascii_case(&e.subject))
+        });
+        entries.extend(found);
+    }
+}
+
+#[test]
+fn fallback_skips_known_names_and_requires_explicit_live_visibility() {
+    let ids = ["A", "B", "C", "D"].map(String::from);
+    let flags = HashMap::from([
+        ("a".into(), Some(false)),
+        ("b".into(), Some(true)),
+        ("c".into(), Some(false)),
+    ]);
+    let entries = [api::NameServiceEntry {
+        subject: "a".into(),
+        game_name: "Nova".into(),
+        tag_line: "EU".into(),
+        display_name: String::new(),
+    }];
+    assert_eq!(missing_names(&ids, Some(&flags), &entries), ["C"]);
+    assert_eq!(missing_names(&ids, None, &entries), ["B", "C", "D"]);
+}
+
 fn save_names(
     db: &mut Storage,
     entries: &[api::NameServiceEntry],
@@ -4728,6 +4807,7 @@ fn name_refresh_preserves_privacy_until_next_roster_observation() {
 
 #[allow(clippy::too_many_arguments)]
 fn enrich_players(
+    local: LocalRiotClient,
     session_tasks: &mut tokio::task::JoinSet<()>,
     remote: Arc<RemoteRiotClient>,
     storage: Arc<Mutex<Storage>>,
@@ -4792,7 +4872,8 @@ fn enrich_players(
                     &result,
                     &dev_capture,
                 );
-                if let Ok(entries) = result {
+                if let Ok(mut entries) = result {
+                    supplement_names(&local, &puuids, Some(&privacy), &mut entries).await;
                     let (resolved_records, dirs_ev) = storage
                         .lock()
                         .map(|mut db| {
@@ -6898,6 +6979,7 @@ mod tests {
             }),
             enemy_team_size: 5,
             enemy_team_lock_count: 2,
+            enemy_team: None,
         };
         let pg_snap = build_pregame_snapshot(&pg, "p-alpha", &mmr_cache, &storage, &parties);
         assert_eq!(pg_snap.players.len(), 2);

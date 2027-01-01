@@ -65,7 +65,7 @@ All `glz`, `pd`, and `shared` endpoints require:
 ### Game Lifecycle (`https://glz-{region}-1.{shard}.a.pvp.net`)
 - `GET /session/v1/sessions/{puuid}` -> `{ loopState: "MENUS"|"PREGAME"|"INGAME", loopStateMetadata }` (`404` when `VALORANT.exe` is not running).
 - `GET /pregame/v1/players/{puuid}` -> `{ Subject, MatchID, Version }`
-- `GET /pregame/v1/matches/{preGameMatchId}` -> `AllyTeam.Players[]` (5 allies; `EnemyTeam` is `null` server-side; `EnemyTeamSize` and `EnemyTeamLockCount` are exposed).
+- `GET /pregame/v1/matches/{preGameMatchId}` returns allied players and may return a null `EnemyTeam`. Team size and lock count do not establish that player identities are available. Orb Dev logs the returned slot count separately and discards opponent details.
   - `CharacterID`, `QueueID`, `PreferredLevelBorderID`, and `SeasonalBadgeInfo.SeasonID` can be `""` (empty string) rather than valid UUIDs.
   - `PlayerIdentity`: `{ Subject, PlayerCardID, PlayerTitleID, AccountLevel, PreferredLevelBorderID, Incognito, HideAccountLevel }`.
 - `GET /core-game/v1/players/{puuid}` -> `{ Subject, MatchID, Version }`
@@ -76,7 +76,9 @@ All `glz`, `pd`, and `shared` endpoints require:
 - `GET https://shared.{shard}.a.pvp.net/content-service/v3/content` -> `Seasons[]` (`ID`, `Name`, `Type: "episode"|"act"`, `StartTime`, `EndTime`, `IsActive`).
 - `PUT https://pd.{shard}.a.pvp.net/name-service/v2/players`
   - Body: `["puuid1", "puuid2", ...]` -> Response: `[{ DisplayName, Subject, GameName, TagLine }]`.
-  - Resolves real Riot IDs even when `Incognito == true` (Orb masks `Incognito` names in UI when Streamer Mode is enabled, while still tracking PUUID rename history locally).
+  - HTTP 200 can include blank names for Incognito players. Keep existing aliases and retry missing names after the match.
+- Local Riot Client `POST /player-account/lookup/v2/namesets-for-puuids` accepts `{"puuids":["..."]}` and returns `namesets[].alias.{gameName,tagLine}`. Verified against the active account with `cargo test --lib live_namesets_matches_active_alias -- --ignored`. This check requires a signed-in client and prints no identity fields.
+  - After a successful but incomplete name service response, Orb checks up to 20 missing public live IDs or recorded IDs once. It ignores unrequested, duplicate, incomplete or errored rows.
 - `GET https://pd.{shard}.a.pvp.net/mmr/v1/players/{puuid}`
   - `QueueSkills.competitive.SeasonalInfoBySeasonID[seasonId]`: `CompetitiveTier`, `RankedRating`, `LeaderboardRank`, `NumberOfWins`, `NumberOfGames`, `WinsByTier`.
   - Treat `QueueSkills.competitive`, `SeasonalInfoBySeasonID`, `WinsByTier`, and `LatestCompetitiveUpdate` as optional/nullable.

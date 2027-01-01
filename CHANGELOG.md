@@ -2,6 +2,7 @@
 
 ### improvements
 
+- Orb checks the local Riot Client for missing public player names and unresolved names in recorded matches.
 - Agent select shows a question mark before a pick, a gray overlay for a tentative pick and the full-color portrait after lock-in.
 
 ### fixes

@@ -236,10 +236,52 @@ pub struct LocalEntitlements {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct LocalAlias {
-    #[serde(default)]
+    #[serde(default, alias = "gameName")]
     pub game_name: String,
-    #[serde(default)]
+    #[serde(default, alias = "tagLine")]
     pub tag_line: String,
+}
+
+#[derive(Deserialize)]
+struct Namesets {
+    namesets: Vec<Nameset>,
+}
+
+#[derive(Deserialize)]
+struct Nameset {
+    puuid: String,
+    error: Option<String>,
+    alias: Option<LocalAlias>,
+}
+
+impl Namesets {
+    fn resolve(self, requested: &[String]) -> Vec<super::api::NameServiceEntry> {
+        requested
+            .iter()
+            .filter_map(|id| {
+                let mut rows = self
+                    .namesets
+                    .iter()
+                    .filter(|row| row.puuid.eq_ignore_ascii_case(id));
+                let row = rows.next()?;
+                if rows.next().is_some() || row.error.as_deref().is_some_and(|e| !e.is_empty()) {
+                    return None;
+                }
+                let alias = row.alias.as_ref()?;
+                let game = alias.game_name.trim();
+                let tag = alias.tag_line.trim();
+                if game.is_empty() || tag.is_empty() || id.is_empty() {
+                    return None;
+                }
+                Some(super::api::NameServiceEntry {
+                    subject: id.clone(),
+                    game_name: game.into(),
+                    tag_line: tag.into(),
+                    display_name: String::new(),
+                })
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -523,6 +565,7 @@ pub fn parse_valorant_private_presence(b64: &str) -> Option<ParsedPresence> {
 }
 
 /// Dedicated HTTP client strictly for `https://127.0.0.1:{port}` (self-signed Riot Client TLS).
+#[derive(Clone)]
 pub struct LocalRiotClient {
     http: Client,
     lockfile: LockfileData,
@@ -584,6 +627,27 @@ impl LocalRiotClient {
 
     pub async fn fetch_active_alias(&self) -> Result<LocalAlias, LocalError> {
         self.get_json("/player-account/aliases/v1/active").await
+    }
+
+    pub(super) async fn lookup_namesets(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<super::api::NameServiceEntry>, LocalError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let response = self
+            .req(
+                Method::POST,
+                "/player-account/lookup/v2/namesets-for-puuids",
+            )
+            .json(&serde_json::json!({"puuids": ids}))
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(LocalError::Status(response.status().as_u16()));
+        }
+        Ok(response.json::<Namesets>().await?.resolve(ids))
     }
 
     pub async fn fetch_presences(&self) -> Result<PresencesResponse, LocalError> {
@@ -876,6 +940,36 @@ pub async fn connect_local_ws(lockfile: &LockfileData) -> Result<LocalWsStream, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires a signed-in Riot Client"]
+    async fn live_namesets_matches_active_alias() -> Result<(), LocalError> {
+        let client = LocalRiotClient::new(LockfileData::read_default()?)?;
+        let own = client.fetch_entitlements().await?.subject;
+        let alias = client.fetch_active_alias().await?;
+        let rows = client.lookup_namesets(&[own]).await?;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].game_name == alias.game_name && rows[0].tag_line == alias.tag_line);
+        Ok(())
+    }
+
+    #[test]
+    fn namesets_require_a_unique_requested_complete_alias() {
+        let rows: Namesets = serde_json::from_value(serde_json::json!({"namesets":[
+            {"puuid":"other","alias":{"gameName":"Unknown","tagLine":"EU"}},
+            {"puuid":"a","alias":null},
+            {"puuid":"B","alias":{"gameName":" Nova ","tagLine":"EU"}},
+            {"puuid":"c","alias":{"gameName":"Empty","tagLine":""}},
+            {"puuid":"d","error":"missing","alias":{"gameName":"Bad","tagLine":"EU"}},
+            {"puuid":"e","alias":{"gameName":"Duplicate","tagLine":"EU"}},
+            {"puuid":"E","alias":null}
+        ]}))
+        .unwrap();
+        let found = rows.resolve(&["a", "b", "c", "d", "e", "f"].map(String::from));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].subject, "b");
+        assert_eq!(found[0].resolved_name_parts(), Some(("Nova", "EU")));
+    }
 
     #[test]
     fn parses_lockfile_and_shooter_log() {
