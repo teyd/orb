@@ -50,6 +50,7 @@ fn make_match(
         started_at,
         finalized: outcome != MatchOutcome::Unknown,
         players,
+        ..Default::default()
     }
 }
 

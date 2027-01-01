@@ -116,6 +116,7 @@ fn sample_match(
                 party_id: Some("p1".into()),
             },
         ],
+        ..Default::default()
     }
 }
 
