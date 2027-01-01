@@ -1,6 +1,6 @@
 [package]
 name = "orb-pack"
-version = "0.9.8"
+version = "0.9.9"
 edition = "2024"
 license = "MIT"
 description = "Release packaging and manifest verification tool for Orb"

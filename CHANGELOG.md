@@ -1,21 +1,25 @@
 ## Unreleased
 
+## Orb 0.9.9
+
 ### new
 
-- **Type-to-Snap filter autocomplete & 1-click Quick Filters:** Typing partial words or numbers in Match History (`asc`, `jet`, `20`, `duo`) now suggests typed pill completions with live match counts (`+ Map: Ascent 14`, `+ My Agent: Jett 11`, `+ Enemy: Jett`, `+ Kills >= 20`) that snap directly into filter chips, alongside 6 zero-typing Quick Filters (`Today`, `Ranked`, `Wins`, `With Stack`, `Close Games`, `Flagged`) and live per-option match counts inside `+ Filter`.
-- **Filter by Act / Season & Custom Dates:** Filter Match History by VALORANT Act/Season (with live match counts in `+ Filter → Act / Season` and Type-to-Snap) or by custom dates and date ranges (`2026-12-15`, `15.12.2026`, `2026-12-01..2026-12-20`, `since 2026-12-01`, `2026-12`) in both `+ Filter → Date range` and the main search bar.
+- Match History suggests filters as you type. Pick a suggestion or use quick filters for wins, ranked games, flagged players and more.
+- Filter matches by Act, month or custom dates. The filter menu shows how many matches each option would include.
+- Remove saved accounts from Account Manager.
 
 ### improvements
 
-- Streamer Mode hides Incognito names during agent select and play. Completed matches show available Riot IDs immediately, including in search and Insights.
-- Player searches now match Unicode case variants and equivalent accent spellings.
-- Match history, player lookups and chat use background database work. The chat archive can load older messages without shifting the current page.
-- **Account Manager reliability & remove button:** Preserve Riot Client's 30-day trusted device cookie (`rso-authenticator.tdid`) when adding or switching accounts, continuously capture Riot's hourly rotating refresh tokens while playing, prevent transient Riot Client startup errors from clearing saved sessions, and add a remove button for saved accounts.
+- Streamer Mode hides Incognito names during agent select and play. Completed matches show available Riot IDs in search, match details and Insights.
+- Player searches recognize Unicode case variants and equivalent accent spellings.
+- Match history, player lookups and chat now load in the background. Load older chat messages without losing your place.
+- Match History shows the active sort order alongside your filters.
 
 ### fixes
 
-- Replaced rosters no longer leave stale players in search and Insights. Orb repairs existing entries during the database upgrade.
-- Chat messages without a Riot message ID no longer overwrite different messages of the same length sent at the same time.
+- Account switching preserves trusted-device sessions and handles temporary Riot Client startup errors.
+- Orb repairs outdated rosters so removed players no longer appear in match searches and Insights.
+- Different chat messages of the same length sent at the same time no longer overwrite each other when Riot omits the message ID.
 
 ## Orb 0.9.8
 
