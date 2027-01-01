@@ -87,11 +87,11 @@ pub fn view_blocklist(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             ),
         );
 
-    let q = s.block_search.text.trim().to_ascii_lowercase();
+    let q = crate::fold_search(s.block_search.text.trim());
     let filtered: Vec<&BlockedPlayer> = s
         .blocked_players
         .iter()
-        .filter(|b| q.is_empty() || b.riot_id().to_ascii_lowercase().contains(&q))
+        .filter(|b| q.is_empty() || crate::fold_search(&b.riot_id()).contains(&q))
         .collect();
 
     let body = if s.blocked_players.is_empty() && s.blocklist_status.failed() {

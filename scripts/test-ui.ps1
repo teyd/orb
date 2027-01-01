@@ -26,6 +26,9 @@ function Test-OrbScene {
     if ($Without -and ($tree.elements.text -match $Without -or $tree.elements.key -match $Without)) {
         throw "$name contains unexpected content matching $Without"
     }
+    if ($Scene -in 'match_history_detail','ingame_names' -and !$Script -and !($tree.elements.text -match 'HiddenPro')) {
+        throw 'Expected the known Riot ID in the unmasked scene.'
+    }
     if ($Script -eq 'history' -and (!($tree.elements.key -like 'rec-match-*') -or
         $tree.elements.text -notcontains 'Win' -or $tree.elements.text -notcontains 'Competitive')) {
         throw 'Expected ranked wins to produce two filters and a non-empty history.'
@@ -50,6 +53,8 @@ try {
     $env:ORB_DEV = 'scene'
     $out = (New-Item -ItemType Directory "artifacts/ui/$([guid]::NewGuid())").FullName
     Test-OrbScene ingame @('orb-sidebar','roster-p-2','roster-self-1') -Without 'HiddenPro'
+    Test-OrbScene ingame_names @('orb-sidebar','roster-p-2')
+    Test-OrbScene chat_no_query @('orb-sidebar')
     Test-OrbScene ingame_blocked @('roster-unblock-p-2','roster-block-p-3') -Without 'HiddenPro|roster-(un)?block-self-1'
     Test-OrbScene ingame_blocked @('confirm-block-p-2','cancel-block-p-2') -Script roster-unblock -Without 'HiddenPro'
     Test-OrbScene pregame @('confirm-block-p-2','cancel-block-p-2') -Script roster-block -Without 'HiddenPro'
@@ -62,6 +67,7 @@ try {
     Test-OrbScene sync_failure @('whisper-panel') -Without '^Refresh$'
     Test-OrbScene match_history @('history-value-0','search-history-picker') -Script history-edit
     Test-OrbScene match_history @('load-view-0','sort-Kd') -Script history-views
+    Test-OrbScene match_history_detail @('orb-sidebar')
     Test-OrbScene match_history_detail @('search-history','filter-chip-0','filter-chip-1') -Script history -Without 'HiddenPro'
     Test-OrbScene ingame @('orb-sidebar','roster-p-2','roster-self-1') -Without 'HiddenPro' -Scale 2
 } finally {

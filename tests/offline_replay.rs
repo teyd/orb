@@ -384,7 +384,7 @@ fn history_query_replay() {
         else {
             panic!("expected a history query")
         };
-        assert!(streamer_mode);
+        assert!(!streamer_mode);
         let (stats, matches) = db
             .query_match_history(&query, streamer_mode, 1_735_500_000)
             .unwrap();

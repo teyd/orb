@@ -671,7 +671,7 @@ fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
                 .key("header-update-btn"),
         );
     }
-    if s.settings.streamer_mode {
+    if s.masks_current_view() {
         right = right.child(
             row()
                 .key("header-streamer-pill")

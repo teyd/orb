@@ -474,6 +474,9 @@ fn join_summary(items: &[String]) -> String {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MatchFilterQuery {
+    /// Runtime context only. Saved views must never retain a live match ID.
+    #[serde(skip)]
+    pub active_match_id: Option<String>,
     pub rules: Vec<FilterRule>,
     pub quick_text: String,
     #[serde(default)]
@@ -915,9 +918,20 @@ pub(crate) fn relax_history_rule(
     })
 }
 
+impl MatchFilterQuery {
+    pub fn masks_match(&self, enabled: bool, id: &str) -> bool {
+        enabled
+            && self
+                .active_match_id
+                .as_deref()
+                .is_none_or(|active| active == id)
+    }
+}
+
 impl Default for MatchFilterQuery {
     fn default() -> Self {
         Self {
+            active_match_id: None,
             rules: Vec::new(),
             quick_text: String::new(),
             sort: HistorySort::default(),
@@ -3198,13 +3212,13 @@ pub fn strip_trailing_query_token(input: &str) -> String {
 
 /// Produce schema-driven, typed pill completions for the trailing token the user is typing
 /// (e.g. `"asc"` -> `[Map: Ascent · 14]`, `"jet"` -> `[My Agent: Jett · 11]` / `[Enemy: Jett]`,
-/// `"20"` -> `[Kills >= 20]` / `[Deaths <= 20]` / `[RR >= +20]`), strictly respecting `streamer_mode`.
+/// `"20"` -> `[Kills >= 20]` / `[Deaths <= 20]` / `[RR >= +20]`), respecting live match privacy.
 pub fn suggest_typed_completions(
     input: &str,
     domains: &HistoryDomains,
     catalog: &StaticCatalog,
     matches: &[RecordedMatch],
-    streamer_mode: bool,
+    masks_match: impl Fn(&str) -> bool,
 ) -> Vec<TypedCompletion> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -3215,7 +3229,7 @@ pub fn suggest_typed_completions(
         return Vec::new();
     };
     let last_clean = strip_edge_punctuation(last_raw);
-    let low = last_clean.to_ascii_lowercase();
+    let low = crate::fold_search(last_clean);
     if low.len() < 2 && !low.chars().all(|c| c.is_ascii_digit()) {
         return Vec::new();
     }
@@ -3573,13 +3587,13 @@ pub fn suggest_typed_completions(
     let mut seen_players = std::collections::HashSet::new();
     for m in matches {
         for p in &m.players {
-            if p.is_self || (streamer_mode && p.incognito != Some(false)) {
+            if p.is_self || (masks_match(&m.match_id) && p.incognito != Some(false)) {
                 continue;
             }
             let Some(rid) = p.riot_id.as_deref().filter(|s| !s.is_empty()) else {
                 continue;
             };
-            let rid_low = rid.to_ascii_lowercase();
+            let rid_low = crate::fold_search(rid);
             if rid_low.starts_with(&low) && seen_players.insert(rid_low) {
                 out.push(TypedCompletion {
                     key: format!("snap-player-{rid}"),
@@ -3615,12 +3629,12 @@ pub struct SearchSuggestion {
 }
 
 /// Generate English-only autocomplete & personalized suggestions from the user's own Match History
-/// and dynamic `StaticCatalog` (maps & agents), strictly respecting `streamer_mode`.
+/// and dynamic `StaticCatalog` (maps & agents), respecting live match privacy.
 pub fn suggest_history_queries(
     input: &str,
     matches: &[RecordedMatch],
     catalog: &StaticCatalog,
-    streamer_mode: bool,
+    masks_match: impl Fn(&str) -> bool,
 ) -> Vec<SearchSuggestion> {
     let trimmed = input.trim();
     let maps = build_map_dictionary(catalog);
@@ -3649,7 +3663,7 @@ pub fn suggest_history_queries(
                 if p.is_self || !team_is_ally(p.team, m.self_team, m.is_ffa) {
                     continue;
                 }
-                if streamer_mode && p.incognito.unwrap_or(true) {
+                if masks_match(&m.match_id) && p.incognito.unwrap_or(true) {
                     continue;
                 }
                 if let Some(rid) = p.riot_id.as_deref().filter(|s| !s.is_empty()) {
@@ -3912,7 +3926,7 @@ impl SqlBuilder {
 fn escape_like(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('%');
-    for ch in s.to_ascii_lowercase().chars() {
+    for ch in crate::fold_search(s).chars() {
         if matches!(ch, '%' | '_' | '\\') {
             out.push('\\');
         }
@@ -3930,6 +3944,17 @@ pub fn compile_match_filter(
     now_ts: i64,
 ) -> CompiledSql {
     let mut b = SqlBuilder::new();
+    let privacy_clause = |b: &mut SqlBuilder| {
+        if !streamer_mode {
+            return String::new();
+        }
+        if let Some(id) = &query.active_match_id {
+            let param = b.bind(id.clone());
+            format!("AND (rmp.match_id <> {param} OR rmp.incognito = 0)")
+        } else {
+            "AND rmp.incognito = 0".into()
+        }
+    };
 
     for rule in &query.rules {
         match rule {
@@ -4026,7 +4051,7 @@ pub fn compile_match_filter(
                 let mut sub = Vec::new();
                 for acc in accounts {
                     let pat = b.bind(escape_like(acc));
-                    sub.push(format!("lower(m.self_riot_id) LIKE {pat} ESCAPE '\\'"));
+                    sub.push(format!("orb_fold(m.self_riot_id) LIKE {pat} ESCAPE '\\'"));
                 }
                 let joined = sub.join(" OR ");
                 match op {
@@ -4079,23 +4104,19 @@ pub fn compile_match_filter(
                     PlayerRelation::AgainstEnemy => "AND rmp.is_ally = 0 AND rmp.is_self = 0",
                     PlayerRelation::Any => "AND rmp.is_self = 0",
                 };
-                let privacy_cond = if streamer_mode {
-                    "AND rmp.incognito = 0"
-                } else {
-                    ""
-                };
+                let privacy_cond = privacy_clause(&mut b);
                 b.push(format!(
                     "(m.match_id, m.self_puuid) IN (
                         SELECT rmp.match_id, rmp.self_puuid FROM recorded_match_players rmp
                         WHERE rmp.role = 'Player' {rel_cond} {privacy_cond}
-                          AND (rmp.riot_id LIKE {pat} ESCAPE '\\' OR rmp.player_puuid LIKE {pat} ESCAPE '\\')
+                          AND (orb_fold(rmp.riot_id) LIKE {pat} ESCAPE '\\' OR rmp.player_puuid LIKE {pat} ESCAPE '\\')
                         UNION
                         SELECT rmp.match_id, rmp.self_puuid FROM recorded_match_players rmp
                         WHERE rmp.role = 'Player' {rel_cond} {privacy_cond}
                           AND rmp.player_puuid IN (
-                              SELECT lower(puuid) FROM players WHERE game_name || '#' || tag_line LIKE {pat} ESCAPE '\\'
+                              SELECT lower(puuid) FROM players WHERE orb_fold(game_name || '#' || tag_line) LIKE {pat} ESCAPE '\\'
                               UNION ALL
-                              SELECT lower(puuid) FROM riot_id_history WHERE game_name || '#' || tag_line LIKE {pat} ESCAPE '\\'
+                              SELECT lower(puuid) FROM riot_id_history WHERE orb_fold(game_name || '#' || tag_line) LIKE {pat} ESCAPE '\\'
                           )
                     )"
                 ));
@@ -4201,26 +4222,25 @@ pub fn compile_match_filter(
 
     if !query.quick_text.trim().is_empty() {
         let pat = b.bind(escape_like(query.quick_text.trim()));
-        let privacy_cond = if streamer_mode {
-            "AND rmp.incognito = 0"
-        } else {
-            ""
-        };
+        let privacy_cond = privacy_clause(&mut b);
         b.push(format!(
             "(lower(m.map_id) LIKE {pat} ESCAPE '\\' \
-              OR lower(m.self_riot_id) LIKE {pat} ESCAPE '\\' \
+              OR orb_fold(m.self_riot_id) LIKE {pat} ESCAPE '\\' \
               OR lower(m.server_label) LIKE {pat} ESCAPE '\\' \
               OR (m.match_id,m.self_puuid) IN (
                   SELECT rmp.match_id, rmp.self_puuid FROM recorded_match_players rmp
                   WHERE rmp.role = 'Player' {privacy_cond}
-                    AND (rmp.riot_id LIKE {pat} ESCAPE '\\'
+                    AND (orb_fold(rmp.riot_id) LIKE {pat} ESCAPE '\\'
                          OR rmp.player_puuid LIKE {pat} ESCAPE '\\')
                   UNION
                   SELECT rmp.match_id, rmp.self_puuid FROM recorded_match_players rmp
                   WHERE rmp.role = 'Player' {privacy_cond}
                     AND rmp.player_puuid IN (
-                        SELECT h.puuid FROM riot_id_history h
-                        WHERE h.game_name || '#' || h.tag_line LIKE {pat} ESCAPE '\\'
+                        SELECT lower(puuid) FROM players
+                        WHERE orb_fold(game_name || '#' || tag_line) LIKE {pat} ESCAPE '\\'
+                        UNION ALL
+                        SELECT lower(h.puuid) FROM riot_id_history h
+                        WHERE orb_fold(h.game_name || '#' || h.tag_line) LIKE {pat} ESCAPE '\\'
                     )
               ))"
         ));
@@ -4418,7 +4438,11 @@ pub fn compute_insights_in_memory(
             }
             let key = p.puuid.to_ascii_lowercase();
             let riot_id = p.riot_id.as_deref().unwrap_or("").trim();
-            let masked = riot_id.is_empty() || p.incognito != Some(false);
+            let masked = query.masks_match(streamer_mode, &m.match_id)
+                && (riot_id.is_empty() || p.incognito != Some(false));
+            if masked && query.active_match_id.is_some() {
+                continue;
+            }
             let e = mate_acc.entry(key).or_insert_with(|| MateAcc {
                 latest_ts: i64::MIN,
                 name: String::new(),
@@ -4538,6 +4562,7 @@ fn matches_in_memory(
     streamer_mode: bool,
     now_ts: i64,
 ) -> bool {
+    let mask_names = query.masks_match(streamer_mode, &rec.match_id);
     for rule in &query.rules {
         let pass = match rule {
             FilterRule::Date(DateFilter::LastDays(d)) => {
@@ -4620,8 +4645,8 @@ fn matches_in_memory(
                 if accounts.is_empty() {
                     true
                 } else {
-                    let a = rec.self_riot_id.to_ascii_lowercase();
-                    let hit = accounts.iter().any(|x| a.contains(&x.to_ascii_lowercase()));
+                    let a = crate::fold_search(&rec.self_riot_id);
+                    let hit = accounts.iter().any(|x| a.contains(&crate::fold_search(x)));
                     if *op == SetOp::IsAnyOf { hit } else { !hit }
                 }
             }
@@ -4663,7 +4688,7 @@ fn matches_in_memory(
                 }
             }
             FilterRule::Player { relation, query } => {
-                let q = query.trim().to_ascii_lowercase();
+                let q = crate::fold_search(query.trim());
                 if q.is_empty() {
                     true
                 } else {
@@ -4671,7 +4696,7 @@ fn matches_in_memory(
                         if p.is_self || p.role != ParticipantRole::Player {
                             return false;
                         }
-                        if streamer_mode && p.incognito != Some(false) {
+                        if mask_names && p.incognito != Some(false) {
                             return false;
                         }
                         let is_ally = team_is_ally(p.team, rec.self_team, rec.is_ffa);
@@ -4681,12 +4706,7 @@ fn matches_in_memory(
                             PlayerRelation::Any => true,
                         };
                         rel_ok
-                            && (p
-                                .riot_id
-                                .as_deref()
-                                .unwrap_or("")
-                                .to_ascii_lowercase()
-                                .contains(&q)
+                            && (crate::fold_search(p.riot_id.as_deref().unwrap_or("")).contains(&q)
                                 || p.puuid.to_ascii_lowercase().contains(&q))
                     })
                 }
@@ -4768,7 +4788,7 @@ fn matches_in_memory(
     }
 
     if !query.quick_text.trim().is_empty() {
-        let q = query.quick_text.trim().to_ascii_lowercase();
+        let q = crate::fold_search(query.quick_text.trim());
         let map_name = catalog
             .maps_by_url
             .get(&rec.map_id.to_ascii_lowercase())
@@ -4776,17 +4796,12 @@ fn matches_in_memory(
             .unwrap_or_else(|| rec.map_id.to_ascii_lowercase());
         let hit = rec.map_id.to_ascii_lowercase().contains(&q)
             || map_name.contains(&q)
-            || rec.self_riot_id.to_ascii_lowercase().contains(&q)
+            || crate::fold_search(&rec.self_riot_id).contains(&q)
             || rec.server_label.to_ascii_lowercase().contains(&q)
             || rec.players.iter().any(|p| {
                 p.role == ParticipantRole::Player
-                    && !(streamer_mode && p.incognito != Some(false))
-                    && (p
-                        .riot_id
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .contains(&q)
+                    && !(mask_names && p.incognito != Some(false))
+                    && (crate::fold_search(p.riot_id.as_deref().unwrap_or("")).contains(&q)
                         || p.puuid.to_ascii_lowercase().contains(&q))
             });
         if !hit {
@@ -4877,6 +4892,7 @@ mod tests {
     #[test]
     fn compiles_parameterized_sql_without_injection() {
         let query = MatchFilterQuery {
+            active_match_id: None,
             rules: vec![
                 FilterRule::Player {
                     relation: PlayerRelation::AgainstEnemy,
@@ -4984,14 +5000,14 @@ mod tests {
             count: 14,
         });
 
-        let map_snaps = suggest_typed_completions("asc", &domains, &catalog, &[], true);
+        let map_snaps = suggest_typed_completions("asc", &domains, &catalog, &[], |_| true);
         assert!(
             map_snaps
                 .iter()
                 .any(|c| c.prefix == "Map" && c.label == "Ascent" && c.count == Some(14))
         );
 
-        let act_snaps = suggest_typed_completions("act", &domains, &catalog, &[], true);
+        let act_snaps = suggest_typed_completions("act", &domains, &catalog, &[], |_| true);
         assert!(
             act_snaps
                 .iter()
@@ -5015,7 +5031,7 @@ mod tests {
             Some(DateFilter::Range { label, .. }) if label == "2026-12"
         ));
 
-        let agent_snaps = suggest_typed_completions("jet", &domains, &catalog, &[], true);
+        let agent_snaps = suggest_typed_completions("jet", &domains, &catalog, &[], |_| true);
         assert!(
             agent_snaps
                 .iter()
@@ -5027,7 +5043,7 @@ mod tests {
                 .any(|c| c.prefix == "Enemy" && c.label == "Jett")
         );
 
-        let num_snaps = suggest_typed_completions("20", &domains, &catalog, &[], true);
+        let num_snaps = suggest_typed_completions("20", &domains, &catalog, &[], |_| true);
         assert!(
             num_snaps
                 .iter()
@@ -5162,7 +5178,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let sugs = suggest_history_queries("", &matches, &catalog, true);
+        let sugs = suggest_history_queries("", &matches, &catalog, |_| true);
         assert!(sugs.iter().any(|s| s.query == "ranked wins on Bind"));
         let ranked_count = sugs
             .iter()

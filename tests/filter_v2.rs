@@ -122,6 +122,7 @@ fn filter_types_and_query_serde_json_roundtrip() {
     assert_eq!(HistorySort::Rr.label(), "Highest RR");
 
     let query = MatchFilterQuery {
+        active_match_id: None,
         rules: vec![
             FilterRule::Date(DateFilter::LastDays(7)),
             FilterRule::Date(DateFilter::After(1_700_000_000)),
@@ -809,4 +810,51 @@ fn player_puuid_alias_and_streamer_mode_masking() {
     );
     assert_sql_memory_parity(&db, std::slice::from_ref(&m_main), &q_quick, true);
     assert_sql_memory_parity(&db, std::slice::from_ref(&m_main), &q_quick, false);
+}
+
+#[test]
+fn active_privacy_does_not_hide_previous_encounters_or_change_raw_names() {
+    let mut db = Storage::open_in_memory().unwrap();
+    let mut matches = Vec::new();
+    for (id, ts) in [("older", NOW_TS - 60), ("active", NOW_TS)] {
+        let rec = make_match(
+            id,
+            "me",
+            ts,
+            "EU",
+            MatchOutcome::Win,
+            Some(4),
+            Some(2),
+            None,
+            None,
+            vec![make_player(
+                "other",
+                Some("StraßeÉЖ#EU"),
+                Some(true),
+                TeamSide::Blue,
+                false,
+                ParticipantRole::Player,
+                "sage",
+                None,
+            )],
+        );
+        db.upsert_recorded_match(&rec).unwrap();
+        matches.push(rec);
+    }
+    for text in ["STRASSEÉж", "strasseE\u{301}Ж", "other"] {
+        let q = MatchFilterQuery {
+            active_match_id: Some("active".into()),
+            quick_text: text.into(),
+            ..Default::default()
+        };
+        assert_sql_memory_parity(&db, &matches, &q, true);
+        let (_, visible) = db.query_match_history(&q, true, NOW_TS).unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].match_id, "older");
+        assert_eq!(
+            db.query_match_history(&q, false, NOW_TS).unwrap().1.len(),
+            2
+        );
+        assert!(!serde_json::to_string(&q).unwrap().contains("active"));
+    }
 }

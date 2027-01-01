@@ -25,7 +25,7 @@ The sidebar sits directly on the canvas. Apply the following chain to the conten
 At 1280 x 800 client size the sidebar spans 184 and the panel starts at (184, 8), measuring 1088 x 784.
 Use 160 below 1120 width and a 56-wide icon rail below 1024. Give rail buttons accessible names and tooltips.
 Place 16px icons 8px before labels, inset navigation 8px and anchor Settings at the bottom. Mark selection with a quiet rounded fill.
-Pin a 48px header inside the panel on every route. Keep phase and Streamer Mode visible. Collapse server, queue then map into a details popover.
+Pin a 48px header inside the panel on every route. Show the phase and indicate Streamer Mode when masking is active. Collapse server, queue then map into a details popover.
 Phase opens Live Match. Streamer Mode opens its setting. Restore each route's scroll, query, sort and focus.
 
 ```text
@@ -181,7 +181,7 @@ Distinguish “Players appear here after your first match”, “No flagged play
 Derive a single presentation model before building rows, search indexes, accessibility names, clipboard actions, menus or notifications. Recheck at action time.
 
 - Streamer Mode defaults **On**. For Incognito or unresolved privacy, show the agent alias or “Hidden” in muted text followed by a small `OUTLINE_EYE_SLASH` from the theme. Use “Streamer Mode · Identity hidden” for tooltip and accessible description. No pill. Leave other IDs visible.
-- Apply active restrictions across all views by PUUID, then use the latest known policy. Keep stats and a generic flag. Allow toggling membership but hide notes, note editing, real names, earlier identities, copy and external links. Exclude hidden values from search, sorting, accessibility and logs. Withhold level whenever disclosure is hidden or unknown.
+- Apply restrictions only during agent select and play, scoped to the current match ID. Completed matches, player directories and archived conversations show known names even when a previous encounter was Incognito. Keep stats and a generic flag. Allow toggling membership but hide notes, note editing, real names, earlier identities, copy and external links. Exclude hidden values from search, sorting, accessibility and logs. Withhold level whenever disclosure is hidden or unknown.
 - Switching On immediately dismisses identifying popovers, invalidates visible projections and clears sensitive queries. Previously copied text and opened browser pages cannot be recalled. Switching Off explains that real IDs may be shown. Rename tracking is independent and can persist observed aliases locally while masked.
 - With Dodge List disabled remove route, filters, flags, inspector section, actions and notifications. Redirect an active list to Live Match. With tracking disabled stop recording alias changes, hide timelines, counts and prior-name search, retain current identity for encountered players. Both switches preserve existing saved records. Explain retention beside each switch.
 - Optional Windows notification on first detected flagged player per game, including late joins. Deduplicate per subject across select and core IDs using the local match lifecycle. Coalesce simultaneous alerts into “2 flagged players in this match”. Use count-only text even with privacy off. Never include a note, ID or PUUID in payloads. Activation opens Live Match without changing privacy. Cancel pending alerts on exit or disable. In-app flags survive OS suppression.

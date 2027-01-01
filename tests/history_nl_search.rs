@@ -188,7 +188,7 @@ fn suggestions_derive_from_history_and_respect_streamer_mode() {
     ];
 
     // With Streamer Mode ON, incognito teammate must NOT appear in suggestions!
-    let sugs_private = suggest_history_queries("", &matches, &cat, true);
+    let sugs_private = suggest_history_queries("", &matches, &cat, |_| true);
     assert!(
         sugs_private
             .iter()
@@ -205,11 +205,11 @@ fn suggestions_derive_from_history_and_respect_streamer_mode() {
     );
 
     // With Streamer Mode OFF, frequent teammate is suggested!
-    let sugs_open = suggest_history_queries("", &matches, &cat, false);
+    let sugs_open = suggest_history_queries("", &matches, &cat, |_| false);
     assert!(sugs_open.iter().any(|s| s.query == "with SecretDuo#EUW"));
 
     // Live autocomplete with typo tolerance: "ranked wins on Hvaen" -> suggests Haven
-    let ac = suggest_history_queries("ranked wins on Hvaen", &matches, &cat, true);
+    let ac = suggest_history_queries("ranked wins on Hvaen", &matches, &cat, |_| true);
     assert!(ac.iter().any(|s| s.query == "ranked wins on Haven"));
 }
 

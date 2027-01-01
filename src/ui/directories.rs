@@ -9,11 +9,11 @@ use crate::ui::theme::{
 };
 
 pub fn view_dodge_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
-    let query = s.search_edit.text.trim().to_ascii_lowercase();
+    let query = crate::fold_search(s.search_edit.text.trim());
     let filtered: Vec<&PlayerRecord> = s
         .dodged_players
         .iter()
-        .filter(|rec| matches_search(rec, &query, s.settings.streamer_mode, true))
+        .filter(|rec| matches_search(rec, &query, true))
         .collect();
 
     let mut list = col()
@@ -99,7 +99,7 @@ pub fn view_dodge_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 }
 
 pub fn view_players_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
-    let query = s.search_edit.text.trim().to_ascii_lowercase();
+    let query = crate::fold_search(s.search_edit.text.trim());
     let filtered: Vec<&PlayerRecord> = s
         .all_players
         .iter()
@@ -107,7 +107,7 @@ pub fn view_players_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             if s.players_renamed_only && rec.previous_aliases.is_empty() {
                 return false;
             }
-            matches_search(rec, &query, s.settings.streamer_mode, false)
+            matches_search(rec, &query, false)
         })
         .collect();
 
@@ -213,7 +213,7 @@ fn dodge_row(s: &AppState, rec: &PlayerRecord, k: &Kit, m: DensityMetrics) -> El
         Some(rec.last_incognito),
         None,
         Some(true),
-        s.settings.streamer_mode,
+        false,
     );
     let note = if proj.can_show_note {
         rec.dodge
@@ -290,7 +290,7 @@ fn history_row(s: &AppState, rec: &PlayerRecord, k: &Kit, m: DensityMetrics) -> 
         Some(rec.last_incognito),
         None,
         Some(true),
-        s.settings.streamer_mode,
+        false,
     );
     let prev_count = if s.settings.rename_history_enabled && proj.can_show_aliases {
         match rec.previous_aliases.len() {
@@ -341,31 +341,23 @@ fn history_row(s: &AppState, rec: &PlayerRecord, k: &Kit, m: DensityMetrics) -> 
         )
 }
 
-fn matches_search(
-    rec: &PlayerRecord,
-    query: &str,
-    streamer_mode: bool,
-    include_notes: bool,
-) -> bool {
+fn matches_search(rec: &PlayerRecord, query: &str, include_notes: bool) -> bool {
     if query.is_empty() {
         return true;
     }
-    if streamer_mode && rec.last_incognito {
-        return false;
-    }
-    if rec.riot_id().to_ascii_lowercase().contains(query) {
+    if crate::fold_search(&rec.riot_id()).contains(query) {
         return true;
     }
     if rec
         .previous_aliases
         .iter()
-        .any(|a| a.riot_id().to_ascii_lowercase().contains(query))
+        .any(|a| crate::fold_search(&a.riot_id()).contains(query))
     {
         return true;
     }
     if include_notes
         && let Some(d) = &rec.dodge
-        && d.note.to_ascii_lowercase().contains(query)
+        && crate::fold_search(&d.note).contains(query)
     {
         return true;
     }

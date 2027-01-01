@@ -1910,14 +1910,17 @@ impl Storage {
         let mut mate_stmt = self.conn.prepare(&format!(
             "SELECT
                 rmp.player_puuid,
-                rmp.riot_id,
+                COALESCE(NULLIF(rmp.riot_id, ''), (
+                    SELECT p.game_name || CASE WHEN p.tag_line = '' THEN '' ELSE '#' || p.tag_line END
+                    FROM players p WHERE p.puuid = rmp.player_puuid AND p.game_name != ''
+                ), ''),
                 rmp.incognito,
                 m.outcome,
                 m.started_at,
                 m.self_kills,
                 m.self_deaths,
                 (rmp.party_id != '' AND rmp.party_id = coalesce(rs.party_id,'')),
-                m.self_party_size
+                m.self_party_size, m.match_id
              FROM recorded_matches m
              LEFT JOIN recorded_match_players rs
                ON rs.match_id = m.match_id AND rs.self_puuid = m.self_puuid AND rs.is_self = 1
@@ -1954,7 +1957,12 @@ impl Storage {
                 let same_party: bool = r.get(7)?;
                 let party_sz: Option<i64> = r.get(8)?;
 
-                let masked_now = riot_id.trim().is_empty() || incognito != Some(0);
+                let match_id = r.get_ref(9)?.as_str().map_err(rusqlite::Error::from)?;
+                let masked_now = query.masks_match(streamer_mode, match_id)
+                    && (riot_id.trim().is_empty() || incognito != Some(0));
+                if masked_now && query.active_match_id.is_some() {
+                    continue;
+                }
                 let entry = if let Some(existing) = by_puuid.get_mut(puuid) {
                     existing
                 } else {

@@ -218,7 +218,7 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             ));
     }
 
-    let query = s.friends_search_edit.text.trim().to_ascii_lowercase();
+    let query = crate::fold_search(s.friends_search_edit.text.trim());
     let filtered: Vec<&FriendEntry> = s
         .friends
         .iter()
@@ -226,7 +226,7 @@ pub fn view_friends(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             if query.is_empty() {
                 return true;
             }
-            f.riot_id().to_ascii_lowercase().contains(&query)
+            crate::fold_search(&f.riot_id()).contains(&query)
         })
         .collect();
 

@@ -65,7 +65,7 @@ pub fn outcome_accent_color(outcome: MatchOutcome, finalized: bool, k: &Kit) -> 
 
 #[derive(Default)]
 struct HistoryViewCache {
-    sug_key: (String, usize, String, usize, usize, bool),
+    sug_key: (String, usize, String, usize, usize, Option<String>),
     suggestions: Vec<SearchSuggestion>,
     preview_key: (String, usize, usize),
     preview: Option<CachedLivePreview>,
@@ -83,6 +83,10 @@ thread_local! {
     static HISTORY_VIEW_CACHE: RefCell<HistoryViewCache> = RefCell::new(HistoryViewCache::default());
 }
 
+pub(super) fn invalidate_suggestions() {
+    HISTORY_VIEW_CACHE.with(|cell| *cell.borrow_mut() = HistoryViewCache::default());
+}
+
 fn cached_suggestions(s: &AppState) -> Vec<SearchSuggestion> {
     let first_id = s
         .recorded_matches
@@ -91,7 +95,7 @@ fn cached_suggestions(s: &AppState) -> Vec<SearchSuggestion> {
         .unwrap_or("");
     let maps_len = s.catalog.maps_by_url.len();
     let agents_len = s.catalog.agents.len();
-    let streamer = s.settings.streamer_mode;
+    let active = s.active_match_id().filter(|_| s.settings.streamer_mode);
 
     HISTORY_VIEW_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
@@ -100,13 +104,13 @@ fn cached_suggestions(s: &AppState) -> Vec<SearchSuggestion> {
             && cache.sug_key.2 == first_id
             && cache.sug_key.3 == maps_len
             && cache.sug_key.4 == agents_len
-            && cache.sug_key.5 == streamer;
+            && cache.sug_key.5.as_deref() == active;
         if !hit {
             cache.suggestions = crate::filter::suggest_history_queries(
                 &s.history_search_edit.text,
                 &s.recorded_matches,
                 &s.catalog,
-                streamer,
+                |id| s.masks_record(id),
             );
             cache.sug_key = (
                 s.history_search_edit.text.clone(),
@@ -114,7 +118,7 @@ fn cached_suggestions(s: &AppState) -> Vec<SearchSuggestion> {
                 first_id.to_owned(),
                 maps_len,
                 agents_len,
-                streamer,
+                active.map(str::to_owned),
             );
         }
         cache.suggestions.clone()
@@ -182,7 +186,7 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 &s.recorded_matches,
                 &query,
                 &s.catalog,
-                s.settings.streamer_mode,
+                s.history_masking(),
             )
         };
 
@@ -321,7 +325,7 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             &domains,
             &s.catalog,
             &s.recorded_matches,
-            s.settings.streamer_mode,
+            |id| s.masks_record(id),
         )
     } else {
         Vec::new()
@@ -635,7 +639,7 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             "No matches meet all filters. Removing this condition restores results.".to_string()
         } else if can_drop_leftover {
             let base = format!("No matches for your filters with \"{leftover}\" added.");
-            if s.settings.streamer_mode {
+            if s.history_masking() {
                 format!("{base} Hidden player names are excluded.")
             } else {
                 base
@@ -771,7 +775,7 @@ fn view_history_insights(s: &AppState, has_active_filters: bool, k: &Kit, m: Den
                 &s.recorded_matches,
                 &query,
                 &s.catalog,
-                s.settings.streamer_mode,
+                s.history_masking(),
             )))
         } else {
             None
@@ -1417,7 +1421,7 @@ fn views_menu(s: &AppState, k: &Kit) -> El {
 fn empty_reason(s: &AppState) -> String {
     let query = s.active_history_query();
     if !query.quick_text.is_empty() {
-        return if s.settings.streamer_mode {
+        return if s.history_masking() {
             "No results. Check the spelling or remove the search text. Hidden player names are excluded.".into()
         } else {
             "No results. Check the spelling or remove the search text.".into()
@@ -1591,7 +1595,7 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
         return;
     };
 
-    let q = s.history_popover_search.text.trim().to_ascii_lowercase();
+    let q = crate::fold_search(s.history_popover_search.text.trim());
 
     let mut first_facet: Option<HistoryFilterFacet> = None;
     let mut first_option: Option<FilterRule> = None;
@@ -1642,7 +1646,7 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                 let visible: Vec<HistoryFilterFacet> = facets
                     .iter()
                     .copied()
-                    .filter(|f| q.is_empty() || f.label().to_ascii_lowercase().contains(&q))
+                    .filter(|f| q.is_empty() || crate::fold_search(f.label()).contains(&q))
                     .collect();
                 if visible.is_empty() {
                     continue;
@@ -1910,7 +1914,7 @@ fn build_facet_options(
     facet: HistoryFilterFacet,
     q: &str,
 ) -> Vec<(String, FilterRule)> {
-    let matches_q = |label: &str| q.is_empty() || label.to_ascii_lowercase().contains(q);
+    let matches_q = |label: &str| q.is_empty() || crate::fold_search(label).contains(q);
     match facet {
         HistoryFilterFacet::Date => {
             let mut out = Vec::new();
@@ -2647,7 +2651,7 @@ fn detail_player_row(
         p.incognito,
         p.account_level,
         p.hide_account_level,
-        s.settings.streamer_mode,
+        s.masks_current_view(),
     );
 
     let mut name_row = row()

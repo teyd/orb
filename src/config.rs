@@ -114,7 +114,7 @@ pub fn build_ai_agent_prompt(config_path: &str) -> String {
          - `dev_capture_enabled`: bool (default false; opt-in sanitized local recorder into dev_capture.db, never uploads)\n\
          - `auto_updates`: bool (automatic updates via rune-update)\n\
          - `twitch_live_enabled`: bool (default false, opt in to Twitch live detection)\n\
-         - `streamer_mode`: bool (default true; masks Incognito players across UI, search, copy, and external links)\n\
+         - `streamer_mode`: bool (default true; masks Incognito players during agent select and live matches only)\n\
          - `window_material`: \"SolidDark\" | \"Mica\" (Windows 11 Mica shell backdrop)\n\
          - `ui_font`: \"Inter\" | \"Segoe UI\" | \"Calibri\" (default Inter)\n\
          - `ui_density`: \"Compact\" | \"Comfortable\"\n\

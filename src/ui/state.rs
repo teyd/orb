@@ -597,12 +597,43 @@ impl AppState {
         }
     }
 
+    pub fn active_match_id(&self) -> Option<&str> {
+        if !matches!(self.phase, GamePhase::PreGame | GamePhase::InGame) {
+            return None;
+        }
+        self.live_match
+            .as_ref()
+            .map(|m| m.match_id.as_str())
+            .filter(|id| !id.is_empty())
+    }
+
+    pub fn history_masking(&self) -> bool {
+        self.settings.streamer_mode && self.active_match_id().is_some()
+    }
+
+    pub fn masks_record(&self, id: &str) -> bool {
+        self.settings.streamer_mode && self.active_match_id() == Some(id)
+    }
+
+    pub fn masks_current_view(&self) -> bool {
+        match self.route {
+            Route::LiveMatch => {
+                self.settings.streamer_mode
+                    && matches!(self.phase, GamePhase::PreGame | GamePhase::InGame)
+            }
+            Route::MatchHistory => super::match_history::selected_recorded_match(self)
+                .is_some_and(|m| self.masks_record(&m.match_id)),
+            _ => false,
+        }
+    }
+
     pub fn active_history_query(&self) -> crate::filter::MatchFilterQuery {
         let (sort, text) = crate::filter::parse_history_sort(&self.history_search_edit.text);
         let (inline_rules, quick_text) = crate::filter::parse_query_bar(&text, &self.catalog);
         let mut rules = self.history_rules.clone();
         rules.extend(inline_rules);
         crate::filter::MatchFilterQuery {
+            active_match_id: self.active_match_id().map(str::to_owned),
             sort: sort.unwrap_or(self.history_sort),
             rules,
             quick_text,
@@ -619,7 +650,7 @@ impl AppState {
                 &self.recorded_matches,
                 &query,
                 &self.catalog,
-                self.settings.streamer_mode,
+                self.history_masking(),
             );
             if stats.total_matches == 0 && query.quick_text.is_empty() && query.rules.len() > 1 {
                 self.history_relax = crate::filter::relax_history_rule(&query, |q| {
@@ -627,7 +658,7 @@ impl AppState {
                         &self.recorded_matches,
                         q,
                         &self.catalog,
-                        self.settings.streamer_mode,
+                        self.history_masking(),
                     )
                     .0
                     .total_matches
@@ -641,7 +672,7 @@ impl AppState {
                     &self.recorded_matches,
                     &query,
                     &self.catalog,
-                    self.settings.streamer_mode,
+                    self.history_masking(),
                 ));
                 self.history_insights_loading = false;
                 self.history_insights_failed = false;
@@ -657,7 +688,7 @@ impl AppState {
             let _ = tx.send(RiotCommand::QueryMatchHistory {
                 generation: self.history_query_gen,
                 query,
-                streamer_mode: self.settings.streamer_mode,
+                streamer_mode: self.history_masking(),
             });
         }
         if self.history_insights_tab {
@@ -672,7 +703,7 @@ impl AppState {
                 &self.recorded_matches,
                 &query,
                 &self.catalog,
-                self.settings.streamer_mode,
+                self.history_masking(),
             ));
             self.history_insights_loading = false;
             self.history_insights_failed = false;
@@ -685,7 +716,7 @@ impl AppState {
             let _ = tx.send(RiotCommand::QueryHistoryInsights {
                 generation: self.history_insights_gen,
                 query,
-                streamer_mode: self.settings.streamer_mode,
+                streamer_mode: self.history_masking(),
             });
         }
     }
@@ -1861,6 +1892,9 @@ impl AppState {
         let mut missing: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         for rec in self.recorded_matches.iter().take(10) {
+            if self.masks_record(&rec.match_id) {
+                continue;
+            }
             for p in &rec.players {
                 if !p.puuid.is_empty()
                     && self.player_name(&p.puuid, p.riot_id.clone()).is_none()
@@ -2120,7 +2154,7 @@ impl AppState {
             incognito,
             None,
             None,
-            self.settings.streamer_mode,
+            self.masks_current_view(),
         );
         if !proj.can_open_external {
             self.toast_message = Some("Player is hidden by Streamer Mode".to_string());
@@ -2572,6 +2606,7 @@ impl AppState {
             std::mem::take(&mut *guard)
         };
 
+        let previous_active = self.active_match_id().map(str::to_owned);
         // Flush each rank batch before a possible match or account transition.
         let mut ranks_changed = false;
         for ev in drained {
@@ -3363,6 +3398,9 @@ impl AppState {
         if ranks_changed {
             self.persist_live_ranks();
         }
+        if self.settings.streamer_mode && previous_active.as_deref() != self.active_match_id() {
+            self.invalidate_history_privacy();
+        }
         true
     }
 
@@ -3464,6 +3502,10 @@ pub static SCENES: &[SceneEntry] = &[
     ("in_queue", scene_in_queue),
     ("pregame", scene_pregame),
     ("ingame", scene_ingame),
+    ("ingame_names", |s| {
+        scene_ingame(s);
+        s.settings.streamer_mode = false;
+    }),
     ("ingame_blocked", |s| {
         scene_ingame(s);
         s.blocked_players.push(crate::models::BlockedPlayer {
@@ -5307,6 +5349,34 @@ fn scene_friend_requests(s: &mut AppState) {
     ];
     s.friend_requests_status = FriendsStatus::Loaded;
     s.friend_requests_open = true;
+}
+
+#[test]
+fn streamer_mode_follows_live_phase_without_rewriting_history() {
+    let mut state = AppState::default();
+    scene_ingame(&mut state);
+    state.is_fixture_scene = true;
+    state.settings.streamer_mode = true;
+    let id = state.active_match_id().unwrap().to_owned();
+    for phase in [GamePhase::PreGame, GamePhase::InGame] {
+        state.phase = phase;
+        assert!(state.masks_current_view());
+        assert!(state.masks_record(&id));
+        assert!(!state.masks_record("previous"));
+        state.settings.streamer_mode = false;
+        assert!(!state.masks_current_view());
+        assert!(!state.masks_record(&id));
+        state.settings.streamer_mode = true;
+    }
+    state.events = Some(Arc::new(Mutex::new(vec![RiotEvent::PhaseChanged {
+        phase: GamePhase::PostGame,
+        self_puuid: None,
+        self_riot_id: None,
+    }])));
+    assert!(state.drain_riot_events());
+    assert!(!state.masks_record(&id));
+    assert!(state.settings.streamer_mode);
+    assert_eq!(state.active_history_query().active_match_id, None);
 }
 
 #[cfg(test)]
