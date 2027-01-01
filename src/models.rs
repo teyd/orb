@@ -770,6 +770,28 @@ pub struct HistoryView {
     pub sort: crate::filter::HistorySort,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LiveMatchColumns {
+    pub peak_rank: bool,
+    pub act_wr: bool,
+    pub seen: bool,
+    pub level: bool,
+    pub party: bool,
+}
+
+impl Default for LiveMatchColumns {
+    fn default() -> Self {
+        Self {
+            peak_rank: true,
+            act_wr: true,
+            seen: true,
+            level: true,
+            party: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -778,16 +800,21 @@ pub struct AppSettings {
     pub account_manager_enabled: bool,
     pub autostart: bool,
     pub start_minimized: bool,
+    pub close_to_tray: bool,
     pub auto_updates: bool,
     pub diagnostic_logging: Option<bool>,
     pub dev_capture_enabled: bool,
     pub streamer_mode: bool,
+    pub respect_hidden_levels: Option<bool>,
     pub window_material: WindowMaterial,
     pub ui_density: UiDensity,
     pub ui_font: UiFont,
+    pub live_columns: LiveMatchColumns,
     pub dodge_list_enabled: bool,
     pub rename_history_enabled: bool,
     pub dodge_toast_enabled: bool,
+    pub match_found_toast_enabled: bool,
+    pub party_detection_enabled: bool,
     pub twitch_live_enabled: bool,
     pub players_enabled: bool,
     pub shop_enabled: bool,
@@ -803,6 +830,10 @@ impl AppSettings {
     pub fn logging_enabled(&self) -> bool {
         self.diagnostic_logging.unwrap_or(cfg!(debug_assertions))
     }
+
+    pub fn respect_hidden_levels(&self) -> bool {
+        self.respect_hidden_levels.unwrap_or(self.streamer_mode)
+    }
 }
 
 impl Default for AppSettings {
@@ -812,16 +843,21 @@ impl Default for AppSettings {
             account_manager_enabled: true,
             autostart: false,
             start_minimized: false,
+            close_to_tray: false,
             auto_updates: true,
             diagnostic_logging: None,
             dev_capture_enabled: false,
             streamer_mode: true, // Default ON per user requirement
+            respect_hidden_levels: None,
             window_material: WindowMaterial::SolidDark,
             ui_density: UiDensity::Compact,
             ui_font: UiFont::default(),
+            live_columns: LiveMatchColumns::default(),
             dodge_list_enabled: true,
             rename_history_enabled: true,
             dodge_toast_enabled: false,
+            match_found_toast_enabled: false,
+            party_detection_enabled: true,
             twitch_live_enabled: false,
             players_enabled: true,
             shop_enabled: true,
@@ -857,6 +893,26 @@ impl ProjectedIdentity {
         hide_account_level: Option<bool>,
         streamer_mode: bool,
     ) -> Self {
+        Self::project_with_level_privacy(
+            riot_id,
+            agent_name,
+            incognito,
+            account_level,
+            hide_account_level,
+            streamer_mode,
+            streamer_mode,
+        )
+    }
+
+    pub fn project_with_level_privacy(
+        riot_id: Option<&str>,
+        agent_name: Option<&str>,
+        incognito: Option<bool>,
+        account_level: Option<u32>,
+        hide_account_level: Option<bool>,
+        streamer_mode: bool,
+        respect_hidden_levels: bool,
+    ) -> Self {
         // Unresolved privacy is treated as masked while Streamer Mode is ON.
         let riot_id = riot_id.map(str::trim).filter(|id| !id.is_empty());
         let has_real_id = riot_id.is_some();
@@ -874,8 +930,8 @@ impl ProjectedIdentity {
                 .to_string()
         };
 
-        // Respect HideAccountLevel when Streamer Mode is ON; otherwise show real (> 0) levels.
-        let level_hidden = streamer_mode && hide_account_level.unwrap_or(true);
+        // Respect HideAccountLevel independently of name masking.
+        let level_hidden = respect_hidden_levels && hide_account_level.unwrap_or(true);
         let visible_level = if level_hidden {
             None
         } else {

@@ -113,6 +113,7 @@ pub enum RiotCommand {
     DownloadUpdate,
     ApplyUpdate,
     SetTrackRenames(bool),
+    SetPartyDetection(bool),
     SetAccountManager(bool),
     SetAutoUpdates(bool),
     SetDevCapture(bool),
@@ -212,6 +213,7 @@ impl RiotCommand {
             | Self::LoadBlocklist
             | Self::RefreshStaticData
             | Self::SetTrackRenames(_)
+            | Self::SetPartyDetection(_)
             | Self::SetAccountManager(_)
             | Self::SetDevCapture(_)
             | Self::Shutdown
@@ -500,6 +502,7 @@ pub enum RiotEvent {
 pub fn spawn_riot_service(
     waker: rune::Waker,
     track_renames_initial: bool,
+    party_detection_initial: bool,
     account_manager_enabled: bool,
     auto_updates_enabled: bool,
     dev_capture_enabled: bool,
@@ -633,6 +636,7 @@ pub fn spawn_riot_service(
                 event_queue_bg,
                 waker,
                 track_renames_initial,
+                party_detection_initial,
                 account_manager_enabled,
                 auto_updates_enabled,
                 dev_capture_enabled,
@@ -1365,6 +1369,7 @@ async fn run_service_loop(
     events: Arc<Mutex<Vec<RiotEvent>>>,
     waker: rune::Waker,
     mut track_renames: bool,
+    mut party_detection_enabled: bool,
     mut account_manager_enabled: bool,
     mut auto_updates_enabled: bool,
     dev_capture_initial: bool,
@@ -1767,6 +1772,7 @@ async fn run_service_loop(
                                             auth: &auth,
                                             seasons: &seasons,
                                             track_renames,
+                                            party_detection_enabled,
                                             mmr_cache: &mmr_cache,
                                             rate_limiter: &rate_limiter,
                                             events: &events,
@@ -1805,6 +1811,7 @@ async fn run_service_loop(
                                             auth: &auth,
                                             seasons: &seasons,
                                             track_renames,
+                                            party_detection_enabled,
                                             mmr_cache: &mmr_cache,
                                             rate_limiter: &rate_limiter,
                                             events: &events,
@@ -1985,6 +1992,9 @@ async fn run_service_loop(
                         | RiotCommand::DeleteSavedAccount(_) if !account_manager_enabled => continue,
                     RiotCommand::SetTrackRenames(v) => {
                         track_renames = v;
+                    }
+                    RiotCommand::SetPartyDetection(v) => {
+                        party_detection_enabled = v;
                     }
                     RiotCommand::CheckTwitchStreams(players) => {
                         let Some(remote) = get_remote(&mut remote_slot) else { continue };
@@ -3425,6 +3435,7 @@ async fn run_service_loop(
                 let cfg = ConfigFile::default_file();
                 if let Ok(new_settings) = cfg.load() {
                     track_renames = new_settings.rename_history_enabled;
+                    party_detection_enabled = new_settings.party_detection_enabled;
                     account_manager_enabled = new_settings.account_manager_enabled;
                     dev_capture.set_enabled(
                         new_settings.dev_capture_enabled || force_live_diag,
@@ -3549,6 +3560,7 @@ async fn run_service_loop(
                                                     auth,
                                                     seasons: &seasons,
                                                     track_renames,
+                                                    party_detection_enabled,
                                                     mmr_cache: &mmr_cache,
                                                     rate_limiter: &rate_limiter,
                                                     events: &events,
@@ -3596,6 +3608,7 @@ async fn run_service_loop(
                                                     auth,
                                                     seasons: &seasons,
                                                     track_renames,
+                                                    party_detection_enabled,
                                                     mmr_cache: &mmr_cache,
                                                     rate_limiter: &rate_limiter,
                                                     events: &events,
@@ -3865,6 +3878,7 @@ struct EnrichContext<'a> {
     auth: &'a RiotSessionAuth,
     seasons: &'a SeasonMetadata,
     track_renames: bool,
+    party_detection_enabled: bool,
     mmr_cache: &'a MmrTtlCache,
     rate_limiter: &'a SharedRateLimiter,
     events: &'a Arc<Mutex<Vec<RiotEvent>>>,
@@ -3905,6 +3919,7 @@ fn dispatch_live_snapshot(
         local_parties,
         is_ffa,
         ctx.track_renames,
+        ctx.party_detection_enabled,
         ctx.mmr_cache.clone(),
         ctx.rate_limiter.clone(),
         Arc::clone(ctx.events),
@@ -4852,6 +4867,7 @@ fn enrich_players(
     local_parties: HashMap<String, String>,
     is_ffa: bool,
     track_renames: bool,
+    party_detection_enabled: bool,
     mmr_cache: MmrTtlCache,
     rate_limiter: SharedRateLimiter,
     events: Arc<Mutex<Vec<RiotEvent>>>,
@@ -5013,7 +5029,7 @@ fn enrich_players(
 
         // Lightweight 1-last-match party heuristic for non-FFA matches (runs after MMR so
         // ranks always appear first, paced via the shared rate limiter + match_cache).
-        if !is_ffa && team_roster.len() >= 2 {
+        if party_detection_enabled && !is_ffa && team_roster.len() >= 2 {
             let inferred = infer_live_parties(
                 &remote,
                 &storage,
@@ -6373,6 +6389,7 @@ mod tests {
             RiotCommand::LoadBlocklist,
             RiotCommand::RefreshStaticData,
             RiotCommand::SetTrackRenames(true),
+            RiotCommand::SetPartyDetection(true),
             RiotCommand::SetAccountManager(true),
             RiotCommand::SetDevCapture(true),
             RiotCommand::Shutdown,

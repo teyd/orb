@@ -110,17 +110,22 @@ pub fn build_ai_agent_prompt(config_path: &str) -> String {
          - `account_manager_enabled`: bool (default true, disable account management without deleting saved accounts)\n\
          - `autostart`: bool (launch Orb on Windows sign-in)\n\
          - `start_minimized`: bool (start minimized to system tray)\n\
+         - `close_to_tray`: bool (default false; true minimizes to tray on window close, false exits)\n\
          - `diagnostic_logging`: optional bool (defaults on in debug builds only)\n\
          - `dev_capture_enabled`: bool (default false; opt-in sanitized local recorder into dev_capture.db, never uploads)\n\
          - `auto_updates`: bool (automatic updates via rune-update)\n\
          - `twitch_live_enabled`: bool (default false, opt in to Twitch live detection)\n\
-         - `streamer_mode`: bool (default true; masks Incognito players during agent select and live matches only)\n\
+         - `streamer_mode`: bool (default true; masks Incognito names during agent select and live matches only)\n\
+         - `respect_hidden_levels`: optional bool (defaults to `streamer_mode`; hides private account levels when true)\n\
          - `window_material`: \"SolidDark\" | \"Mica\" (Windows 11 Mica shell backdrop)\n\
          - `ui_font`: \"Inter\" | \"Segoe UI\" | \"Calibri\" (default Inter)\n\
          - `ui_density`: \"Compact\" | \"Comfortable\"\n\
+         - `live_columns`: table `{{ peak_rank, act_wr, seen, level, party }}` (all bool, default true)\n\
          - `dodge_list_enabled`: bool (show/hide Dodge List UI; saved entries stay in SQLite)\n\
          - `rename_history_enabled`: bool (track Riot ID changes by immutable PUUID)\n\
          - `dodge_toast_enabled`: bool (count-only Windows toast when a flagged player is in your match)\n\
+         - `match_found_toast_enabled`: bool (default false; Windows toast when Agent Select begins)\n\
+         - `party_detection_enabled`: bool (default true; infer players who queued together in live matches)\n\
          - players_enabled, shop_enabled, friends_enabled, blocklist_enabled, chat_enabled: bool (default true)\n\
          - `bulk_open_ignore_self`: bool (default true; skip yourself in Open All / Open Team)\n\
          - `bulk_open_ignore_party`: bool (default true; skip your party members in Open All / Open Team)\n\
@@ -211,7 +216,17 @@ mod tests {
         let explicit: AppSettings =
             toml::from_str("streamer_mode = false\ntwitch_live_enabled = true").unwrap();
         assert!(!explicit.streamer_mode);
+        assert!(!explicit.respect_hidden_levels());
         assert!(explicit.twitch_live_enabled);
+        assert!(!explicit.close_to_tray);
+        assert!(explicit.party_detection_enabled);
+        assert!(!explicit.match_found_toast_enabled);
+        assert!(explicit.live_columns.peak_rank && explicit.live_columns.party);
+
+        let decoupled: AppSettings =
+            toml::from_str("streamer_mode = true\nrespect_hidden_levels = false").unwrap();
+        assert!(decoupled.streamer_mode);
+        assert!(!decoupled.respect_hidden_levels());
     }
 
     #[test]

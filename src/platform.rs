@@ -87,22 +87,37 @@ pub fn open_folder_in_explorer(path: &Path) -> Result<(), String> {
     }
 }
 
+fn ensure_notifications_registered() {
+    static REGISTERED: std::sync::Once = std::sync::Once::new();
+    REGISTERED.call_once(|| {
+        let _ = rune_notify::register(&rune_notify::Identity::new("Orb.App", "Orb"));
+    });
+}
+
 /// Send an optional count-only Windows desktop toast via `rune-notify` (never includes names/notes).
 /// Lazily registers Windows notification identity on first toast to avoid loading WinRT/Shell COM DLLs on launch.
 pub fn send_dodge_match_toast(flagged_count: usize) {
     if flagged_count == 0 || crate::runtime::isolated() {
         return;
     }
-    static REGISTERED: std::sync::Once = std::sync::Once::new();
-    REGISTERED.call_once(|| {
-        let _ = rune_notify::register(&rune_notify::Identity::new("Orb.App", "Orb"));
-    });
+    ensure_notifications_registered();
     let body = if flagged_count == 1 {
         "1 flagged player in this match".to_string()
     } else {
         format!("{flagged_count} flagged players in this match")
     };
     let notif = rune_notify::Notification::new("orb-dodge-match", "Orb").body(&body);
+    let _ = rune_notify::post(&notif);
+}
+
+/// Send a Windows desktop toast when Agent Select begins.
+pub fn send_match_found_toast() {
+    if crate::runtime::isolated() {
+        return;
+    }
+    ensure_notifications_registered();
+    let notif = rune_notify::Notification::new("orb-match-found", "Match found")
+        .body("Agent Select has started.");
     let _ = rune_notify::post(&notif);
 }
 

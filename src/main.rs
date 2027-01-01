@@ -5,7 +5,7 @@ use orb::models::WindowMaterial;
 use orb::platform::acquire_single_instance_guard;
 use orb::ui::state::{AppState, SCENES};
 use orb::ui::{on_key, poll, setup, view};
-use rune::{App, AppSpec, ColorScheme, CpuFirst, WindowBackdrop, WindowOptions};
+use rune::{App, AppSpec, CloseResponse, ColorScheme, CpuFirst, WindowBackdrop, WindowOptions};
 
 fn main() {
     // Fast-path `--version` used by `rune-update` to verify replacement binaries on Windows.
@@ -77,6 +77,15 @@ fn main() {
         .window_backdrop(initial_backdrop)
         .task_pool_keep_threads(0)
         .release_gpu_when_minimized(Duration::from_secs(5))
+        .on_close_request(|s: &mut AppState, _| {
+            if s.settings.close_to_tray
+                && let Some(tray) = &s.tray_handle
+            {
+                tray.hide_main_window();
+                return CloseResponse::Defer;
+            }
+            CloseResponse::Close
+        })
         .on_rest(|s: &mut AppState, _| {
             s.on_rest_cleanup();
             false

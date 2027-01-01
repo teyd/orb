@@ -676,7 +676,7 @@ fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
                 .variant(ButtonVariant::Neutral)
                 .on_press(|s: &mut AppState| {
                     navigate_to(s, Route::Settings);
-                    s.settings_category = SettingsCategory::AboutUpdates;
+                    s.settings_category = SettingsCategory::DiagnosticsAbout;
                 })
                 .build(k)
                 .key("header-update-btn"),
@@ -695,7 +695,7 @@ fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
                 .help("Streamer Mode hides incognito players · Click to configure")
                 .on_press(|s: &mut AppState| {
                     navigate_to(s, Route::Settings);
-                    s.settings_category = SettingsCategory::AppearancePrivacy;
+                    s.settings_category = SettingsCategory::Privacy;
                 })
                 .child(icon(&oc_icons::OUTLINE_EYE_SLASH, 13.0).color(k.c.text_faint))
                 .child(

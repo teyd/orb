@@ -2,9 +2,9 @@ use std::path::PathBuf;
 
 use rune::{Color, Cursor, El, ScrollSpec, TextEdit, WindowBackdrop, col, el, icon, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, IconButton, IconButtonVariant, Kit, ScrollBar,
-    SortableDragPresentation, SortableItem, SortableKeyboardMode, SortableList, SortableMove,
-    Switch, TextInput,
+    Badge, BadgeVariant, Button, ButtonVariant, Checkbox, IconButton, IconButtonVariant, Kit,
+    ScrollBar, SegmentedControl, SortableDragPresentation, SortableItem, SortableKeyboardMode,
+    SortableList, SortableMove, Switch, TextInput,
 };
 use rune_theme_opencode::icons as oc_icons;
 
@@ -54,10 +54,11 @@ pub fn view_settings(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 
     let detail = match s.settings_category {
         SettingsCategory::General => view_general(s, k, m),
-        SettingsCategory::AppearancePrivacy => view_appearance(s, k, m),
+        SettingsCategory::Appearance => view_appearance(s, k, m),
+        SettingsCategory::Privacy => view_privacy(s, k, m),
         SettingsCategory::Features => view_features(s, k, m),
         SettingsCategory::ExternalLinks => view_external_links(s, k, m),
-        SettingsCategory::AboutUpdates => view_about(s, k, m),
+        SettingsCategory::DiagnosticsAbout => view_diagnostics_about(s, k, m),
     };
 
     row()
@@ -69,7 +70,10 @@ pub fn view_settings(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .child(cat_list)
         .child(
             col()
-                .key("settings-detail-scroll")
+                .key(format!(
+                    "settings-detail-scroll-{}",
+                    s.settings_category.label()
+                ))
                 .grow(1.0)
                 .min_w(0.0)
                 .min_h(0.0)
@@ -86,6 +90,17 @@ fn setting_toggle_row(
     on_toggle: impl Fn(&mut AppState) + 'static,
     k: &Kit,
 ) -> El {
+    setting_toggle_row_state(title, description, checked, false, on_toggle, k)
+}
+
+fn setting_toggle_row_state(
+    title: &str,
+    description: &str,
+    checked: bool,
+    disabled: bool,
+    on_toggle: impl Fn(&mut AppState) + 'static,
+    k: &Kit,
+) -> El {
     row()
         .py(4.0)
         .gap(20.0)
@@ -99,7 +114,11 @@ fn setting_toggle_row(
                 .child(
                     text(title)
                         .font(ui_medium_style(k, 13.5))
-                        .color(k.c.text_base),
+                        .color(if disabled {
+                            k.c.text_muted
+                        } else {
+                            k.c.text_base
+                        }),
                 )
                 .child(
                     text(description)
@@ -113,123 +132,11 @@ fn setting_toggle_row(
                 .web()
                 .label(title)
                 .hide_label()
+                .disabled(disabled)
                 .on_toggle(on_toggle)
                 .build(k)
                 .key(format!("setting-{title}")),
         )
-}
-
-fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
-    let dev_mode = crate::runtime::is_dev();
-    let live_diag = crate::runtime::force_live_diagnostics();
-    let logs_desc = format!(
-        "Keep up to 7 daily logs in %LOCALAPPDATA%\\{}\\logs.",
-        crate::runtime::data_dir_name()
-    );
-    let autostart_desc = if dev_mode {
-        "Disabled in Orb Dev."
-    } else {
-        "Launch Orb automatically when signing into Windows."
-    };
-    let updates_desc = if dev_mode {
-        "Disabled in Orb Dev."
-    } else {
-        "Check for updates on startup and every 6 hours from GitHub Releases."
-    };
-    settings_card(
-        "General",
-        k,
-        m,
-        vec![
-            setting_toggle_row(
-                "Diagnostic Logging",
-                &logs_desc,
-                s.settings.logging_enabled() || live_diag,
-                |s: &mut AppState| {
-                    if crate::runtime::force_live_diagnostics() {
-                        s.toast_message = Some(
-                            "Diagnostic logging is always enabled in Orb Dev live mode.".into(),
-                        );
-                        return;
-                    }
-                    s.settings.diagnostic_logging = Some(!s.settings.logging_enabled());
-                    s.apply_logging();
-                    s.persist_settings();
-                },
-                k,
-            ),
-            setting_toggle_row(
-                "Local Dev Capture Recorder",
-                "Opt-in sanitized lifecycle recorder into separate dev_capture.db (pseudonymized fields only; never stores tokens, IDs, names, or chat; never uploads).",
-                s.settings.dev_capture_enabled || live_diag,
-                |s: &mut AppState| {
-                    if crate::runtime::force_live_diagnostics() {
-                        s.toast_message = Some(
-                            "Sanitized dev capture is always enabled in Orb Dev live mode.".into(),
-                        );
-                        return;
-                    }
-                    let enabled = !s.settings.dev_capture_enabled;
-                    s.settings.dev_capture_enabled = enabled;
-                    if let Some(tx) = &s.cmd_tx {
-                        let _ = tx.send(RiotCommand::SetDevCapture(enabled));
-                    }
-                    s.persist_settings();
-                },
-                k,
-            ),
-            setting_toggle_row(
-                "Windows Autostart",
-                autostart_desc,
-                !dev_mode && s.settings.autostart,
-                |s: &mut AppState| {
-                    if crate::runtime::isolated() {
-                        if crate::runtime::is_dev() {
-                            s.toast_message =
-                                Some("Windows autostart is disabled in Orb Dev.".into());
-                        }
-                        return;
-                    }
-                    let target = !s.settings.autostart;
-                    s.settings.autostart = target;
-                    let _ = crate::platform::set_autostart(target);
-                    s.persist_settings();
-                },
-                k,
-            ),
-            setting_toggle_row(
-                "Start Minimized to Tray",
-                "Keep Orb in the Windows system tray on launch.",
-                s.settings.start_minimized,
-                |s: &mut AppState| {
-                    s.settings.start_minimized = !s.settings.start_minimized;
-                    s.persist_settings();
-                },
-                k,
-            ),
-            setting_toggle_row(
-                "Automatic Updates",
-                updates_desc,
-                !dev_mode && s.settings.auto_updates,
-                |s: &mut AppState| {
-                    if crate::runtime::isolated() {
-                        if crate::runtime::is_dev() {
-                            s.toast_message =
-                                Some("Automatic updates are disabled in Orb Dev.".into());
-                        }
-                        return;
-                    }
-                    let enabled = !s.settings.auto_updates;
-                    s.settings.auto_updates = enabled;
-                    if let Some(tx) = &s.cmd_tx {
-                        let _ = tx.send(RiotCommand::SetAutoUpdates(enabled));
-                    }
-                    s.persist_settings();
-                },
-                k,
-            ),
-        ],
-    )
 }
 
 fn setting_row(title: &str, desc: El, trailing: El, gap: f32, k: &Kit) -> El {
@@ -274,126 +181,316 @@ fn feature_toggle_row(
     )
 }
 
+fn view_general(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
+    let dev_mode = crate::runtime::is_dev();
+    let autostart_desc = if dev_mode {
+        "Disabled in Orb Dev."
+    } else {
+        "Launch Orb automatically when signing into Windows."
+    };
+    let updates_desc = if dev_mode {
+        "Disabled in Orb Dev."
+    } else {
+        "Check for updates on startup and every 6 hours from GitHub Releases."
+    };
+
+    let close_control = SegmentedControl::new(
+        &["Minimize to Tray", "Exit"],
+        Some(usize::from(!s.settings.close_to_tray)),
+    )
+    .key("setting-close-button")
+    .label("Close Button")
+    .fit()
+    .on_pick(|s: &mut AppState, idx, _| {
+        let close_to_tray = idx == 0;
+        if s.settings.close_to_tray != close_to_tray {
+            s.settings.close_to_tray = close_to_tray;
+            s.persist_settings();
+        }
+    })
+    .build(k);
+
+    let startup_card = settings_card(
+        "Startup & Window",
+        k,
+        m,
+        vec![
+            setting_toggle_row(
+                "Windows Autostart",
+                autostart_desc,
+                !dev_mode && s.settings.autostart,
+                |s: &mut AppState| {
+                    if crate::runtime::isolated() {
+                        if crate::runtime::is_dev() {
+                            s.toast_message =
+                                Some("Windows autostart is disabled in Orb Dev.".into());
+                        }
+                        return;
+                    }
+                    let target = !s.settings.autostart;
+                    s.settings.autostart = target;
+                    let _ = crate::platform::set_autostart(target);
+                    s.persist_settings();
+                },
+                k,
+            ),
+            setting_toggle_row(
+                "Start Minimized to Tray",
+                "Keep Orb in the Windows system tray on launch.",
+                s.settings.start_minimized,
+                |s: &mut AppState| {
+                    s.settings.start_minimized = !s.settings.start_minimized;
+                    s.persist_settings();
+                },
+                k,
+            ),
+            setting_row(
+                "Close Button",
+                text("Choose what happens when you close the Orb window.")
+                    .wrap()
+                    .font(ui_style(k, 12.0))
+                    .color(k.c.text_muted),
+                close_control,
+                20.0,
+                k,
+            ),
+        ],
+    );
+
+    let updates_card = settings_card(
+        "Updates",
+        k,
+        m,
+        vec![setting_toggle_row(
+            "Automatic Updates",
+            updates_desc,
+            !dev_mode && s.settings.auto_updates,
+            |s: &mut AppState| {
+                if crate::runtime::isolated() {
+                    if crate::runtime::is_dev() {
+                        s.toast_message = Some("Automatic updates are disabled in Orb Dev.".into());
+                    }
+                    return;
+                }
+                let enabled = !s.settings.auto_updates;
+                s.settings.auto_updates = enabled;
+                if let Some(tx) = &s.cmd_tx {
+                    let _ = tx.send(RiotCommand::SetAutoUpdates(enabled));
+                }
+                s.persist_settings();
+            },
+            k,
+        )],
+    );
+
+    col().gap(12.0).child(startup_card).child(updates_card)
+}
+
 fn view_appearance(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
+    let mat_idx = match s.settings.window_material {
+        WindowMaterial::SolidDark => 0,
+        WindowMaterial::Mica => 1,
+    };
     let mat_row = setting_row(
         "Window Material",
         text("Solid Dark renders crisp neutral surfaces; Mica applies translucent Windows 11 backdrop to the outer shell.")
             .wrap()
             .font(ui_style(k, 12.0))
             .color(k.c.text_muted),
-        row()
-            .gap(6.0)
-            .child(
-                Button::new(WindowMaterial::SolidDark.label())
-                    .variant(if s.settings.window_material == WindowMaterial::SolidDark {
-                        ButtonVariant::Neutral
-                    } else {
-                        ButtonVariant::Ghost
-                    })
-                    .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
-                        s.settings.window_material = WindowMaterial::SolidDark;
-                        s.applied_backdrop = Some(WindowMaterial::SolidDark);
-                        tx.set_window_backdrop(WindowBackdrop::None);
-                        s.persist_settings();
-                    })
-                    .build(k),
-            )
-            .child(
-                Button::new(WindowMaterial::Mica.label())
-                    .variant(if s.settings.window_material == WindowMaterial::Mica {
-                        ButtonVariant::Neutral
-                    } else {
-                        ButtonVariant::Ghost
-                    })
-                    .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
-                        s.settings.window_material = WindowMaterial::Mica;
-                        s.applied_backdrop = Some(WindowMaterial::Mica);
-                        tx.set_window_backdrop(WindowBackdrop::Mica);
-                        s.persist_settings();
-                    })
-                    .build(k),
-            ),
+        SegmentedControl::new(
+            &[WindowMaterial::SolidDark.label(), WindowMaterial::Mica.label()],
+            Some(mat_idx),
+        )
+        .key("setting-window-material")
+        .label("Window Material")
+        .fit()
+        .on_pick(|s: &mut AppState, idx, tx| {
+            let mat = if idx == 1 {
+                WindowMaterial::Mica
+            } else {
+                WindowMaterial::SolidDark
+            };
+            if s.settings.window_material != mat {
+                s.settings.window_material = mat;
+                s.applied_backdrop = Some(mat);
+                tx.set_window_backdrop(match mat {
+                    WindowMaterial::SolidDark => WindowBackdrop::None,
+                    WindowMaterial::Mica => WindowBackdrop::Mica,
+                });
+                s.persist_settings();
+            }
+        })
+        .build(k),
         20.0,
         k,
     );
 
-    let mut fonts = row().gap(6.0).center_y();
-    for font in UiFont::ALL {
-        fonts = fonts.child(
-            Button::new(font.label())
-                .variant(if s.settings.ui_font == font {
-                    ButtonVariant::Neutral
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .on_press(move |s: &mut AppState| {
-                    if s.settings.ui_font != font {
-                        s.settings.ui_font = font;
-                        s.persist_settings();
-                    }
-                })
-                .build(k),
-        );
-    }
+    let font_labels: [&str; 3] = [
+        UiFont::ALL[0].label(),
+        UiFont::ALL[1].label(),
+        UiFont::ALL[2].label(),
+    ];
+    let font_idx = UiFont::ALL
+        .iter()
+        .position(|&f| f == s.settings.ui_font)
+        .unwrap_or(0);
     let font_row = setting_row(
         "Interface Font",
         text("Ascent  ·  13–9  ·  248 ACS  ·  26% HS")
             .font(crate::ui::theme::tabular_style(k, 12.0))
             .color(k.c.text_muted),
-        fonts,
+        SegmentedControl::new(&font_labels, Some(font_idx))
+            .key("setting-interface-font")
+            .label("Interface Font")
+            .fit()
+            .on_pick(|s: &mut AppState, idx, _| {
+                if let Some(&font) = UiFont::ALL.get(idx)
+                    && s.settings.ui_font != font
+                {
+                    s.settings.ui_font = font;
+                    s.persist_settings();
+                }
+            })
+            .build(k),
         16.0,
         k,
     );
 
+    let density_idx = match s.settings.ui_density {
+        UiDensity::Compact => 0,
+        UiDensity::Comfortable => 1,
+    };
     let density_row = setting_row(
         "UI Density",
         text("Compact fits all 10 match rows comfortably without scrolling.")
             .wrap()
             .font(ui_style(k, 12.0))
             .color(k.c.text_muted),
-        row()
-            .gap(6.0)
-            .child(
-                Button::new(UiDensity::Compact.label())
-                    .variant(if s.settings.ui_density == UiDensity::Compact {
-                        ButtonVariant::Neutral
-                    } else {
-                        ButtonVariant::Ghost
-                    })
-                    .on_press(|s: &mut AppState| {
-                        s.settings.ui_density = UiDensity::Compact;
-                        s.persist_settings();
-                    })
-                    .build(k),
-            )
-            .child(
-                Button::new(UiDensity::Comfortable.label())
-                    .variant(if s.settings.ui_density == UiDensity::Comfortable {
-                        ButtonVariant::Neutral
-                    } else {
-                        ButtonVariant::Ghost
-                    })
-                    .on_press(|s: &mut AppState| {
-                        s.settings.ui_density = UiDensity::Comfortable;
-                        s.persist_settings();
-                    })
-                    .build(k),
-            ),
+        SegmentedControl::new(
+            &[UiDensity::Compact.label(), UiDensity::Comfortable.label()],
+            Some(density_idx),
+        )
+        .key("setting-ui-density")
+        .label("UI Density")
+        .fit()
+        .on_pick(|s: &mut AppState, idx, _| {
+            let density = if idx == 1 {
+                UiDensity::Comfortable
+            } else {
+                UiDensity::Compact
+            };
+            if s.settings.ui_density != density {
+                s.settings.ui_density = density;
+                s.persist_settings();
+            }
+        })
+        .build(k),
         20.0,
         k,
     );
 
-    settings_card(
-        "Appearance & Privacy",
+    let interface_card = settings_card("Interface", k, m, vec![mat_row, font_row, density_row]);
+
+    let cols = s.settings.live_columns;
+    let party_enabled = s.settings.party_detection_enabled;
+    let col_checks = row()
+        .flex_wrap()
+        .gap(16.0)
+        .center_y()
+        .child(
+            Checkbox::new(cols.peak_rank)
+                .label("Peak Rank")
+                .on_toggle(|s: &mut AppState| {
+                    s.settings.live_columns.peak_rank = !s.settings.live_columns.peak_rank;
+                    s.persist_settings();
+                })
+                .build(k)
+                .key("col-peak-rank"),
+        )
+        .child(
+            Checkbox::new(cols.act_wr)
+                .label("Act WR")
+                .on_toggle(|s: &mut AppState| {
+                    s.settings.live_columns.act_wr = !s.settings.live_columns.act_wr;
+                    s.persist_settings();
+                })
+                .build(k)
+                .key("col-act-wr"),
+        )
+        .child(
+            Checkbox::new(cols.seen)
+                .label("Seen")
+                .on_toggle(|s: &mut AppState| {
+                    s.settings.live_columns.seen = !s.settings.live_columns.seen;
+                    s.persist_settings();
+                })
+                .build(k)
+                .key("col-seen"),
+        )
+        .child(
+            Checkbox::new(cols.level)
+                .label("Level")
+                .on_toggle(|s: &mut AppState| {
+                    s.settings.live_columns.level = !s.settings.live_columns.level;
+                    s.persist_settings();
+                })
+                .build(k)
+                .key("col-level"),
+        )
+        .child(
+            Checkbox::new(party_enabled && cols.party)
+                .label("Party")
+                .disabled(!party_enabled)
+                .on_toggle(|s: &mut AppState| {
+                    if s.settings.party_detection_enabled {
+                        s.settings.live_columns.party = !s.settings.live_columns.party;
+                        s.persist_settings();
+                    }
+                })
+                .build(k)
+                .key("col-party"),
+        );
+
+    let mut columns_body = col()
+        .gap(10.0)
+        .child(
+            text("Choose which details appear in the Live Match table. Agent, Player, Current Rank, RR, and actions stay visible.")
+                .wrap()
+                .font(ui_style(k, 12.0))
+                .color(k.c.text_muted),
+        )
+        .child(col_checks);
+    if !party_enabled {
+        columns_body = columns_body.child(
+            text("Enable Party Detection in Features to show party badges.")
+                .wrap()
+                .font(ui_style(k, 11.5))
+                .color(k.c.text_faint),
+        );
+    }
+
+    let columns_card = settings_card("Live Match Columns", k, m, vec![columns_body]);
+
+    col().gap(12.0).child(interface_card).child(columns_card)
+}
+
+fn view_privacy(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
+    let player_privacy_card = settings_card(
+        "Player Privacy",
         k,
         m,
         vec![
             setting_toggle_row(
-                "Respect Streamer Mode",
-                "Hide Incognito names and hidden account levels during agent select and live matches. Completed matches always show available Riot IDs.",
+                "Respect Incognito Names",
+                "Hide Incognito names during Agent Select and live matches. Completed matches always show available Riot IDs.",
                 s.settings.streamer_mode,
                 |s: &mut AppState| {
+                    let prev_levels = s.settings.respect_hidden_levels();
                     s.settings.streamer_mode = !s.settings.streamer_mode;
+                    // Preserve explicit/inherited level preference once the user toggles names independently.
+                    if s.settings.respect_hidden_levels.is_none() {
+                        s.settings.respect_hidden_levels = Some(prev_levels);
+                    }
                     s.invalidate_history_privacy();
                     if s.settings.streamer_mode {
                         s.search_edit = TextEdit::default();
@@ -405,29 +502,79 @@ fn view_appearance(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 },
                 k,
             ),
-            mat_row,
-            font_row,
-            density_row,
+            setting_toggle_row(
+                "Respect Hidden Account Levels",
+                "Hide account levels that players have chosen to keep private.",
+                s.settings.respect_hidden_levels(),
+                |s: &mut AppState| {
+                    let next = !s.settings.respect_hidden_levels();
+                    s.settings.respect_hidden_levels = Some(next);
+                    s.persist_settings();
+                },
+                k,
+            ),
         ],
-    )
+    );
+
+    let local_history_card = settings_card(
+        "Local History",
+        k,
+        m,
+        vec![
+            setting_toggle_row(
+                "Rename History Tracking",
+                "Save Riot ID changes locally. Turning this off keeps existing history.",
+                s.settings.rename_history_enabled,
+                |s: &mut AppState| {
+                    s.settings.rename_history_enabled = !s.settings.rename_history_enabled;
+                    if let Some(tx) = &s.cmd_tx {
+                        let _ = tx.send(RiotCommand::SetTrackRenames(
+                            s.settings.rename_history_enabled,
+                        ));
+                    }
+                    s.persist_settings();
+                },
+                k,
+            ),
+            feature_toggle_row(
+                "Chat Archive",
+                "Save and search match chats, party chats, and whispers on this PC. Never uploaded.",
+                s.settings.chat_enabled,
+                |st| &mut st.chat_enabled,
+                k,
+            ),
+        ],
+    );
+
+    let online_card = settings_card(
+        "Online Services",
+        k,
+        m,
+        vec![setting_toggle_row(
+            "Live Twitch Detection",
+            "Check which players are streaming VALORANT. Incognito preferences still apply.",
+            s.settings.twitch_live_enabled,
+            |s: &mut AppState| {
+                s.settings.twitch_live_enabled = !s.settings.twitch_live_enabled;
+                s.persist_settings();
+                if s.settings.twitch_live_enabled {
+                    s.trigger_twitch_check_for_live_match();
+                }
+            },
+            k,
+        )],
+    );
+
+    col()
+        .gap(12.0)
+        .child(player_privacy_card)
+        .child(local_history_card)
+        .child(online_card)
 }
 
 fn view_features(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
-    let accounts = col().gap(10.0).child(setting_toggle_row(
-        "Account Manager",
-        "Save and switch Riot accounts. Turning this off keeps saved accounts on this PC.",
-        s.settings.account_manager_enabled,
-        |s: &mut AppState| {
-            let enabled = !s.settings.account_manager_enabled;
-            s.settings.account_manager_enabled = enabled;
-            s.apply_account_manager();
-            s.persist_settings();
-        },
-        k,
-    ));
-
-    settings_card(
-        "Features",
+    let sidebar_card = settings_card(
+        "Sidebar Modules",
         k,
         m,
         vec![
@@ -447,7 +594,7 @@ fn view_features(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             ),
             feature_toggle_row(
                 "Friends",
-                "Show friends, friend requests and whispers.",
+                "Show friends, friend requests, and whispers.",
                 s.settings.friends_enabled,
                 |st| &mut st.friends_enabled,
                 k,
@@ -459,14 +606,18 @@ fn view_features(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 |st| &mut st.blocklist_enabled,
                 k,
             ),
-            feature_toggle_row(
-                "Chat Archive",
-                "Save Team, All, Agent Select, Party, and Whisper chats on this PC so you can search them in Chat. Never uploaded.",
-                s.settings.chat_enabled,
-                |st| &mut st.chat_enabled,
+            setting_toggle_row(
+                "Account Manager",
+                "Save and switch Riot accounts. Turning this off keeps saved accounts on this PC.",
+                s.settings.account_manager_enabled,
+                |s: &mut AppState| {
+                    let enabled = !s.settings.account_manager_enabled;
+                    s.settings.account_manager_enabled = enabled;
+                    s.apply_account_manager();
+                    s.persist_settings();
+                },
                 k,
             ),
-            accounts,
             feature_toggle_row(
                 "Dodge List",
                 "Keep private notes about players across accounts. Saved notes stay on this PC.",
@@ -474,25 +625,33 @@ fn view_features(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 |st| &mut st.dodge_list_enabled,
                 k,
             ),
+        ],
+    );
+
+    let live_card = settings_card(
+        "Live Match & Notifications",
+        k,
+        m,
+        vec![
             setting_toggle_row(
-                "Rename History Tracking",
-                "Record Riot ID changes across accounts. Previous names stay saved when tracking is off.",
-                s.settings.rename_history_enabled,
+                "Party Detection",
+                "Identify players who queued together in your match.",
+                s.settings.party_detection_enabled,
                 |s: &mut AppState| {
-                    s.settings.rename_history_enabled = !s.settings.rename_history_enabled;
+                    let enabled = !s.settings.party_detection_enabled;
+                    s.settings.party_detection_enabled = enabled;
                     if let Some(tx) = &s.cmd_tx {
-                        let _ = tx.send(RiotCommand::SetTrackRenames(
-                            s.settings.rename_history_enabled,
-                        ));
+                        let _ = tx.send(RiotCommand::SetPartyDetection(enabled));
                     }
                     s.persist_settings();
                 },
                 k,
             ),
-            setting_toggle_row(
-                "Dodge List Windows Notifications",
-                "Post a count-only Windows toast when a flagged player enters your match.",
+            setting_toggle_row_state(
+                "Dodge List Notifications",
+                "Send a Windows notification when a flagged player joins your match.",
                 s.settings.dodge_toast_enabled && s.settings.dodge_list_enabled,
+                !s.settings.dodge_list_enabled,
                 |s: &mut AppState| {
                     if s.settings.dodge_list_enabled {
                         s.settings.dodge_toast_enabled = !s.settings.dodge_toast_enabled;
@@ -502,20 +661,19 @@ fn view_features(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 k,
             ),
             setting_toggle_row(
-                "Live Twitch Detection",
-                "Check who’s streaming VALORANT in your match. Streamer Mode still applies.",
-                s.settings.twitch_live_enabled,
+                "Match Found Notification",
+                "Send a Windows notification when Agent Select begins.",
+                s.settings.match_found_toast_enabled,
                 |s: &mut AppState| {
-                    s.settings.twitch_live_enabled = !s.settings.twitch_live_enabled;
+                    s.settings.match_found_toast_enabled = !s.settings.match_found_toast_enabled;
                     s.persist_settings();
-                    if s.settings.twitch_live_enabled {
-                        s.trigger_twitch_check_for_live_match();
-                    }
                 },
                 k,
             ),
         ],
-    )
+    );
+
+    col().gap(12.0).child(sidebar_card).child(live_card)
 }
 
 fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
@@ -873,31 +1031,100 @@ fn view_external_links(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         );
     }
 
-    rows.push(setting_toggle_row(
-        "Ignore yourself in Open All / Open Team",
-        "Skip your own profile when opening everyone or your team in an external tracker.",
-        s.settings.bulk_open_ignore_self,
-        |s: &mut AppState| {
-            s.settings.bulk_open_ignore_self = !s.settings.bulk_open_ignore_self;
-            s.persist_settings();
-        },
-        k,
-    ));
-    rows.push(setting_toggle_row(
-        "Ignore your party in Open All / Open Team",
-        "Skip teammates who queued in your party (duo/stack) when bulk-opening tracker profiles.",
-        s.settings.bulk_open_ignore_party,
-        |s: &mut AppState| {
-            s.settings.bulk_open_ignore_party = !s.settings.bulk_open_ignore_party;
-            s.persist_settings();
-        },
-        k,
-    ));
+    let sites_card = settings_card("Tracker Sites", k, m, rows);
 
-    settings_card("External Links", k, m, rows)
+    let bulk_card = settings_card(
+        "Bulk Open",
+        k,
+        m,
+        vec![
+            setting_toggle_row(
+                "Skip Yourself",
+                "Skip your own profile when opening everyone or your team in an external tracker.",
+                s.settings.bulk_open_ignore_self,
+                |s: &mut AppState| {
+                    s.settings.bulk_open_ignore_self = !s.settings.bulk_open_ignore_self;
+                    s.persist_settings();
+                },
+                k,
+            ),
+            setting_toggle_row(
+                "Skip Your Party",
+                "Skip teammates who queued in your party (duo/stack) when bulk-opening tracker profiles.",
+                s.settings.bulk_open_ignore_party,
+                |s: &mut AppState| {
+                    s.settings.bulk_open_ignore_party = !s.settings.bulk_open_ignore_party;
+                    s.persist_settings();
+                },
+                k,
+            ),
+        ],
+    );
+
+    col().gap(12.0).child(sites_card).child(bulk_card)
 }
 
-fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
+fn view_diagnostics_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
+    let live_diag = crate::runtime::force_live_diagnostics();
+    let logs_desc = format!(
+        "Keep up to 7 daily logs in %LOCALAPPDATA%\\{}\\logs.",
+        crate::runtime::data_dir_name()
+    );
+
+    let diagnostics_card = settings_card(
+        "Diagnostics",
+        k,
+        m,
+        vec![
+            setting_toggle_row(
+                "Diagnostic Logging",
+                &logs_desc,
+                s.settings.logging_enabled() || live_diag,
+                |s: &mut AppState| {
+                    if crate::runtime::force_live_diagnostics() {
+                        s.toast_message = Some(
+                            "Diagnostic logging is always enabled in Orb Dev live mode.".into(),
+                        );
+                        return;
+                    }
+                    s.settings.diagnostic_logging = Some(!s.settings.logging_enabled());
+                    s.apply_logging();
+                    s.persist_settings();
+                },
+                k,
+            ),
+            setting_toggle_row(
+                "Local Dev Capture Recorder",
+                "Opt-in sanitized lifecycle recorder into separate dev_capture.db (pseudonymized fields only; never stores tokens, IDs, names, or chat; never uploads).",
+                s.settings.dev_capture_enabled || live_diag,
+                |s: &mut AppState| {
+                    if crate::runtime::force_live_diagnostics() {
+                        s.toast_message = Some(
+                            "Sanitized dev capture is always enabled in Orb Dev live mode.".into(),
+                        );
+                        return;
+                    }
+                    let enabled = !s.settings.dev_capture_enabled;
+                    s.settings.dev_capture_enabled = enabled;
+                    if let Some(tx) = &s.cmd_tx {
+                        let _ = tx.send(RiotCommand::SetDevCapture(enabled));
+                    }
+                    s.persist_settings();
+                },
+                k,
+            ),
+            prompt_row(
+                "Diagnose a Problem",
+                "Ask a local AI agent to review Orb logs and draft a GitHub issue. Only instructions are copied. Publishing requires your approval.",
+                s,
+                CopyTarget::DiagnosticsPrompt,
+                "Copy diagnostics prompt",
+                crate::config::log_triage_prompt,
+                k,
+            ),
+        ],
+    );
+
     let manifest = if s.catalog.manifest_id.is_empty() {
         "Not cached yet".to_string()
     } else {
@@ -912,7 +1139,7 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let db_path_open = PathBuf::from(&db_path);
 
     let about_card = settings_card(
-        "About & Updates",
+        "About Orb",
         k,
         m,
         vec![
@@ -1114,7 +1341,7 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     );
 
     let config_card = settings_card(
-        "Config & AI Agent",
+        "Configuration",
         k,
         m,
         vec![
@@ -1163,15 +1390,6 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         .build(k),
                 ),
             prompt_row(
-                "Diagnose a Problem",
-                "Ask a local AI agent to review Orb logs and draft a GitHub issue. Only instructions are copied. Publishing requires your approval.",
-                s,
-                CopyTarget::DiagnosticsPrompt,
-                "Copy diagnostics prompt",
-                crate::config::log_triage_prompt,
-                k,
-            ),
-            prompt_row(
                 "Edit Configuration",
                 "Ask an AI agent to update your config.toml. The prompt includes the file path and available settings.",
                 s,
@@ -1183,7 +1401,11 @@ fn view_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         ],
     );
 
-    col().gap(16.0).child(about_card).child(config_card)
+    col()
+        .gap(12.0)
+        .child(diagnostics_card)
+        .child(about_card)
+        .child(config_card)
 }
 
 fn prompt_row(

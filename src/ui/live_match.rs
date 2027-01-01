@@ -1105,13 +1105,14 @@ fn view_ingame(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 
 fn coach_observer_row(s: &AppState, p: &RosterPlayer, k: &Kit, m: DensityMetrics) -> El {
     let riot_id = s.player_name(&p.puuid, p.record.as_ref().map(|r| r.riot_id()));
-    let proj = ProjectedIdentity::project(
+    let proj = ProjectedIdentity::project_with_level_privacy(
         riot_id.as_deref(),
         None,
         p.incognito,
         p.account_level,
         p.hide_account_level,
         s.settings.streamer_mode,
+        s.settings.respect_hidden_levels(),
     );
     let role_str = match p.role {
         ParticipantRole::Coach => format!("Coach · {}", p.team.label()),
@@ -1194,7 +1195,8 @@ fn action_width(s: &AppState) -> f32 {
 }
 
 fn roster_header_row(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
-    row()
+    let cols = s.settings.live_columns;
+    let mut header = row()
         .h(28.0)
         .px(m.cell_inset)
         .gap(8.0)
@@ -1220,35 +1222,43 @@ fn roster_header_row(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .w(34.0)
                 .justify_end()
                 .child(text("RR").font(ui_style(k, 11.0)).color(k.c.text_faint)),
-        )
-        .child(
+        );
+    if cols.peak_rank {
+        header = header.child(
             el().w(106.0).child(
                 text("Peak rank")
                     .font(ui_style(k, 11.0))
                     .color(k.c.text_faint),
             ),
-        )
-        .child(
+        );
+    }
+    if cols.act_wr {
+        header = header.child(
             row()
                 .w(84.0)
                 .justify_end()
                 .help("Current Act competitive winrate and games played")
                 .child(text("Act WR").font(ui_style(k, 11.0)).color(k.c.text_faint)),
-        )
-        .child(
+        );
+    }
+    if cols.seen {
+        header = header.child(
             row()
                 .w(44.0)
                 .justify_end()
                 .help("Previous locally recorded matches with this player")
                 .child(text("Seen").font(ui_style(k, 11.0)).color(k.c.text_faint)),
-        )
-        .child(
+        );
+    }
+    if cols.level {
+        header = header.child(
             row()
                 .w(34.0)
                 .justify_end()
                 .child(text("Lvl").font(ui_style(k, 11.0)).color(k.c.text_faint)),
-        )
-        .child(el().w(action_width(s)))
+        );
+    }
+    header.child(el().w(action_width(s)))
 }
 
 fn roster_block_button(s: &AppState, p: &RosterPlayer, k: &Kit) -> El {
@@ -1300,13 +1310,14 @@ fn roster_player_row(
 ) -> El {
     let agent_name = s.resolve_agent_name(&p.character_id);
     let riot_id = s.player_name(&p.puuid, p.record.as_ref().map(|r| r.riot_id()));
-    let proj = ProjectedIdentity::project(
+    let proj = ProjectedIdentity::project_with_level_privacy(
         riot_id.as_deref(),
         agent_name.as_deref(),
         p.incognito,
         p.account_level,
         p.hide_account_level,
         s.settings.streamer_mode,
+        s.settings.respect_hidden_levels(),
     );
 
     let dodge = if s.settings.dodge_list_enabled {
@@ -1341,7 +1352,10 @@ fn roster_player_row(
     if p.is_self {
         markers = markers.child(text("You").font(ui_style(k, 11.0)).color(k.c.text_accent));
     }
-    if let Some((group, size)) = party {
+    if s.settings.party_detection_enabled
+        && s.settings.live_columns.party
+        && let Some((group, size)) = party
+    {
         markers = markers.child(party_badge(k, group, size));
     }
     if let Some(d) = dodge {
@@ -1506,6 +1520,7 @@ fn roster_player_row(
     let puuid_open = p.puuid.clone();
     let riot_id_open = riot_id.clone();
     let incog_open = p.incognito;
+    let cols = s.settings.live_columns;
     let mut main_area = row()
         .grow(1.0)
         .min_w(0.0)
@@ -1514,11 +1529,19 @@ fn roster_player_row(
         .child(agent_cell)
         .child(name_cell)
         .child(current_cell)
-        .child(rr_cell)
-        .child(peak_cell)
-        .child(act_wr_cell)
-        .child(seen_cell)
-        .child(level_cell);
+        .child(rr_cell);
+    if cols.peak_rank {
+        main_area = main_area.child(peak_cell);
+    }
+    if cols.act_wr {
+        main_area = main_area.child(act_wr_cell);
+    }
+    if cols.seen {
+        main_area = main_area.child(seen_cell);
+    }
+    if cols.level {
+        main_area = main_area.child(level_cell);
+    }
     if proj.can_open_external {
         main_area = main_area.on_press(move |s: &mut AppState| {
             s.open_player_in_tool(&puuid_open, riot_id_open.as_deref(), incog_open, 0);

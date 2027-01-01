@@ -113,28 +113,31 @@ pub struct ActiveWhisperState {
 pub enum SettingsCategory {
     #[default]
     General,
-    AppearancePrivacy,
+    Appearance,
+    Privacy,
     Features,
     ExternalLinks,
-    AboutUpdates,
+    DiagnosticsAbout,
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::General,
-        Self::AppearancePrivacy,
+        Self::Appearance,
+        Self::Privacy,
         Self::Features,
         Self::ExternalLinks,
-        Self::AboutUpdates,
+        Self::DiagnosticsAbout,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::General => "General",
-            Self::AppearancePrivacy => "Appearance & Privacy",
+            Self::Appearance => "Appearance",
+            Self::Privacy => "Privacy",
             Self::Features => "Features",
             Self::ExternalLinks => "External Links",
-            Self::AboutUpdates => "About & Updates",
+            Self::DiagnosticsAbout => "Diagnostics & About",
         }
     }
 }
@@ -400,6 +403,7 @@ pub struct AppState {
     pub db_path_display: String,
     pub tray_handle: Option<crate::tray::TrayHandle>,
     pub notified_match_keys: HashSet<String>,
+    pub notified_pregame_match_id: Option<String>,
     /// Bounded per-PUUID (lowercase) post-match name retry count for missing recorded-match names.
     pub name_retry_attempts: HashMap<String, u8>,
     pub is_fixture_scene: bool,
@@ -594,6 +598,7 @@ impl AppState {
             db_path_display,
             tray_handle: None,
             notified_match_keys: HashSet::new(),
+            notified_pregame_match_id: None,
             name_retry_attempts: HashMap::new(),
             is_fixture_scene: false,
         }
@@ -615,6 +620,7 @@ impl AppState {
             let (tx, events) = crate::riot::spawn_riot_service(
                 waker,
                 self.settings.rename_history_enabled,
+                self.settings.party_detection_enabled,
                 self.settings.account_manager_enabled,
                 auto_updates_enabled,
                 dev_capture_enabled,
@@ -3042,6 +3048,16 @@ impl AppState {
                         self.twitch_streams.clear();
                         self.notified_match_keys.clear();
                     }
+                    if self.phase == GamePhase::PreGame
+                        && self.settings.match_found_toast_enabled
+                        && !self.is_fixture_scene
+                        && !snap.match_id.is_empty()
+                        && self.notified_pregame_match_id.as_deref()
+                            != Some(snap.match_id.as_str())
+                    {
+                        self.notified_pregame_match_id = Some(snap.match_id.clone());
+                        platform::send_match_found_toast();
+                    }
                     if self.settings.dodge_list_enabled && self.settings.dodge_toast_enabled {
                         let mut newly_flagged = 0usize;
                         for p in &snap.players {
@@ -4176,7 +4192,7 @@ pub static SCENES: &[SceneEntry] = &[
     ("settings_general", scene_settings_general),
     ("font_segoe", |s| {
         scene_settings_general(s);
-        s.settings_category = SettingsCategory::AppearancePrivacy;
+        s.settings_category = SettingsCategory::Appearance;
         s.settings.ui_font = crate::models::UiFont::SegoeUi;
     }),
     ("font_calibri", |s| {
@@ -4185,8 +4201,12 @@ pub static SCENES: &[SceneEntry] = &[
     }),
     ("settings_appearance", |s| {
         scene_settings_general(s);
-        s.settings_category = SettingsCategory::AppearancePrivacy;
+        s.settings_category = SettingsCategory::Appearance;
         s.settings.ui_density = crate::models::UiDensity::Comfortable;
+    }),
+    ("settings_privacy", |s| {
+        scene_settings_general(s);
+        s.settings_category = SettingsCategory::Privacy;
     }),
     ("ingame_comfortable", |s| {
         scene_ingame(s);
@@ -4865,7 +4885,7 @@ fn scene_settings_links(s: &mut AppState) {
 fn scene_settings_about(s: &mut AppState) {
     scene_menu(s);
     s.route = Route::Settings;
-    s.settings_category = SettingsCategory::AboutUpdates;
+    s.settings_category = SettingsCategory::DiagnosticsAbout;
 }
 
 fn scene_custom_2v2(s: &mut AppState) {
