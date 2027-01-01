@@ -9,7 +9,7 @@ use rune_kit::{Badge, Button, ButtonVariant, ControlSize, Kit, ScrollBar, TextIn
 use rune_theme_opencode::icons as oc_icons;
 
 use crate::filter::ChatFilterPart;
-use crate::models::{ChatChannel, ChatMessageRecord, ProjectedIdentity};
+use crate::models::{ChatChannel, ChatMessageRecord};
 use crate::storage::ChatSort;
 
 use super::live_preview::{LiveChipProps, clear_box_button, live_chip, understood_card};
@@ -461,7 +461,7 @@ pub fn view_chat_archive(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let highlight_terms: Vec<String> = active_query
         .text
         .split_whitespace()
-        .map(|w| w.to_ascii_lowercase())
+        .map(crate::fold_search)
         .filter(|w| !w.is_empty())
         .collect();
 
@@ -564,6 +564,28 @@ pub fn view_chat_archive(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         for msg in &s.chat_messages {
             list = list.child(chat_message_row(s, msg, &highlight_terms, k));
         }
+        if s.chat_messages.len() < s.chat_total_count {
+            let remaining = s.chat_total_count - s.chat_messages.len();
+            let label = if s.chat_loading_more {
+                "Loading more…".to_string()
+            } else {
+                format!("Load more ({remaining} remaining)")
+            };
+            list = list.child(
+                row()
+                    .key("chat-load-more-row")
+                    .pt(4.0)
+                    .justify_center()
+                    .child(
+                        Button::new(label)
+                            .variant(ButtonVariant::Outline)
+                            .disabled(s.chat_loading_more)
+                            .on_press(|s: &mut AppState| s.load_more_chat_messages())
+                            .build(k)
+                            .key("chat-load-more"),
+                    ),
+            );
+        }
         col()
             .grow(1.0)
             .min_h(0.0)
@@ -580,23 +602,46 @@ fn keyword_spans(body: &str, terms: &[String], fg: Color, bg: Color) -> Vec<Span
     if terms.is_empty() || body.is_empty() {
         return Vec::new();
     }
-    let bytes = body.as_bytes();
+    let mut folded = String::with_capacity(body.len());
+    let mut starts: Vec<usize> = Vec::with_capacity(body.len());
+    let mut ends: Vec<usize> = Vec::with_capacity(body.len());
+    for (orig_start, ch) in body.char_indices() {
+        let orig_end = orig_start + ch.len_utf8();
+        let piece = crate::fold_search(&body[orig_start..orig_end]);
+        let before = folded.len();
+        folded.push_str(&piece);
+        let added = folded.len() - before;
+        for _ in 0..added {
+            starts.push(orig_start);
+            ends.push(orig_end);
+        }
+    }
+
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     for term in terms {
-        if term.is_empty() || term.len() > bytes.len() {
+        if term.is_empty() || term.len() > folded.len() {
             continue;
         }
-        let needle = term.as_bytes();
-        let mut pos = 0usize;
-        while pos + needle.len() <= bytes.len() {
-            if bytes[pos..pos + needle.len()].eq_ignore_ascii_case(needle) {
-                let end = pos + needle.len();
-                if body.is_char_boundary(pos) && body.is_char_boundary(end) {
-                    ranges.push((pos, end));
+        let mut search_from = 0usize;
+        while search_from < folded.len() {
+            let Some(rel) = folded[search_from..].find(term.as_str()) else {
+                break;
+            };
+            let f_start = search_from + rel;
+            let f_end = f_start + term.len();
+            if f_start < starts.len() && f_end > 0 && f_end <= ends.len() {
+                let orig_start = starts[f_start];
+                let orig_end = ends[f_end - 1];
+                if orig_start < orig_end
+                    && body.is_char_boundary(orig_start)
+                    && body.is_char_boundary(orig_end)
+                {
+                    ranges.push((orig_start, orig_end));
                 }
-                pos = end;
-            } else {
-                pos += 1;
+            }
+            search_from = f_end.max(search_from + 1);
+            while search_from < folded.len() && !folded.is_char_boundary(search_from) {
+                search_from += 1;
             }
         }
     }
@@ -623,18 +668,7 @@ fn chat_message_row(
     k: &Kit,
 ) -> El {
     let raw_id = msg.sender_riot_id();
-    let proj = ProjectedIdentity::project(
-        (!raw_id.is_empty()).then_some(raw_id.as_str()),
-        None,
-        if msg.is_self {
-            Some(false)
-        } else {
-            msg.sender_incognito
-        },
-        None,
-        None,
-        s.settings.streamer_mode,
-    );
+    let proj = s.project_chat_sender(msg);
 
     let (badge_fg, badge_bg, badge_border) = match msg.channel {
         ChatChannel::All => (k.c.warning.fg, k.c.warning.bg, k.c.warning.border),
@@ -720,7 +754,7 @@ fn chat_message_row(
                     s.hydrate_visible_icons();
                 })
                 .build(k)
-                .key(format!("chat-view-match-{}", msg.id)),
+                .key(format!("chat-view-match-{}-{}", msg.id, msg.cid)),
         );
     }
 
@@ -740,7 +774,7 @@ fn chat_message_row(
     );
 
     col()
-        .key(format!("chat-msg-{}", msg.id))
+        .key(format!("chat-msg-{}-{}", msg.id, msg.cid))
         .fill(k.c.layer_01)
         .border(
             0.5,

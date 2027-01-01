@@ -232,11 +232,12 @@ pub struct ToolEditorState {
 }
 
 pub struct AppState {
-    pub storage: Option<Arc<Mutex<Storage>>>,
     pub cmd_tx: Option<mpsc::UnboundedSender<RiotCommand>>,
     pub events: Option<Arc<Mutex<Vec<RiotEvent>>>>,
     pub waker: Option<rune::Waker>,
     pub services_started: bool,
+    pub directory_mutation_gen: u64,
+    pub match_write_gen: u64,
 
     /// Off-thread Rune image decoder & pre-resolved icon handles (zero file I/O in `view()`).
     pub image_cache: Option<ImageCache>,
@@ -274,6 +275,7 @@ pub struct AppState {
     pub chat_sort: crate::storage::ChatSort,
     pub chat_query_gen: u64,
     pub chat_query_failed: bool,
+    pub chat_loading_more: bool,
     pub saved_accounts: Vec<SavedAccount>,
     pub valorant_running: bool,
 
@@ -433,11 +435,12 @@ impl AppState {
         let applied_backdrop = Some(settings.window_material);
 
         Self {
-            storage: None,
             cmd_tx: None,
             events: None,
             waker: None,
             services_started: false,
+            directory_mutation_gen: 0,
+            match_write_gen: 0,
             image_cache: None,
             agent_images: HashMap::new(),
             tier_images: HashMap::new(),
@@ -471,6 +474,7 @@ impl AppState {
             chat_sort: crate::storage::ChatSort::Newest,
             chat_query_gen: 0,
             chat_query_failed: false,
+            chat_loading_more: false,
             saved_accounts: Vec::new(),
             valorant_running: false,
             settings,
@@ -1086,6 +1090,9 @@ impl AppState {
         self.history_insights = None;
         self.history_insights_gen = self.history_insights_gen.wrapping_add(1);
         self.trigger_history_query();
+        if self.settings.chat_enabled {
+            self.trigger_chat_query();
+        }
     }
 
     pub fn save_history_view(&mut self) {
@@ -1220,10 +1227,77 @@ impl AppState {
         self.trigger_chat_query();
     }
 
+    /// Returns `true` when Streamer Mode should mask incognito/unknown non-self senders
+    /// for `msg` (only while Streamer Mode is enabled and `msg` belongs to the active
+    /// PreGame/InGame match).
+    pub fn chat_message_streamer_mask_active(
+        &self,
+        msg: &crate::models::ChatMessageRecord,
+    ) -> bool {
+        if !self.settings.streamer_mode || msg.is_self {
+            return false;
+        }
+        let Some(active_mid) = self.active_match_id() else {
+            return false;
+        };
+        msg.match_id
+            .as_deref()
+            .is_some_and(|mid| mid.eq_ignore_ascii_case(active_mid))
+    }
+
+    /// Single Streamer Mode identity projection for a chat archive message (display & copy).
+    pub fn project_chat_sender(
+        &self,
+        msg: &crate::models::ChatMessageRecord,
+    ) -> crate::models::ProjectedIdentity {
+        let raw_id = msg.sender_riot_id();
+        let mask_active = self.chat_message_streamer_mask_active(msg);
+        crate::models::ProjectedIdentity::project(
+            (!raw_id.is_empty()).then_some(raw_id.as_str()),
+            None,
+            if msg.is_self {
+                Some(false)
+            } else {
+                msg.sender_incognito
+            },
+            None,
+            None,
+            mask_active,
+        )
+    }
+
+    /// Returns the sender Riot ID to copy, or `None` if masked by Streamer Mode or empty.
+    pub fn chat_sender_copy_text(&self, msg: &crate::models::ChatMessageRecord) -> Option<String> {
+        let proj = self.project_chat_sender(msg);
+        proj.can_copy_id.then(|| msg.sender_riot_id())
+    }
+
     pub fn trigger_chat_query(&mut self) {
+        self.chat_loading_more = false;
+        self.run_chat_query(None, false);
+    }
+
+    pub fn load_more_chat_messages(&mut self) {
+        if self.chat_loading_more
+            || self.chat_messages.is_empty()
+            || self.chat_messages.len() >= self.chat_total_count
+        {
+            return;
+        }
+        let Some(last) = self.chat_messages.last() else {
+            return;
+        };
+        let cursor = crate::storage::ChatCursor::from_record(last);
+        self.chat_loading_more = true;
+        self.run_chat_query(Some(cursor), true);
+    }
+
+    fn run_chat_query(&mut self, cursor: Option<crate::storage::ChatCursor>, append: bool) {
         self.chat_query_gen = self.chat_query_gen.wrapping_add(1);
         let generation = self.chat_query_gen;
-        let query = self.active_chat_query();
+        let mut query = self.active_chat_query();
+        query.cursor = cursor;
+        let active_match_id = self.active_match_id().map(str::to_string);
         if self.is_fixture_scene {
             if !self.chat_fixture_pool.is_empty() {
                 let mut matched: Vec<crate::models::ChatMessageRecord> = self
@@ -1245,38 +1319,88 @@ impl AppState {
                         if query.before_ms.is_some_and(|before| m.sent_at_ms > before) {
                             return false;
                         }
+                        let is_masked = self.chat_message_streamer_mask_active(m)
+                            && m.sender_incognito.unwrap_or(true);
                         if let Some(sender) = query
                             .sender
                             .as_deref()
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                         {
-                            let needle = sender.to_ascii_lowercase();
-                            if !m.sender_riot_id().to_ascii_lowercase().contains(&needle) {
+                            if is_masked {
+                                return false;
+                            }
+                            let needle = crate::fold_search(sender);
+                            let riot_id_match =
+                                crate::fold_search(&m.sender_riot_id()).contains(&needle);
+                            let puuid_match = crate::fold_search(&m.sender_puuid).contains(&needle);
+                            if !riot_id_match && !puuid_match {
                                 return false;
                             }
                         }
-                        let body_low = m.body.to_ascii_lowercase();
-                        query
-                            .text
-                            .split_whitespace()
-                            .all(|w| body_low.contains(&w.to_ascii_lowercase()))
+                        let body_folded = crate::fold_search(&m.body);
+                        let sender_folded = if is_masked {
+                            String::new()
+                        } else {
+                            crate::fold_search(&m.sender_riot_id())
+                        };
+                        query.text.split_whitespace().all(|w| {
+                            let wf = crate::fold_search(w);
+                            wf.is_empty()
+                                || body_folded.contains(&wf)
+                                || (!is_masked && sender_folded.contains(&wf))
+                        })
                     })
                     .cloned()
                     .collect();
                 match query.sort {
-                    crate::storage::ChatSort::Newest => {
-                        matched.sort_by_key(|m| std::cmp::Reverse(m.sent_at_ms));
-                    }
                     crate::storage::ChatSort::Oldest => {
-                        matched.sort_by_key(|m| m.sent_at_ms);
+                        matched.sort_by(|a, b| {
+                            a.sent_at_ms
+                                .cmp(&b.sent_at_ms)
+                                .then_with(|| a.id.cmp(&b.id))
+                                .then_with(|| a.cid.cmp(&b.cid))
+                        });
                     }
-                    crate::storage::ChatSort::Relevance => {}
+                    crate::storage::ChatSort::Newest | crate::storage::ChatSort::Relevance => {
+                        matched.sort_by(|a, b| {
+                            b.sent_at_ms
+                                .cmp(&a.sent_at_ms)
+                                .then_with(|| b.id.cmp(&a.id))
+                                .then_with(|| b.cid.cmp(&a.cid))
+                        });
+                    }
                 }
-                matched.truncate(query.limit);
-                self.chat_total_count = matched.len();
-                self.chat_messages = matched;
+                let total = matched.len();
+                if let Some(c) = &query.cursor {
+                    matched.retain(|m| match query.sort {
+                        crate::storage::ChatSort::Oldest => {
+                            (m.sent_at_ms, m.id.as_str(), m.cid.as_str())
+                                > (c.sent_at_ms, c.id.as_str(), c.cid.as_str())
+                        }
+                        crate::storage::ChatSort::Newest | crate::storage::ChatSort::Relevance => {
+                            (m.sent_at_ms, m.id.as_str(), m.cid.as_str())
+                                < (c.sent_at_ms, c.id.as_str(), c.cid.as_str())
+                        }
+                    });
+                }
+                matched.truncate(query.limit.max(1));
+                self.chat_total_count = total;
+                if append {
+                    for msg in matched {
+                        if !self
+                            .chat_messages
+                            .iter()
+                            .any(|existing| existing.id == msg.id && existing.cid == msg.cid)
+                        {
+                            self.chat_messages.push(msg);
+                        }
+                    }
+                } else {
+                    self.chat_messages = matched;
+                }
             }
+            self.chat_loading_more = false;
             return;
         }
         if let Some(tx) = &self.cmd_tx {
@@ -1284,6 +1408,8 @@ impl AppState {
                 generation,
                 query,
                 streamer_mode: self.settings.streamer_mode,
+                active_match_id,
+                append,
             });
         }
     }
@@ -1762,10 +1888,8 @@ impl AppState {
         if self.route != Route::Shop && self.shop.is_none() {
             self.shop_images.clear();
         }
-        if let Some(st) = &self.storage
-            && let Ok(db) = st.lock()
-        {
-            db.shrink_memory();
+        if !self.is_fixture_scene {
+            self.send_cmd(RiotCommand::ShrinkStorageMemory);
         }
     }
 
@@ -1984,29 +2108,50 @@ impl AppState {
             players,
             ..Default::default()
         };
-        let mut refreshed = false;
-        if let Some(st) = &self.storage
-            && let Ok(mut db) = st.lock()
-        {
-            let _ = db.upsert_recorded_match(&rec);
-            self.recorded_matches = db.list_recorded_matches(200).unwrap_or_default();
-            refreshed = true;
+        if let Some(existing) = self.recorded_matches.iter_mut().find(|m| {
+            m.match_id == rec.match_id && m.self_puuid.eq_ignore_ascii_case(&rec.self_puuid)
+        }) {
+            if !existing.finalized {
+                *existing = rec.clone();
+            }
+        } else {
+            self.recorded_matches.insert(0, rec.clone());
+            self.recorded_matches.truncate(200);
         }
-        if refreshed {
-            self.refresh_self_recent_matches();
-        }
+        self.refresh_self_recent_matches();
+        self.match_write_gen = self.match_write_gen.wrapping_add(1);
+        self.send_cmd(RiotCommand::UpsertRecordedMatch {
+            record: rec,
+            refresh_list: true,
+            write_gen: self.match_write_gen,
+        });
     }
 
-    pub fn reload_directories(&mut self) {
-        if self.is_fixture_scene {
-            return;
+    fn fill_missing_roster_names_from_players(&mut self) -> bool {
+        if self.all_players.is_empty() || self.recorded_matches.is_empty() {
+            return false;
         }
-        if let Some(st) = &self.storage
-            && let Ok(db) = st.lock()
-        {
-            self.dodged_players = db.list_dodged_players().unwrap_or_default();
-            self.all_players = db.list_all_players(500).unwrap_or_default();
+        let by_puuid: HashMap<String, String> = self
+            .all_players
+            .iter()
+            .filter(|r| !r.game_name.trim().is_empty())
+            .map(|r| (r.puuid.to_ascii_lowercase(), r.riot_id()))
+            .collect();
+        if by_puuid.is_empty() {
+            return false;
         }
+        let mut changed = false;
+        for rec in &mut self.recorded_matches {
+            for p in &mut rec.players {
+                if p.riot_id.as_deref().is_none_or(|id| id.trim().is_empty())
+                    && let Some(name) = by_puuid.get(&p.puuid.to_ascii_lowercase())
+                {
+                    p.riot_id = Some(name.clone());
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     /// Derive the Menu recent-match strip and last-match summary from local recorded matches.
@@ -2066,19 +2211,12 @@ impl AppState {
         self.next_inspector_gen = self.next_inspector_gen.wrapping_add(1);
         let generation = self.next_inspector_gen;
         let existing_dodge = self.find_player_record(&puuid).and_then(|r| r.dodge);
-        let encounters = if self.is_fixture_scene {
-            Vec::new()
-        } else if let Some(st) = &self.storage
-            && let Ok(db) = st.lock()
-        {
-            db.list_player_encounters(&puuid, 2000).unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let mut ins = InspectorState::new(puuid, generation, existing_dodge.as_ref());
+        let mut ins = InspectorState::new(puuid.clone(), generation, existing_dodge.as_ref());
         ins.loading = false;
-        ins.encounters = encounters;
         self.inspector = Some(ins);
+        if !self.is_fixture_scene {
+            self.send_cmd(RiotCommand::LoadPlayerEncounters { puuid, generation });
+        }
     }
 
     /// Count how many previous locally recorded matches include `puuid` as another player
@@ -2275,11 +2413,6 @@ impl AppState {
             self.remove_dodge_for_puuid(puuid);
         } else {
             let now = chrono::Utc::now().timestamp();
-            if let Some(st) = &self.storage
-                && let Ok(mut db) = st.lock()
-            {
-                let _ = db.set_dodge(puuid, "", now);
-            }
             self.apply_dodge_in_memory(
                 puuid,
                 Some(DodgeEntry {
@@ -2289,7 +2422,15 @@ impl AppState {
                     updated_at: now,
                 }),
             );
-            self.reload_directories();
+            if !self.is_fixture_scene {
+                self.directory_mutation_gen = self.directory_mutation_gen.wrapping_add(1);
+                self.send_cmd(RiotCommand::SetDodge {
+                    puuid: puuid.to_string(),
+                    note: String::new(),
+                    timestamp: now,
+                    mutation_gen: self.directory_mutation_gen,
+                });
+            }
             self.toast_message = Some("Added to Dodge List".to_string());
         }
     }
@@ -2477,42 +2618,38 @@ impl AppState {
         let note = ins.note_draft.text.trim().to_string();
         let now = Utc::now().timestamp();
 
-        let entry = if let Some(st) = &self.storage
-            && let Ok(mut db) = st.lock()
-        {
-            match db.set_dodge(&puuid, &note, now) {
-                Ok(e) => e,
-                Err(err) => {
-                    self.toast_message = Some(format!("Failed to save flag: {err}"));
-                    return;
-                }
-            }
-        } else {
-            DodgeEntry {
-                puuid: puuid.clone(),
-                note,
-                created_at: now,
-                updated_at: now,
-            }
+        let entry = DodgeEntry {
+            puuid: puuid.clone(),
+            note: note.clone(),
+            created_at: now,
+            updated_at: now,
         };
 
         self.apply_dodge_in_memory(&puuid, Some(entry));
-        self.reload_directories();
+        if !self.is_fixture_scene {
+            self.directory_mutation_gen = self.directory_mutation_gen.wrapping_add(1);
+            self.send_cmd(RiotCommand::SetDodge {
+                puuid,
+                note,
+                timestamp: now,
+                mutation_gen: self.directory_mutation_gen,
+            });
+        }
         self.toast_message = Some("Saved to Dodge List".to_string());
     }
 
     pub fn remove_dodge_for_puuid(&mut self, puuid: &str) {
-        let removed = if let Some(st) = &self.storage
-            && let Ok(mut db) = st.lock()
-        {
-            db.remove_dodge(puuid).ok().flatten()
-        } else {
-            self.find_player_record(puuid).and_then(|r| r.dodge)
-        };
+        let removed = self.find_player_record(puuid).and_then(|r| r.dodge);
         if let Some(old) = removed {
             self.undo_dodge = Some(old);
             self.apply_dodge_in_memory(puuid, None);
-            self.reload_directories();
+            if !self.is_fixture_scene {
+                self.directory_mutation_gen = self.directory_mutation_gen.wrapping_add(1);
+                self.send_cmd(RiotCommand::RemoveDodge {
+                    puuid: puuid.to_string(),
+                    mutation_gen: self.directory_mutation_gen,
+                });
+            }
             self.toast_message = Some("Removed from Dodge List".to_string());
         }
     }
@@ -2521,14 +2658,19 @@ impl AppState {
         let Some(old) = self.undo_dodge.take() else {
             return;
         };
-        if let Some(st) = &self.storage
-            && let Ok(mut db) = st.lock()
-        {
-            let _ = db.set_dodge(&old.puuid, &old.note, old.updated_at);
-        }
         let puuid = old.puuid.clone();
+        let note = old.note.clone();
+        let timestamp = old.updated_at;
         self.apply_dodge_in_memory(&puuid, Some(old));
-        self.reload_directories();
+        if !self.is_fixture_scene {
+            self.directory_mutation_gen = self.directory_mutation_gen.wrapping_add(1);
+            self.send_cmd(RiotCommand::SetDodge {
+                puuid,
+                note,
+                timestamp,
+                mutation_gen: self.directory_mutation_gen,
+            });
+        }
         self.toast_message = Some("Restored Dodge List entry".to_string());
     }
 
@@ -2547,7 +2689,18 @@ impl AppState {
                 rec.dodge = entry.clone();
             }
         }
-        if entry.is_none() {
+        if let Some(entry) = entry {
+            if let Some(existing) = self
+                .dodged_players
+                .iter_mut()
+                .find(|r| r.puuid.eq_ignore_ascii_case(puuid))
+            {
+                existing.dodge = Some(entry);
+            } else if let Some(mut rec) = self.find_player_record(puuid) {
+                rec.dodge = Some(entry);
+                self.dodged_players.insert(0, rec);
+            }
+        } else {
             self.dodged_players
                 .retain(|r| !r.puuid.eq_ignore_ascii_case(puuid));
         }
@@ -2616,7 +2769,6 @@ impl AppState {
             }
             match ev {
                 RiotEvent::BootstrapLoaded {
-                    storage,
                     db_path_display,
                     dodged_players,
                     all_players,
@@ -2624,7 +2776,6 @@ impl AppState {
                     saved_accounts,
                     catalog,
                 } => {
-                    self.storage = storage;
                     self.db_path_display = db_path_display;
                     self.dodged_players = dodged_players;
                     self.all_players = all_players;
@@ -2817,7 +2968,7 @@ impl AppState {
                     matches,
                     rate_limited_secs,
                 } => {
-                    let mut refreshed_recent = false;
+                    let mut finalized_updates = Vec::new();
                     if loaded == total
                         && !matches.is_empty()
                         && self
@@ -2825,10 +2976,7 @@ impl AppState {
                             .as_deref()
                             .is_some_and(|sp| sp.eq_ignore_ascii_case(&puuid))
                         && !self.is_fixture_scene
-                        && let Some(st) = &self.storage
-                        && let Ok(mut db) = st.lock()
                     {
-                        let mut updated = false;
                         for rec in &mut self.recorded_matches {
                             if let Some(ms) = matches.iter().find(|m| m.match_id == rec.match_id) {
                                 rec.outcome = ms.outcome;
@@ -2838,18 +2986,17 @@ impl AppState {
                                 rec.self_deaths = Some(ms.deaths);
                                 rec.self_assists = Some(ms.assists);
                                 rec.finalized = true;
-                                let _ = db.upsert_recorded_match(rec);
-                                updated = true;
+                                finalized_updates.push(rec.clone());
                             }
                         }
-                        if updated {
-                            self.recorded_matches =
-                                db.list_recorded_matches(200).unwrap_or_default();
-                            refreshed_recent = true;
-                        }
                     }
-                    if refreshed_recent {
+                    if !finalized_updates.is_empty() {
                         self.refresh_self_recent_matches();
+                        self.match_write_gen = self.match_write_gen.wrapping_add(1);
+                        self.send_cmd(RiotCommand::FinalizeRecordedMatches {
+                            records: finalized_updates,
+                            write_gen: self.match_write_gen,
+                        });
                     }
                     if let Some(ins) = &mut self.inspector
                         && ins.puuid.eq_ignore_ascii_case(&puuid)
@@ -3150,17 +3297,63 @@ impl AppState {
                         ins.rate_limited_secs = None;
                     }
                 }
-                RiotEvent::LocalDirectoriesChanged => {
-                    self.reload_directories();
-                    if let Some(st) = &self.storage
-                        && let Ok(db) = st.lock()
+                RiotEvent::DirectoriesLoaded {
+                    applied_mutation_gen,
+                    dodged_players,
+                    all_players,
+                } => {
+                    if !self.is_fixture_scene && applied_mutation_gen >= self.directory_mutation_gen
                     {
-                        let _ = db.fill_missing_roster_names(&mut self.recorded_matches);
+                        self.dodged_players = dodged_players;
+                        self.all_players = all_players;
+                        if self.fill_missing_roster_names_from_players() {
+                            super::match_history::invalidate_suggestions();
+                            if self.history_filtered_matches.is_some()
+                                || self.history_insights_tab
+                                || !self.history_rules.is_empty()
+                                || !self.history_search_edit.text.trim().is_empty()
+                            {
+                                self.trigger_history_query();
+                            }
+                        }
+                    }
+                }
+                RiotEvent::DodgeMutationFailed { error, .. } => {
+                    self.toast_message = Some(format!("Failed to update Dodge List: {error}"));
+                }
+                RiotEvent::PlayerEncountersLoaded {
+                    puuid,
+                    generation,
+                    encounters,
+                } => {
+                    if let Some(ins) = &mut self.inspector
+                        && ins.generation == generation
+                        && ins.puuid.eq_ignore_ascii_case(&puuid)
+                    {
+                        ins.encounters = encounters;
                     }
                 }
                 RiotEvent::RecordedMatchesUpdated(list) => {
                     if !self.is_fixture_scene {
                         self.recorded_matches = list;
+                        self.refresh_self_recent_matches();
+                        if self.history_filtered_matches.is_some()
+                            || self.history_insights_tab
+                            || self.history_sort != Default::default()
+                            || !self.history_rules.is_empty()
+                            || !self.history_search_edit.text.trim().is_empty()
+                        {
+                            self.trigger_history_query();
+                        }
+                    }
+                }
+                RiotEvent::RecordedMatchesSynced {
+                    applied_write_gen,
+                    matches,
+                } => {
+                    if !self.is_fixture_scene && applied_write_gen >= self.match_write_gen {
+                        self.recorded_matches = matches;
+                        super::match_history::invalidate_suggestions();
                         self.refresh_self_recent_matches();
                         if self.history_filtered_matches.is_some()
                             || self.history_insights_tab
@@ -3234,16 +3427,29 @@ impl AppState {
                     generation,
                     total,
                     messages,
+                    append,
                 } => {
                     if generation == self.chat_query_gen {
                         self.chat_total_count = total;
-                        self.chat_messages = messages;
+                        if append {
+                            for msg in messages {
+                                if !self.chat_messages.iter().any(|existing| {
+                                    existing.id == msg.id && existing.cid == msg.cid
+                                }) {
+                                    self.chat_messages.push(msg);
+                                }
+                            }
+                        } else {
+                            self.chat_messages = messages;
+                        }
                         self.chat_query_failed = false;
+                        self.chat_loading_more = false;
                     }
                 }
                 RiotEvent::ChatMessagesFailed { generation } => {
                     if generation == self.chat_query_gen {
                         self.chat_query_failed = true;
+                        self.chat_loading_more = false;
                     }
                 }
                 RiotEvent::PenaltiesLoaded { puuid, penalties } => {
@@ -3409,9 +3615,7 @@ impl AppState {
         if self.is_fixture_scene || self.phase != GamePhase::InGame {
             return;
         }
-        let (Some(live), Some(account), Some(storage)) =
-            (&self.live_match, &self.self_puuid, &self.storage)
-        else {
+        let (Some(live), Some(account)) = (&self.live_match, &self.self_puuid) else {
             return;
         };
         let Some(saved) = self
@@ -3437,11 +3641,14 @@ impl AppState {
                 player.recorded_rr = rank.rr;
             }
         }
-        if updated != *saved
-            && let Ok(mut db) = storage.lock()
-            && db.upsert_recorded_match(&updated).is_ok()
-        {
-            *saved = updated;
+        if updated != *saved {
+            *saved = updated.clone();
+            self.match_write_gen = self.match_write_gen.wrapping_add(1);
+            self.send_cmd(RiotCommand::UpsertRecordedMatch {
+                record: updated,
+                refresh_list: false,
+                write_gen: self.match_write_gen,
+            });
         }
     }
 }
@@ -3451,9 +3658,17 @@ fn rank_batch_preserves_match_identity_and_final_results() {
     let mut state = AppState::from_settings(AppSettings::default(), String::new());
     scene_ingame(&mut state);
     state.is_fixture_scene = false;
-    let storage = Arc::new(Mutex::new(Storage::open_in_memory().unwrap()));
-    state.storage = Some(storage.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    state.cmd_tx = Some(tx);
     state.record_live_match_snapshot();
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        RiotCommand::UpsertRecordedMatch {
+            refresh_list: true,
+            write_gen: 1,
+            ..
+        }
+    ));
     let mut expected = state.recorded_matches[0].clone();
     let mut rank = state.live_match.as_ref().unwrap().players[0]
         .current_rank
@@ -3474,14 +3689,158 @@ fn rank_batch_preserves_match_identity_and_final_results() {
     state.events = Some(Arc::new(Mutex::new(events)));
     assert!(state.drain_riot_events());
     assert_eq!(state.recorded_matches[0], expected);
-    assert_eq!(
-        storage.lock().unwrap().list_recorded_matches(1).unwrap()[0],
-        expected
-    );
+    // Entire rank batch collapses into one background upsert without reloading 200 matches.
+    match rx.try_recv().unwrap() {
+        RiotCommand::UpsertRecordedMatch {
+            record,
+            refresh_list,
+            write_gen,
+        } => {
+            assert_eq!(record, expected);
+            assert!(!refresh_list);
+            assert_eq!(write_gen, 2);
+        }
+        other => panic!("expected UpsertRecordedMatch, got {other:?}"),
+    }
+    assert!(rx.try_recv().is_err());
+
     state.recorded_matches[0].finalized = true;
     state.recorded_matches[0].players[0].recorded_rr = Some(42);
     state.persist_live_ranks();
     assert_eq!(state.recorded_matches[0].players[0].recorded_rr, Some(42));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn ui_db_events_drop_stale_generations_and_emit_typed_commands() {
+    let mut state = AppState::from_settings(AppSettings::default(), String::new());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    state.cmd_tx = Some(tx);
+
+    // 1. Opening inspector twice dispatches two encounter loads; stale generation is ignored.
+    state.open_inspector("p-old".into());
+    let gen_old = state.inspector.as_ref().unwrap().generation;
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        RiotCommand::LoadPlayerEncounters { puuid, generation } if puuid == "p-old" && generation == gen_old
+    ));
+    state.open_inspector("p-new".into());
+    let gen_new = state.inspector.as_ref().unwrap().generation;
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        RiotCommand::LoadPlayerEncounters { puuid, generation } if puuid == "p-new" && generation == gen_new
+    ));
+
+    let stale_enc = RecordedMatch {
+        match_id: "m-stale".into(),
+        ..Default::default()
+    };
+    let fresh_enc = RecordedMatch {
+        match_id: "m-fresh".into(),
+        ..Default::default()
+    };
+    state.events = Some(Arc::new(Mutex::new(vec![
+        RiotEvent::PlayerEncountersLoaded {
+            puuid: "p-old".into(),
+            generation: gen_old,
+            encounters: vec![stale_enc],
+        },
+        RiotEvent::PlayerEncountersLoaded {
+            puuid: "p-new".into(),
+            generation: gen_new,
+            encounters: vec![fresh_enc.clone()],
+        },
+    ])));
+    assert!(state.drain_riot_events());
+    assert_eq!(
+        state.inspector.as_ref().unwrap().encounters,
+        vec![fresh_enc]
+    );
+
+    // 2. Dodge mutations bump directory_mutation_gen; older DirectoriesLoaded snapshots are dropped.
+    state.toggle_dodge_quick("p-new");
+    let dir_gen = state.directory_mutation_gen;
+    assert_eq!(dir_gen, 1);
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        RiotCommand::SetDodge { puuid, mutation_gen: 1, .. } if puuid == "p-new"
+    ));
+
+    let stale_player = PlayerRecord {
+        puuid: "p-stale".into(),
+        game_name: "Stale".into(),
+        tag_line: "000".into(),
+        last_incognito: false,
+        last_seen_at: 1,
+        previous_aliases: Vec::new(),
+        dodge: None,
+    };
+    let fresh_player = PlayerRecord {
+        puuid: "p-new".into(),
+        game_name: "Fresh".into(),
+        tag_line: "EUW".into(),
+        last_incognito: false,
+        last_seen_at: 2,
+        previous_aliases: Vec::new(),
+        dodge: None,
+    };
+    state.recorded_matches = vec![RecordedMatch {
+        match_id: "m-1".into(),
+        players: vec![RecordedMatchPlayer {
+            puuid: "p-new".into(),
+            riot_id: None,
+            incognito: None,
+            hide_account_level: None,
+            account_level: None,
+            team: TeamSide::Blue,
+            role: ParticipantRole::Player,
+            is_self: false,
+            character_id: String::new(),
+            recorded_tier: None,
+            recorded_rr: None,
+            kills: None,
+            deaths: None,
+            assists: None,
+            party_id: None,
+        }],
+        ..Default::default()
+    }];
+    state.events = Some(Arc::new(Mutex::new(vec![
+        RiotEvent::DirectoriesLoaded {
+            applied_mutation_gen: 0,
+            dodged_players: vec![stale_player.clone()],
+            all_players: vec![stale_player],
+        },
+        RiotEvent::DirectoriesLoaded {
+            applied_mutation_gen: 1,
+            dodged_players: Vec::new(),
+            all_players: vec![fresh_player.clone()],
+        },
+    ])));
+    assert!(state.drain_riot_events());
+    assert_eq!(state.all_players, vec![fresh_player]);
+    assert_eq!(
+        state.recorded_matches[0].players[0].riot_id.as_deref(),
+        Some("Fresh#EUW")
+    );
+
+    // 3. Stale RecordedMatchesSynced is ignored when match_write_gen is ahead.
+    state.match_write_gen = 4;
+    state.events = Some(Arc::new(Mutex::new(vec![
+        RiotEvent::RecordedMatchesSynced {
+            applied_write_gen: 3,
+            matches: Vec::new(),
+        },
+    ])));
+    assert!(state.drain_riot_events());
+    assert_eq!(state.recorded_matches.len(), 1);
+
+    // 4. Rest cleanup dispatches ShrinkStorageMemory off the UI thread.
+    state.on_rest_cleanup();
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        RiotCommand::ShrinkStorageMemory
+    ));
 }
 
 pub type SceneEntry = (&'static str, fn(&mut AppState));
@@ -3949,7 +4308,6 @@ fn make_fixture_player(
 
 fn init_fixture_base(s: &mut AppState) {
     s.is_fixture_scene = true;
-    s.storage = None;
     s.settings = AppSettings::default();
     s.catalog.manifest_id = "1559405B13B67E2B".into();
     s.catalog.riot_client_version = "release-13.11-shipping-8-6022148".into();
@@ -5938,6 +6296,170 @@ mod whisper_tests {
     }
 
     #[test]
+    fn chat_streamer_mode_active_match_scoping_copy_cursor_and_requery() {
+        let settings = AppSettings {
+            streamer_mode: true,
+            chat_enabled: true,
+            ..Default::default()
+        };
+        let mut s = AppState::from_settings(settings, String::new());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        s.cmd_tx = Some(tx);
+        s.route = Route::Chat;
+        s.phase = GamePhase::InGame;
+        s.live_match = Some(LiveMatchSnapshot {
+            match_id: "match-live".into(),
+            map_id: String::new(),
+            queue_id: "competitive".into(),
+            mode_id: String::new(),
+            server_label: String::new(),
+            is_ffa: false,
+            is_custom: false,
+            self_team: crate::models::TeamSide::Blue,
+            players: Vec::new(),
+            enemy_lock_count: None,
+        });
+
+        let live_incog = crate::models::ChatMessageRecord {
+            id: "c-1".into(),
+            cid: "room-team@ares-coregame.eu1.pvp.net".into(),
+            channel: crate::models::ChatChannel::Team,
+            self_puuid: "p-self".into(),
+            match_id: Some("match-live".into()),
+            sender_puuid: "p-incog".into(),
+            sender_game_name: "Secret".into(),
+            sender_game_tag: "9999".into(),
+            body: "smoke A".into(),
+            sent_at_ms: 2000,
+            is_self: false,
+            sender_incognito: Some(true),
+        };
+        let old_incog = crate::models::ChatMessageRecord {
+            id: "c-2".into(),
+            cid: "old-team@ares-coregame.eu1.pvp.net".into(),
+            channel: crate::models::ChatChannel::Team,
+            self_puuid: "p-self".into(),
+            match_id: Some("match-old".into()),
+            sender_puuid: "p-old".into(),
+            sender_game_name: "OldSecret".into(),
+            sender_game_tag: "7777".into(),
+            body: "gg".into(),
+            sent_at_ms: 1000,
+            is_self: false,
+            sender_incognito: Some(true),
+        };
+
+        // Active match incognito is masked for display & copy; historical match is unmasked.
+        assert!(s.project_chat_sender(&live_incog).is_masked);
+        assert_eq!(s.chat_sender_copy_text(&live_incog), None);
+        assert!(!s.project_chat_sender(&old_incog).is_masked);
+        assert_eq!(
+            s.chat_sender_copy_text(&old_incog).as_deref(),
+            Some("OldSecret#7777")
+        );
+
+        // Disabling Streamer Mode reveals immediately and requeries chat.
+        s.settings.streamer_mode = false;
+        s.invalidate_history_privacy();
+        assert!(!s.project_chat_sender(&live_incog).is_masked);
+        assert_eq!(
+            s.chat_sender_copy_text(&live_incog).as_deref(),
+            Some("Secret#9999")
+        );
+        let mut saw_settings_requery = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if let RiotCommand::QueryChatMessages {
+                streamer_mode,
+                active_match_id,
+                append,
+                ..
+            } = cmd
+            {
+                assert!(!streamer_mode);
+                assert_eq!(active_match_id.as_deref(), Some("match-live"));
+                assert!(!append);
+                saw_settings_requery = true;
+            }
+        }
+        assert!(saw_settings_requery);
+
+        // Re-enable Streamer Mode, then end the match via PhaseChanged -> unmasks & requeries.
+        s.settings.streamer_mode = true;
+        s.events = Some(Arc::new(Mutex::new(vec![RiotEvent::PhaseChanged {
+            phase: GamePhase::PostGame,
+            self_puuid: Some("p-self".into()),
+            self_riot_id: None,
+        }])));
+        s.drain_riot_events();
+        assert_eq!(s.active_match_id(), None);
+        assert!(!s.project_chat_sender(&live_incog).is_masked);
+        assert_eq!(
+            s.chat_sender_copy_text(&live_incog).as_deref(),
+            Some("Secret#9999")
+        );
+        let mut saw_phase_requery = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if let RiotCommand::QueryChatMessages {
+                streamer_mode,
+                active_match_id,
+                append,
+                ..
+            } = cmd
+            {
+                assert!(streamer_mode);
+                assert_eq!(active_match_id, None);
+                assert!(!append);
+                saw_phase_requery = true;
+            }
+        }
+        assert!(saw_phase_requery);
+
+        // Cursor pagination via load_more_chat_messages sends cursor + append=true and deduplicates.
+        let query_gen = s.chat_query_gen;
+        s.events = Some(Arc::new(Mutex::new(vec![RiotEvent::ChatMessagesQueried {
+            generation: query_gen,
+            total: 2,
+            messages: vec![live_incog.clone()],
+            append: false,
+        }])));
+        s.drain_riot_events();
+        assert_eq!(s.chat_messages.len(), 1);
+        assert_eq!(s.chat_total_count, 2);
+
+        s.load_more_chat_messages();
+        assert!(s.chat_loading_more);
+        let cmd = rx.try_recv().expect("expected cursor QueryChatMessages");
+        let append_gen = match cmd {
+            RiotCommand::QueryChatMessages {
+                generation,
+                query,
+                append,
+                ..
+            } => {
+                assert!(append);
+                let c = query.cursor.expect("expected ChatCursor");
+                assert_eq!(c.sent_at_ms, live_incog.sent_at_ms);
+                assert_eq!(c.id, live_incog.id);
+                assert_eq!(c.cid, live_incog.cid);
+                generation
+            }
+            other => panic!("unexpected command: {other:?}"),
+        };
+
+        s.events = Some(Arc::new(Mutex::new(vec![RiotEvent::ChatMessagesQueried {
+            generation: append_gen,
+            total: 2,
+            messages: vec![live_incog, old_incog],
+            append: true,
+        }])));
+        s.drain_riot_events();
+        assert!(!s.chat_loading_more);
+        assert_eq!(s.chat_messages.len(), 2);
+        assert_eq!(s.chat_messages[0].id, "c-1");
+        assert_eq!(s.chat_messages[1].id, "c-2");
+    }
+
+    #[test]
     fn toggle_or_add_history_rule_supports_multi_select_and_removal() {
         use crate::filter::{FilterRule, SetOp};
         let mut s = AppState::from_settings(AppSettings::default(), String::new());
@@ -6154,7 +6676,6 @@ mod party_state_tests {
         let s = AppState::default();
         assert_eq!(s.settings, AppSettings::default());
         assert!(!s.services_started);
-        assert!(s.storage.is_none());
         assert!(s.cmd_tx.is_none());
         assert!(s.tray_handle.is_none());
     }

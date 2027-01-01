@@ -1,7 +1,7 @@
 //! Isolate rank persistence from HTTP and rendering. Run with
 //! cargo test --locked --test rank_writes -- --ignored --nocapture
 use orb::models::AppSettings;
-use orb::riot::RiotEvent;
+use orb::riot::{RiotCommand, RiotEvent};
 use orb::storage::Storage;
 use orb::ui::state::{AppState, SCENES};
 use std::sync::{Arc, Mutex};
@@ -20,8 +20,27 @@ fn rank_writes() {
     (SCENES.iter().find(|(name, _)| *name == "ingame").unwrap().1)(&mut s);
     s.is_fixture_scene = false;
     let db = Arc::new(Mutex::new(Storage::open(&path).unwrap()));
-    s.storage = Some(db.clone());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    s.cmd_tx = Some(tx);
+    // Include persistence in each timing, without a network or UI service.
+    let mut flush = |s: &mut AppState| {
+        while let Ok(cmd) = rx.try_recv() {
+            if let RiotCommand::UpsertRecordedMatch {
+                record,
+                refresh_list,
+                ..
+            } = cmd
+            {
+                let mut conn = db.lock().unwrap();
+                conn.upsert_recorded_match(&record).unwrap();
+                if refresh_list {
+                    s.recorded_matches = conn.list_recorded_matches(200).unwrap();
+                }
+            }
+        }
+    };
     s.record_live_match_snapshot();
+    flush(&mut s);
     let mut prior = s.recorded_matches[0].clone();
     assert_eq!(prior.players.len(), 10);
     {
@@ -55,6 +74,7 @@ fn rank_writes() {
                     p.record = db.lock().unwrap().get_player_record(&p.puuid).unwrap();
                     p.current_rank = Some(rank);
                     s.record_live_match_snapshot();
+                    flush(&mut s);
                 } else {
                     queue.lock().unwrap().push(RiotEvent::PlayerRankLoaded {
                         match_id: match_id.clone(),
@@ -64,6 +84,7 @@ fn rank_writes() {
                     });
                     if mode == 1 || index == 9 {
                         assert!(s.drain_riot_events());
+                        flush(&mut s);
                     }
                 }
             }

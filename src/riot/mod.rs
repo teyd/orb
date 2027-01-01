@@ -132,6 +132,8 @@ pub enum RiotCommand {
         generation: u64,
         query: crate::storage::ChatSearchQuery,
         streamer_mode: bool,
+        active_match_id: Option<String>,
+        append: bool,
     },
     LoadPenalties,
     LoadFriendRequests,
@@ -169,6 +171,30 @@ pub enum RiotCommand {
     },
     CheckTwitchStreams(Vec<(String, String, String)>),
     ResolveNames(Vec<String>),
+    LoadPlayerEncounters {
+        puuid: String,
+        generation: u64,
+    },
+    SetDodge {
+        puuid: String,
+        note: String,
+        timestamp: i64,
+        mutation_gen: u64,
+    },
+    RemoveDodge {
+        puuid: String,
+        mutation_gen: u64,
+    },
+    UpsertRecordedMatch {
+        record: RecordedMatch,
+        refresh_list: bool,
+        write_gen: u64,
+    },
+    FinalizeRecordedMatches {
+        records: Vec<RecordedMatch>,
+        write_gen: u64,
+    },
+    ShrinkStorageMemory,
 }
 
 const READ_ONLY_COMMAND_MESSAGE: &str = "This action is disabled in Orb Dev.";
@@ -196,7 +222,13 @@ impl RiotCommand {
             | Self::LoadFriendRequests
             | Self::LoadParty
             | Self::CheckTwitchStreams(_)
-            | Self::ResolveNames(_) => true,
+            | Self::ResolveNames(_)
+            | Self::LoadPlayerEncounters { .. }
+            | Self::SetDodge { .. }
+            | Self::RemoveDodge { .. }
+            | Self::UpsertRecordedMatch { .. }
+            | Self::FinalizeRecordedMatches { .. }
+            | Self::ShrinkStorageMemory => true,
 
             Self::SendWhisper { .. }
             | Self::BlockPlayer { .. }
@@ -292,7 +324,6 @@ fn read_only_rejection_event(cmd: RiotCommand) -> Option<RiotEvent> {
 #[derive(Debug, Clone)]
 pub enum RiotEvent {
     BootstrapLoaded {
-        storage: Option<Arc<Mutex<Storage>>>,
         db_path_display: String,
         dodged_players: Vec<PlayerRecord>,
         all_players: Vec<PlayerRecord>,
@@ -379,8 +410,25 @@ pub enum RiotEvent {
         refreshed: bool,
     },
     RateLimitNotice(Option<u64>),
-    LocalDirectoriesChanged,
+    DirectoriesLoaded {
+        applied_mutation_gen: u64,
+        dodged_players: Vec<PlayerRecord>,
+        all_players: Vec<PlayerRecord>,
+    },
+    DodgeMutationFailed {
+        puuid: String,
+        error: String,
+    },
+    PlayerEncountersLoaded {
+        puuid: String,
+        generation: u64,
+        encounters: Vec<RecordedMatch>,
+    },
     RecordedMatchesUpdated(Vec<RecordedMatch>),
+    RecordedMatchesSynced {
+        applied_write_gen: u64,
+        matches: Vec<RecordedMatch>,
+    },
     PartiesUpdated {
         match_id: String,
         parties: HashMap<String, String>,
@@ -407,6 +455,7 @@ pub enum RiotEvent {
         generation: u64,
         total: usize,
         messages: Vec<crate::models::ChatMessageRecord>,
+        append: bool,
     },
     ChatMessagesFailed {
         generation: u64,
@@ -537,7 +586,6 @@ pub fn spawn_riot_service(
                 &event_queue_bg,
                 &waker,
                 RiotEvent::BootstrapLoaded {
-                    storage: storage.clone(),
                     db_path_display,
                     dodged_players,
                     all_players,
@@ -552,7 +600,24 @@ pub fn spawn_riot_service(
                 return;
             };
 
-            if let Some(domains) = storage.lock().ok().and_then(|db| db.history_domains().ok()) {
+            let read_storage = storage
+                .lock()
+                .ok()
+                .and_then(|db| match db.open_read_only_handle() {
+                    Ok(ro) => ro,
+                    Err(err) => {
+                        warn!("failed to open dedicated read-only SQLite connection: {err}");
+                        None
+                    }
+                })
+                .map(|ro| Arc::new(Mutex::new(ro)))
+                .unwrap_or_else(|| Arc::clone(&storage));
+
+            if let Some(domains) = read_storage
+                .lock()
+                .ok()
+                .and_then(|db| db.history_domains().ok())
+            {
                 push_event(&event_queue_bg, &waker, RiotEvent::HistoryDomains(domains));
             }
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -562,6 +627,7 @@ pub fn spawn_riot_service(
 
             rt.block_on(run_service_loop(
                 storage,
+                read_storage,
                 catalog,
                 cmd_rx,
                 event_queue_bg,
@@ -1134,9 +1200,165 @@ fn classify_ws_social_change(
     }
 }
 
+enum DbWriteJob {
+    SetDodge {
+        puuid: String,
+        note: String,
+        timestamp: i64,
+        mutation_gen: u64,
+    },
+    RemoveDodge {
+        puuid: String,
+        mutation_gen: u64,
+    },
+    UpsertRecordedMatch {
+        record: Box<RecordedMatch>,
+        refresh_list: bool,
+        write_gen: u64,
+    },
+    FinalizeRecordedMatches {
+        records: Vec<RecordedMatch>,
+        write_gen: u64,
+    },
+    ShrinkMemory {
+        read_storage: Arc<Mutex<Storage>>,
+    },
+}
+
+fn load_directories_event(db: &Storage, applied_mutation_gen: u64) -> RiotEvent {
+    RiotEvent::DirectoriesLoaded {
+        applied_mutation_gen,
+        dodged_players: db.list_dodged_players().unwrap_or_default(),
+        all_players: db.list_all_players(500).unwrap_or_default(),
+    }
+}
+
+fn run_db_write_job(
+    storage: &Arc<Mutex<Storage>>,
+    applied_dir_gen: &Arc<AtomicU64>,
+    applied_match_gen: &Arc<AtomicU64>,
+    job: DbWriteJob,
+) -> Vec<RiotEvent> {
+    let mut out = Vec::new();
+    match job {
+        DbWriteJob::SetDodge {
+            puuid,
+            note,
+            timestamp,
+            mutation_gen,
+        } => {
+            if let Ok(mut db) = storage.lock() {
+                let res = db.set_dodge(&puuid, &note, timestamp);
+                applied_dir_gen.fetch_max(mutation_gen, Ordering::AcqRel);
+                let applied = applied_dir_gen.load(Ordering::Acquire);
+                if let Err(err) = res {
+                    out.push(RiotEvent::DodgeMutationFailed {
+                        puuid,
+                        error: err.to_string(),
+                    });
+                }
+                out.push(load_directories_event(&db, applied));
+            }
+        }
+        DbWriteJob::RemoveDodge {
+            puuid,
+            mutation_gen,
+        } => {
+            if let Ok(mut db) = storage.lock() {
+                let res = db.remove_dodge(&puuid);
+                applied_dir_gen.fetch_max(mutation_gen, Ordering::AcqRel);
+                let applied = applied_dir_gen.load(Ordering::Acquire);
+                if let Err(err) = res {
+                    out.push(RiotEvent::DodgeMutationFailed {
+                        puuid,
+                        error: err.to_string(),
+                    });
+                }
+                out.push(load_directories_event(&db, applied));
+            }
+        }
+        DbWriteJob::UpsertRecordedMatch {
+            record,
+            refresh_list,
+            write_gen,
+        } => {
+            if let Ok(mut db) = storage.lock() {
+                if let Err(error) = db.upsert_recorded_match(&record) {
+                    tracing::warn!(%error, "Could not save the match snapshot");
+                    return out;
+                }
+                applied_match_gen.fetch_max(write_gen, Ordering::AcqRel);
+                if refresh_list {
+                    let applied = applied_match_gen.load(Ordering::Acquire);
+                    let Ok(matches) = db.list_recorded_matches(200) else {
+                        tracing::warn!("Could not refresh recorded matches");
+                        return out;
+                    };
+                    out.push(RiotEvent::RecordedMatchesSynced {
+                        applied_write_gen: applied,
+                        matches,
+                    });
+                }
+            }
+        }
+        DbWriteJob::FinalizeRecordedMatches { records, write_gen } => {
+            if let Ok(mut db) = storage.lock() {
+                let mut updated = false;
+                for rec in &records {
+                    if db.upsert_recorded_match(rec).is_ok() {
+                        updated = true;
+                    }
+                }
+                applied_match_gen.fetch_max(write_gen, Ordering::AcqRel);
+                if updated {
+                    let applied = applied_match_gen.load(Ordering::Acquire);
+                    let Ok(matches) = db.list_recorded_matches(200) else {
+                        tracing::warn!("Could not refresh recorded matches");
+                        return out;
+                    };
+                    out.push(RiotEvent::RecordedMatchesSynced {
+                        applied_write_gen: applied,
+                        matches,
+                    });
+                }
+            }
+        }
+        DbWriteJob::ShrinkMemory { read_storage } => {
+            if let Ok(db) = storage.lock() {
+                db.shrink_memory();
+            }
+            if !Arc::ptr_eq(storage, &read_storage)
+                && let Ok(ro) = read_storage.lock()
+            {
+                ro.shrink_memory();
+            }
+        }
+    }
+    out
+}
+
+fn spawn_db_writer(
+    storage: Arc<Mutex<Storage>>,
+    applied_dir_gen: Arc<AtomicU64>,
+    applied_match_gen: Arc<AtomicU64>,
+    events: Arc<Mutex<Vec<RiotEvent>>>,
+    waker: rune::Waker,
+) -> std::sync::mpsc::Sender<DbWriteJob> {
+    let (tx, rx) = std::sync::mpsc::channel::<DbWriteJob>();
+    tokio::task::spawn_blocking(move || {
+        while let Ok(job) = rx.recv() {
+            for ev in run_db_write_job(&storage, &applied_dir_gen, &applied_match_gen, job) {
+                push_event(&events, &waker, ev);
+            }
+        }
+    });
+    tx
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_service_loop(
     storage: Arc<Mutex<Storage>>,
+    read_storage: Arc<Mutex<Storage>>,
     mut catalog: StaticCatalog,
     mut cmd_rx: mpsc::UnboundedReceiver<RiotCommand>,
     events: Arc<Mutex<Vec<RiotEvent>>>,
@@ -1187,6 +1409,16 @@ async fn run_service_loop(
     let mut session_tasks = tokio::task::JoinSet::<()>::new();
     let newest_history = Arc::new(AtomicU64::new(0));
     let newest_insights = Arc::new(AtomicU64::new(0));
+    let newest_encounters = Arc::new(AtomicU64::new(0));
+    let applied_dir_gen = Arc::new(AtomicU64::new(0));
+    let applied_match_gen = Arc::new(AtomicU64::new(0));
+    let db_write_tx = spawn_db_writer(
+        Arc::clone(&storage),
+        Arc::clone(&applied_dir_gen),
+        Arc::clone(&applied_match_gen),
+        Arc::clone(&events),
+        waker.clone(),
+    );
     let mut session_gen: u64 = 0;
     let mut has_connected_before = false;
     let mut active_local: Option<LocalRiotClient> = None;
@@ -1533,6 +1765,7 @@ async fn run_service_loop(
                                             rate_limiter: &rate_limiter,
                                             events: &events,
                                             waker: &waker,
+                                            applied_dir_gen: &applied_dir_gen,
                                         },
                                     );
                                 }
@@ -1565,6 +1798,7 @@ async fn run_service_loop(
                                             rate_limiter: &rate_limiter,
                                             events: &events,
                                             waker: &waker,
+                                            applied_dir_gen: &applied_dir_gen,
                                         },
                                     );
                                 }
@@ -1750,6 +1984,7 @@ async fn run_service_loop(
                         };
                         let Some(remote_c) = get_remote(&mut remote_slot) else { continue };
                         let storage_c = Arc::clone(&storage);
+                        let dir_gen_c = Arc::clone(&applied_dir_gen);
                         let rate_c = rate_limiter.clone();
                         let cap_c = dev_capture.clone();
                         let events_c = Arc::clone(&events);
@@ -1767,20 +2002,29 @@ async fn run_service_loop(
                                 );
                             }
                             if let Ok(entries) = result {
-                                let resolved = storage_c.lock().map(|mut db| {
-                                    save_names(&mut db, &entries, &HashMap::new(), tr)
-                                }).unwrap_or_default();
+                                let (resolved, dirs_ev) = storage_c
+                                    .lock()
+                                    .map(|mut db| {
+                                        let resolved =
+                                            save_names(&mut db, &entries, &HashMap::new(), tr);
+                                        let dirs_ev = (!resolved.is_empty()).then(|| {
+                                            load_directories_event(
+                                                &db,
+                                                dir_gen_c.load(Ordering::Acquire),
+                                            )
+                                        });
+                                        (resolved, dirs_ev)
+                                    })
+                                    .unwrap_or((Vec::new(), None));
                                 if !resolved.is_empty() {
                                     push_event(
                                         &events_c,
                                         &waker_c,
                                         RiotEvent::NamesResolved(resolved),
                                     );
-                                    push_event(
-                                        &events_c,
-                                        &waker_c,
-                                        RiotEvent::LocalDirectoriesChanged,
-                                    );
+                                    if let Some(ev) = dirs_ev {
+                                        push_event(&events_c, &waker_c, ev);
+                                    }
                                 }
                             }
                         });
@@ -2240,7 +2484,7 @@ async fn run_service_loop(
                         query,
                         streamer_mode,
                     } => {
-                        let st = Arc::clone(&storage);
+                        let st = Arc::clone(&read_storage);
                         let ev = Arc::clone(&events);
                         let wk = waker.clone();
                         let latest = Arc::clone(&newest_history);
@@ -2267,7 +2511,7 @@ async fn run_service_loop(
                         });
                     }
                     RiotCommand::QueryHistoryInsights { generation, query, streamer_mode } => {
-                        let st = Arc::clone(&storage);
+                        let st = Arc::clone(&read_storage);
                         let ev = Arc::clone(&events);
                         let wk = waker.clone();
                         let latest = Arc::clone(&newest_insights);
@@ -2287,22 +2531,104 @@ async fn run_service_loop(
                             }
                         });
                     }
+                    RiotCommand::LoadPlayerEncounters { puuid, generation } => {
+                        let st = Arc::clone(&read_storage);
+                        let ev = Arc::clone(&events);
+                        let wk = waker.clone();
+                        let latest = Arc::clone(&newest_encounters);
+                        latest.store(generation, Ordering::Release);
+                        tokio::task::spawn_blocking(move || {
+                            let current = || latest.load(Ordering::Acquire) == generation;
+                            if !current() {
+                                return;
+                            }
+                            let encounters = st
+                                .lock()
+                                .ok()
+                                .filter(|_| current())
+                                .and_then(|db| db.list_player_encounters(&puuid, 2000).ok())
+                                .unwrap_or_default();
+                            if current() {
+                                push_event(
+                                    &ev,
+                                    &wk,
+                                    RiotEvent::PlayerEncountersLoaded {
+                                        puuid,
+                                        generation,
+                                        encounters,
+                                    },
+                                );
+                            }
+                        });
+                    }
+                    RiotCommand::SetDodge {
+                        puuid,
+                        note,
+                        timestamp,
+                        mutation_gen,
+                    } => {
+                        let _ = db_write_tx.send(DbWriteJob::SetDodge {
+                            puuid,
+                            note,
+                            timestamp,
+                            mutation_gen,
+                        });
+                    }
+                    RiotCommand::RemoveDodge {
+                        puuid,
+                        mutation_gen,
+                    } => {
+                        let _ = db_write_tx.send(DbWriteJob::RemoveDodge {
+                            puuid,
+                            mutation_gen,
+                        });
+                    }
+                    RiotCommand::UpsertRecordedMatch {
+                        record,
+                        refresh_list,
+                        write_gen,
+                    } => {
+                        let _ = db_write_tx.send(DbWriteJob::UpsertRecordedMatch {
+                            record: Box::new(record),
+                            refresh_list,
+                            write_gen,
+                        });
+                    }
+                    RiotCommand::FinalizeRecordedMatches { records, write_gen } => {
+                        let _ = db_write_tx.send(DbWriteJob::FinalizeRecordedMatches {
+                            records,
+                            write_gen,
+                        });
+                    }
+                    RiotCommand::ShrinkStorageMemory => {
+                        let _ = db_write_tx.send(DbWriteJob::ShrinkMemory {
+                            read_storage: Arc::clone(&read_storage),
+                        });
+                    }
                     RiotCommand::QueryChatMessages {
                         generation,
                         query,
                         streamer_mode,
+                        active_match_id,
+                        append,
                     } => {
-                        let st = Arc::clone(&storage);
+                        let st = Arc::clone(&read_storage);
                         let ev = Arc::clone(&events);
                         let wk = waker.clone();
                         tokio::task::spawn_blocking(move || {
                             let response = st.lock().ok().and_then(|db| {
-                                let (total, messages) =
-                                    db.query_chat_messages(&query, streamer_mode).ok()?;
+                                let (total, messages) = db
+                                    .query_chat_messages_scoped(
+                                        &query,
+                                        streamer_mode,
+                                        active_match_id.as_deref(),
+                                    )
+                                    .ok()?;
                                 Some(RiotEvent::ChatMessagesQueried {
                                     generation,
                                     total,
                                     messages,
+                                    append,
                                 })
                             });
                             push_event(
@@ -3180,6 +3506,7 @@ async fn run_service_loop(
                                                     rate_limiter: &rate_limiter,
                                                     events: &events,
                                                     waker: &waker,
+                                                    applied_dir_gen: &applied_dir_gen,
                                                 },
                                             );
                                         }
@@ -3221,6 +3548,7 @@ async fn run_service_loop(
                                                     rate_limiter: &rate_limiter,
                                                     events: &events,
                                                     waker: &waker,
+                                                    applied_dir_gen: &applied_dir_gen,
                                                 },
                                             );
                                         }
@@ -3487,6 +3815,7 @@ struct EnrichContext<'a> {
     rate_limiter: &'a SharedRateLimiter,
     events: &'a Arc<Mutex<Vec<RiotEvent>>>,
     waker: &'a rune::Waker,
+    applied_dir_gen: &'a Arc<AtomicU64>,
 }
 
 fn dispatch_live_snapshot(
@@ -3524,6 +3853,7 @@ fn dispatch_live_snapshot(
         ctx.rate_limiter.clone(),
         Arc::clone(ctx.events),
         ctx.waker.clone(),
+        Arc::clone(ctx.applied_dir_gen),
     );
 }
 
@@ -3818,7 +4148,17 @@ fn build_pregame_snapshot(
     storage: &Arc<Mutex<Storage>>,
     local_parties: &HashMap<String, String>,
 ) -> LiveMatchSnapshot {
-    let db = storage.lock().ok();
+    let records = pg
+        .ally_team
+        .as_ref()
+        .and_then(|ally| {
+            let puuids: Vec<&str> = ally.players.iter().map(|p| p.subject.as_str()).collect();
+            storage
+                .lock()
+                .ok()
+                .and_then(|s| s.get_player_records_batch(&puuids).ok())
+        })
+        .unwrap_or_default();
     let mut players = Vec::new();
     let self_team = pg
         .ally_team
@@ -3842,9 +4182,7 @@ fn build_pregame_snapshot(
             let (cur, pk, is_fresh) = mmr_cache
                 .get_with_freshness(&p.subject, MMR_CACHE_TTL)
                 .unwrap_or((None, None, false));
-            let rec = db
-                .as_ref()
-                .and_then(|s| s.get_player_record(&p.subject).ok().flatten());
+            let rec = records.get(&p.subject.to_ascii_lowercase()).cloned();
             players.push(RosterPlayer {
                 puuid: p.subject.clone(),
                 team: self_team,
@@ -3887,7 +4225,12 @@ fn build_coregame_snapshot(
     storage: &Arc<Mutex<Storage>>,
     local_parties: &HashMap<String, String>,
 ) -> LiveMatchSnapshot {
-    let db = storage.lock().ok();
+    let puuids: Vec<&str> = cg.players.iter().map(|p| p.subject.as_str()).collect();
+    let records = storage
+        .lock()
+        .ok()
+        .and_then(|s| s.get_player_records_batch(&puuids).ok())
+        .unwrap_or_default();
     let is_custom = cg.provisioning_flow.eq_ignore_ascii_case("CustomGame");
 
     // Detect FFA Deathmatch: queue/mode is deathmatch, OR TeamID != Blue/Red, OR all >5 players share one team.
@@ -3944,9 +4287,7 @@ fn build_coregame_snapshot(
             let (cur, pk, is_fresh) = mmr_cache
                 .get_with_freshness(&p.subject, MMR_CACHE_TTL)
                 .unwrap_or((None, None, false));
-            let rec = db
-                .as_ref()
-                .and_then(|s| s.get_player_record(&p.subject).ok().flatten());
+            let rec = records.get(&p.subject.to_ascii_lowercase()).cloned();
             RosterPlayer {
                 puuid: p.subject.clone(),
                 team: side,
@@ -4253,9 +4594,11 @@ fn save_names(
         warn!("Could not save player name batch");
         return Vec::new();
     }
+    let puuids: Vec<&str> = batch.iter().map(|p| p.puuid).collect();
+    let records = db.get_player_records_batch(&puuids).unwrap_or_default();
     batch
         .iter()
-        .filter_map(|p| db.get_player_record(p.puuid).ok().flatten())
+        .filter_map(|p| records.get(&p.puuid.to_ascii_lowercase()).cloned())
         .collect()
 }
 
@@ -4296,6 +4639,7 @@ fn enrich_players(
     rate_limiter: SharedRateLimiter,
     events: Arc<Mutex<Vec<RiotEvent>>>,
     waker: rune::Waker,
+    applied_dir_gen: Arc<AtomicU64>,
 ) {
     session_tasks.spawn(async move {
         // Deduplicate PUUIDs case-insensitively while preserving roster order.
@@ -4321,20 +4665,30 @@ fn enrich_players(
             let rate_limiter = rate_limiter.clone();
             let events = Arc::clone(&events);
             let waker = waker.clone();
+            let applied_dir_gen = Arc::clone(&applied_dir_gen);
             async move {
                 let entries_opt = run_pd_with_retry(&rate_limiter, &events, &waker, false, || {
                     remote.batch_name_service(&auth, &puuids)
                 })
                 .await;
                 if let Some(entries) = entries_opt {
-                    let resolved_records = storage
+                    let (resolved_records, dirs_ev) = storage
                         .lock()
-                        .map(|mut db| save_names(&mut db, &entries, &privacy, track_renames))
-                        .unwrap_or_default();
+                        .map(|mut db| {
+                            let resolved = save_names(&mut db, &entries, &privacy, track_renames);
+                            let dirs_ev = load_directories_event(
+                                &db,
+                                applied_dir_gen.load(Ordering::Acquire),
+                            );
+                            (resolved, Some(dirs_ev))
+                        })
+                        .unwrap_or((Vec::new(), None));
                     if !resolved_records.is_empty() {
                         push_event(&events, &waker, RiotEvent::NamesResolved(resolved_records));
                     }
-                    push_event(&events, &waker, RiotEvent::LocalDirectoriesChanged);
+                    if let Some(ev) = dirs_ev {
+                        push_event(&events, &waker, ev);
+                    }
                 }
             }
         };
@@ -4543,12 +4897,20 @@ fn archive_local_chat_messages(
         return 0;
     }
     if let Ok(mut db) = storage.lock() {
-        for r in &mut records {
-            if !r.is_self
-                && !r.sender_puuid.is_empty()
-                && let Ok(Some(pr)) = db.get_player_record(&r.sender_puuid)
-            {
-                r.sender_incognito = Some(pr.last_incognito);
+        let lookup_puuids: Vec<String> = records
+            .iter()
+            .filter(|r| !r.is_self && !r.sender_puuid.trim().is_empty())
+            .map(|r| r.sender_puuid.clone())
+            .collect();
+        if let Ok(privacy_map) = db.get_players_incognito_batch(&lookup_puuids) {
+            for r in &mut records {
+                if !r.is_self
+                    && !r.sender_puuid.trim().is_empty()
+                    && let Some(&incognito) =
+                        privacy_map.get(&r.sender_puuid.trim().to_ascii_lowercase())
+                {
+                    r.sender_incognito = Some(incognito);
+                }
             }
         }
         db.upsert_chat_messages(&records).unwrap_or(0)
@@ -5794,6 +6156,30 @@ mod tests {
             RiotCommand::LoadParty,
             RiotCommand::CheckTwitchStreams(Vec::new()),
             RiotCommand::ResolveNames(Vec::new()),
+            RiotCommand::LoadPlayerEncounters {
+                puuid: "p".into(),
+                generation: 1,
+            },
+            RiotCommand::SetDodge {
+                puuid: "p".into(),
+                note: "toxic".into(),
+                timestamp: 100,
+                mutation_gen: 1,
+            },
+            RiotCommand::RemoveDodge {
+                puuid: "p".into(),
+                mutation_gen: 2,
+            },
+            RiotCommand::UpsertRecordedMatch {
+                record: RecordedMatch::default(),
+                refresh_list: true,
+                write_gen: 1,
+            },
+            RiotCommand::FinalizeRecordedMatches {
+                records: Vec::new(),
+                write_gen: 2,
+            },
+            RiotCommand::ShrinkStorageMemory,
         ];
         for cmd in &allowed {
             assert!(cmd.allowed_in_dev(false), "expected allowed: {cmd:?}");
@@ -6224,5 +6610,299 @@ mod tests {
         assert!(
             matches!(ev, RiotEvent::WhisperSendFailed { cid, body, .. } if cid == "c6" && body == "hello")
         );
+    }
+
+    #[test]
+    fn db_write_job_serializes_dodge_and_match_writes_with_generation_tracking() {
+        let storage = Arc::new(Mutex::new(Storage::open_in_memory().unwrap()));
+        storage
+            .lock()
+            .unwrap()
+            .observe_player("p-1", "Alpha", "EUW", false, 100, true)
+            .unwrap();
+        let dir_gen = Arc::new(AtomicU64::new(0));
+        let match_gen = Arc::new(AtomicU64::new(0));
+
+        // 1. SetDodge advances applied_dir_gen and returns DirectoriesLoaded with the dodged player.
+        let evs = run_db_write_job(
+            &storage,
+            &dir_gen,
+            &match_gen,
+            DbWriteJob::SetDodge {
+                puuid: "p-1".into(),
+                note: "troll".into(),
+                timestamp: 200,
+                mutation_gen: 1,
+            },
+        );
+        assert_eq!(dir_gen.load(Ordering::Acquire), 1);
+        assert_eq!(evs.len(), 1);
+        assert!(matches!(
+            &evs[0],
+            RiotEvent::DirectoriesLoaded {
+                applied_mutation_gen: 1,
+                dodged_players,
+                ..
+            } if dodged_players.len() == 1 && dodged_players[0].dodge.as_ref().unwrap().note == "troll"
+        ));
+
+        // 2. RemoveDodge advances applied_dir_gen and clears dodged_players.
+        let evs = run_db_write_job(
+            &storage,
+            &dir_gen,
+            &match_gen,
+            DbWriteJob::RemoveDodge {
+                puuid: "p-1".into(),
+                mutation_gen: 2,
+            },
+        );
+        assert_eq!(dir_gen.load(Ordering::Acquire), 2);
+        assert!(matches!(
+            &evs[0],
+            RiotEvent::DirectoriesLoaded {
+                applied_mutation_gen: 2,
+                dodged_players,
+                ..
+            } if dodged_players.is_empty()
+        ));
+
+        // 3. UpsertRecordedMatch with refresh_list=true emits RecordedMatchesSynced with write_gen.
+        let mut rec = RecordedMatch {
+            match_id: "m-1".into(),
+            self_puuid: "p-self".into(),
+            started_at: 300,
+            ..Default::default()
+        };
+        let evs = run_db_write_job(
+            &storage,
+            &dir_gen,
+            &match_gen,
+            DbWriteJob::UpsertRecordedMatch {
+                record: Box::new(rec.clone()),
+                refresh_list: true,
+                write_gen: 5,
+            },
+        );
+        assert_eq!(match_gen.load(Ordering::Acquire), 5);
+        assert!(matches!(
+            &evs[0],
+            RiotEvent::RecordedMatchesSynced {
+                applied_write_gen: 5,
+                matches,
+            } if matches.len() == 1 && matches[0].match_id == "m-1"
+        ));
+
+        // 4. FinalizeRecordedMatches persists finalized fields and advances write_gen.
+        rec.finalized = true;
+        rec.outcome = crate::models::MatchOutcome::Win;
+        let evs = run_db_write_job(
+            &storage,
+            &dir_gen,
+            &match_gen,
+            DbWriteJob::FinalizeRecordedMatches {
+                records: vec![rec],
+                write_gen: 6,
+            },
+        );
+        assert_eq!(match_gen.load(Ordering::Acquire), 6);
+        assert!(matches!(
+            &evs[0],
+            RiotEvent::RecordedMatchesSynced {
+                applied_write_gen: 6,
+                matches,
+            } if matches.len() == 1
+                && matches[0].finalized
+                && matches[0].outcome == crate::models::MatchOutcome::Win
+        ));
+
+        // 5. ShrinkMemory completes cleanly.
+        let evs = run_db_write_job(
+            &storage,
+            &dir_gen,
+            &match_gen,
+            DbWriteJob::ShrinkMemory {
+                read_storage: Arc::clone(&storage),
+            },
+        );
+        assert!(evs.is_empty());
+    }
+
+    #[test]
+    fn build_pregame_and_coregame_snapshots_batch_lookup_roster_records() {
+        let storage = Arc::new(Mutex::new(Storage::open_in_memory().unwrap()));
+        {
+            let mut db = storage.lock().unwrap();
+            db.observe_player("P-Alpha", "OldName", "EUW", false, 100, true)
+                .unwrap();
+            db.observe_player("P-Alpha", "NewName", "EUW", false, 200, true)
+                .unwrap();
+            db.set_dodge("P-Alpha", "grief", 210).unwrap();
+            db.observe_player("p-beta", "Beta", "NA1", true, 220, true)
+                .unwrap();
+        }
+        let mmr_cache = MmrTtlCache::default();
+        let parties = HashMap::new();
+
+        let pg = api::PregameMatchResponse {
+            id: "pg-1".into(),
+            map_id: "Ascent".into(),
+            mode: "Bomb".into(),
+            provisioning_flow_id: "Matchmaking".into(),
+            game_pod_id: String::new(),
+            queue_id: "competitive".into(),
+            ally_team: Some(api::PregameTeam {
+                team_id: "Blue".into(),
+                players: vec![
+                    api::PregamePlayer {
+                        subject: "p-alpha".into(),
+                        character_id: "sova".into(),
+                        character_selection_state: "locked".into(),
+                        player_identity: api::RawPlayerIdentity {
+                            account_level: 100,
+                            incognito: false,
+                            hide_account_level: false,
+                        },
+                    },
+                    api::PregamePlayer {
+                        subject: "P-BETA".into(),
+                        character_id: "jett".into(),
+                        character_selection_state: "selected".into(),
+                        player_identity: api::RawPlayerIdentity {
+                            account_level: 50,
+                            incognito: true,
+                            hide_account_level: false,
+                        },
+                    },
+                ],
+            }),
+            enemy_team_size: 5,
+            enemy_team_lock_count: 2,
+        };
+        let pg_snap = build_pregame_snapshot(&pg, "p-alpha", &mmr_cache, &storage, &parties);
+        assert_eq!(pg_snap.players.len(), 2);
+        let alpha = pg_snap.players[0].record.as_ref().unwrap();
+        assert_eq!(alpha.riot_id(), "NewName#EUW");
+        assert_eq!(alpha.previous_aliases.len(), 1);
+        assert_eq!(alpha.dodge.as_ref().unwrap().note, "grief");
+        assert_eq!(
+            pg_snap.players[1].record.as_ref().unwrap().riot_id(),
+            "Beta#NA1"
+        );
+
+        let cg = api::CoreGameMatchResponse {
+            match_id: "cg-1".into(),
+            map_id: "Ascent".into(),
+            mode_id: "Bomb".into(),
+            provisioning_flow: "Matchmaking".into(),
+            game_pod_id: String::new(),
+            players: vec![
+                api::CoreGamePlayer {
+                    subject: "p-alpha".into(),
+                    team_id: "Blue".into(),
+                    character_id: "sova".into(),
+                    is_coach: false,
+                    is_associated: true,
+                    player_identity: api::RawPlayerIdentity {
+                        account_level: 100,
+                        incognito: false,
+                        hide_account_level: false,
+                    },
+                },
+                api::CoreGamePlayer {
+                    subject: "P-BETA".into(),
+                    team_id: "Red".into(),
+                    character_id: "jett".into(),
+                    is_coach: false,
+                    is_associated: true,
+                    player_identity: api::RawPlayerIdentity {
+                        account_level: 50,
+                        incognito: true,
+                        hide_account_level: false,
+                    },
+                },
+            ],
+        };
+        let cg_snap = build_coregame_snapshot(
+            &cg,
+            "p-alpha",
+            "competitive",
+            &mmr_cache,
+            &storage,
+            &parties,
+        );
+        assert_eq!(cg_snap.players.len(), 2);
+        assert_eq!(
+            cg_snap.players[0].record.as_ref().unwrap().riot_id(),
+            "NewName#EUW"
+        );
+        assert_eq!(
+            cg_snap.players[1].record.as_ref().unwrap().riot_id(),
+            "Beta#NA1"
+        );
+    }
+
+    #[test]
+    fn archive_local_chat_messages_batches_privacy_and_updates_stale_incognito() {
+        let storage = Arc::new(Mutex::new(Storage::open_in_memory().unwrap()));
+        {
+            let mut db = storage.lock().unwrap();
+            db.observe_player("p-a", "Alpha", "EUW", false, 100, true)
+                .unwrap();
+            db.observe_player("p-b", "Beta", "EUW", true, 100, true)
+                .unwrap();
+        }
+        let msgs: Vec<local::LocalChatMessage> = serde_json::from_value(serde_json::json!([
+            {
+                "id": "cm-1",
+                "cid": "11111111-1111-1111-1111-111111111111-blue@ares-coregame.eu1.pvp.net",
+                "puuid": "P-A",
+                "game_name": "Alpha",
+                "game_tag": "EUW",
+                "body": "gl hf",
+                "time": 1_700_000_001_000_i64,
+                "type": "groupchat"
+            },
+            {
+                "id": "cm-2",
+                "cid": "11111111-1111-1111-1111-111111111111-blue@ares-coregame.eu1.pvp.net",
+                "puuid": "p-b",
+                "game_name": "Beta",
+                "game_tag": "EUW",
+                "body": "ready",
+                "time": 1_700_000_002_000_i64,
+                "type": "groupchat"
+            }
+        ]))
+        .unwrap();
+
+        let count = archive_local_chat_messages(&storage, &msgs, "p-self", None);
+        assert_eq!(count, 2);
+
+        // Update p-a to incognito = true and re-archive: stale false must be corrected.
+        storage
+            .lock()
+            .unwrap()
+            .observe_player("p-a", "Alpha", "EUW", true, 200, true)
+            .unwrap();
+        let updated = archive_local_chat_messages(&storage, &msgs, "p-self", None);
+        assert_eq!(updated, 1);
+
+        let db = storage.lock().unwrap();
+        let (_, rows) = db
+            .query_chat_messages_scoped(
+                &crate::storage::ChatSearchQuery {
+                    sort: crate::storage::ChatSort::Oldest,
+                    limit: 10,
+                    ..Default::default()
+                },
+                false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "cm-1");
+        assert_eq!(rows[0].sender_incognito, Some(true));
+        assert_eq!(rows[1].id, "cm-2");
+        assert_eq!(rows[1].sender_incognito, Some(true));
     }
 }

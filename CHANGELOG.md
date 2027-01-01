@@ -7,7 +7,15 @@
 
 ### improvements
 
+- Streamer Mode hides Incognito names during agent select and play. Completed matches show available Riot IDs immediately, including in search and Insights.
+- Player searches now match Unicode case variants and equivalent accent spellings.
+- Match history, player lookups and chat use background database work. The chat archive can load older messages without shifting the current page.
 - **Account Manager reliability & remove button:** Preserve Riot Client's 30-day trusted device cookie (`rso-authenticator.tdid`) when adding or switching accounts, continuously capture Riot's hourly rotating refresh tokens while playing, prevent transient Riot Client startup errors from clearing saved sessions, and add a remove button for saved accounts.
+
+### fixes
+
+- Replaced rosters no longer leave stale players in search and Insights. Orb repairs existing entries during the database upgrade.
+- Chat messages without a Riot message ID no longer overwrite different messages of the same length sent at the same time.
 
 ## Orb 0.9.8
 
