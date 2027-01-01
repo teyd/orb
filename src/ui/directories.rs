@@ -56,7 +56,12 @@ pub fn view_dodge_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     } else {
         for (idx, rec) in filtered.iter().enumerate() {
             if idx > 0 {
-                list = list.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                list = list.child(
+                    el().key(format!("dodge-sep-{}", rec.puuid))
+                        .h(0.5)
+                        .mx(m.cell_inset)
+                        .fill(k.c.border_muted),
+                );
             }
             list = list.child(dodge_row(s, rec, k, m));
         }
@@ -163,7 +168,12 @@ pub fn view_players_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     } else {
         for (idx, rec) in filtered.iter().enumerate() {
             if idx > 0 {
-                list = list.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                list = list.child(
+                    el().key(format!("hist-sep-{}", rec.puuid))
+                        .h(0.5)
+                        .mx(m.cell_inset)
+                        .fill(k.c.border_muted),
+                );
             }
             list = list.child(history_row(s, rec, k, m));
         }

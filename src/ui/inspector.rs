@@ -149,7 +149,7 @@ pub fn view_inspector(
         .gap(14.0);
 
     if let Some(menu) = link_menu {
-        body = body.child(menu);
+        body = body.child(menu.key("inspector-link-menu"));
     }
     if ins.open_in_open {
         body = body.on_press(|s: &mut AppState| {
@@ -226,6 +226,7 @@ pub fn view_inspector(
 
     body = body.child(
         row()
+            .key("inspector-summary")
             .gap(8.0)
             .child(summary_card("As ally", ally_w, ally_l))
             .child(summary_card("As enemy", enemy_w, enemy_l)),
@@ -236,6 +237,7 @@ pub fn view_inspector(
         let is_flagged = record.as_ref().and_then(|r| r.dodge.as_ref()).is_some();
 
         let mut dodge_card = col()
+            .key("inspector-dodge")
             .fill(k.c.layer_01)
             .border(0.5, k.c.border_muted)
             .radius(k.radius.md)
@@ -298,7 +300,7 @@ pub fn view_inspector(
 
     // 3. Rename History Timeline
     if s.settings.rename_history_enabled {
-        let mut rename_sec = col().gap(6.0).child(
+        let mut rename_sec = col().key("inspector-renames").gap(6.0).child(
             text("Rename History")
                 .font(ui_medium_style(k, 13.0))
                 .color(k.c.text_base),
@@ -353,7 +355,7 @@ pub fn view_inspector(
     } else {
         format!("Seen in {} matches", encounters.len())
     };
-    let mut enc_sec = col().gap(8.0).child(
+    let mut enc_sec = col().key("inspector-encounters").gap(8.0).child(
         text(seen_label)
             .font(ui_medium_style(k, 13.0))
             .color(k.c.text_base),
@@ -380,7 +382,12 @@ pub fn view_inspector(
 
         for (idx, (rec, p, relation)) in encounters.iter().enumerate() {
             if idx > 0 {
-                list = list.child(el().h(0.5).mx(10.0).fill(k.c.border_muted));
+                list = list.child(
+                    el().key(format!("enc-sep-{}", rec.match_id))
+                        .h(0.5)
+                        .mx(10.0)
+                        .fill(k.c.border_muted),
+                );
             }
             let map_name = s
                 .resolve_map_name(&rec.map_id)

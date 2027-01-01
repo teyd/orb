@@ -139,7 +139,12 @@ pub fn view_blocklist(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             .clip_soft(0.0);
         for (idx, b) in filtered.iter().enumerate() {
             if idx > 0 {
-                card = card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                card = card.child(
+                    el().key(format!("blocked-sep-{}", b.puuid))
+                        .h(0.5)
+                        .mx(m.cell_inset)
+                        .fill(k.c.border_muted),
+                );
             }
             let puuid = b.puuid.clone();
             let pid = b.pid.clone();

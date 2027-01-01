@@ -132,7 +132,6 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         )
     };
 
-    let self_puuid = s.self_puuid.clone();
     let self_card = col()
         .key("self-summary-card")
         .fill(k.c.layer_01)
@@ -171,6 +170,7 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 
     let last_match_section = if is_postgame {
         col()
+            .key("last-match-card")
             .fill(k.c.layer_01)
             .border(0.5, k.c.border_muted)
             .radius(k.radius.lg)
@@ -195,7 +195,6 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             _ => "—".to_string(),
         };
         let kda = format!("{}/{}/{}", last.kills, last.deaths, last.assists);
-        let _ = self_puuid;
 
         row()
             .key("last-match-card")
@@ -240,6 +239,7 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             )
     } else {
         col()
+            .key("last-match-card")
             .fill(k.c.layer_01)
             .border(0.5, k.c.border_muted)
             .radius(k.radius.lg)

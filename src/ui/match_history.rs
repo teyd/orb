@@ -482,7 +482,7 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             col_chips = col_chips.child(wrap);
         }
         if let Some(preview) = live_preview {
-            col_chips = col_chips.child(preview);
+            col_chips = col_chips.child(preview.key("history-live-preview"));
         }
         Some(col_chips)
     };
@@ -594,21 +594,24 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .min_h(0.0)
         .padding(m.page_inset)
         .gap(m.group_gap)
-        .child(toolbar);
+        .child(toolbar.key("history-toolbar"));
 
     if s.history_insights_tab {
         if let Some(chips) = chips_row {
-            root = root.child(chips);
+            root = root.child(chips.key("history-chips"));
         }
         return root.child(view_history_insights(s, has_active_filters, k, m));
     }
 
     if s.history_failed {
-        root = root.child(super::friends::recovery(
-            k,
-            "Couldn’t update match history.",
-            AppState::trigger_history_query,
-        ));
+        root = root.child(
+            super::friends::recovery(
+                k,
+                "Couldn’t update match history.",
+                AppState::trigger_history_query,
+            )
+            .key("history-failed"),
+        );
     }
     let mut scroll_inner = col()
         .gap(m.group_gap)

@@ -260,7 +260,13 @@ pub fn view_chat_archive(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         ));
     }
 
-    pills = pills.child(el().w(0.5).h(18.0).mx(4.0).fill(k.c.border_base));
+    pills = pills.child(
+        el().key("chat-pills-sep")
+            .w(0.5)
+            .h(18.0)
+            .mx(4.0)
+            .fill(k.c.border_base),
+    );
     pills = pills.child(filter_pill(
         "chat-only-self".to_string(),
         "My messages",
@@ -284,20 +290,26 @@ pub fn view_chat_archive(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     }
 
     let mut toolbar = col()
+        .key("chat-toolbar")
         .px(m.page_inset)
         .pt(12.0)
         .pb(10.0)
         .gap(8.0)
-        .child(search_row)
-        .child(pills);
+        .child(search_row.key("chat-search-row"))
+        .child(pills.key("chat-pills-row"));
 
     // Helpful plain-English example chips when the search box is empty.
     if s.chat_search_edit.text.trim().is_empty() {
-        let mut examples = row().gap(6.0).flex_wrap().center_y().child(
-            text("Try an example:")
-                .font(ui_style(k, 11.5))
-                .color(k.c.text_faint),
-        );
+        let mut examples = row()
+            .key("chat-examples")
+            .gap(6.0)
+            .flex_wrap()
+            .center_y()
+            .child(
+                text("Try an example:")
+                    .font(ui_style(k, 11.5))
+                    .color(k.c.text_faint),
+            );
         for (idx, (label, query)) in [
             ("\"all chat gg\"", "all chat gg"),
             ("\"my messages in team chat\"", "my messages in team chat"),
@@ -394,28 +406,33 @@ pub fn view_chat_archive(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             ));
         }
 
-        toolbar = toolbar.child(understood_card(
-            "Live preview · click a chip to remove",
-            vec![clear_box_button(
-                "chat-clear-text",
-                "Clear search box text (keeps channel pills)",
-                AppState::clear_chat_search_text,
+        toolbar = toolbar.child(
+            understood_card(
+                "Live preview · click a chip to remove",
+                vec![clear_box_button(
+                    "chat-clear-text",
+                    "Clear search box text (keeps channel pills)",
+                    AppState::clear_chat_search_text,
+                    k,
+                )],
+                chips,
                 k,
-            )],
-            chips,
-            k,
-        ));
+            )
+            .key("chat-understood"),
+        );
     }
 
     let mut page = col()
+        .key("chat-archive-view")
         .grow(1.0)
         .min_h(0.0)
         .child(toolbar)
-        .child(el().h(0.5).fill(k.c.border_muted));
+        .child(el().key("chat-toolbar-sep").h(0.5).fill(k.c.border_muted));
 
     if s.chat_query_failed {
         page = page.child(
             row()
+                .key("chat-query-failed")
                 .mx(m.page_inset)
                 .mt(12.0)
                 .px(12.0)
@@ -553,7 +570,7 @@ pub fn view_chat_archive(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             .scroll_bar(k)
     };
 
-    page.child(body)
+    page.child(body.key("chat-archive-body"))
 }
 
 fn keyword_spans(body: &str, terms: &[String], fg: Color, bg: Color) -> Vec<Span> {
@@ -720,6 +737,7 @@ fn chat_message_row(
     );
 
     col()
+        .key(format!("chat-msg-{}", msg.id))
         .fill(k.c.layer_01)
         .border(
             0.5,

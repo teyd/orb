@@ -366,17 +366,29 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         Route::Settings => view_settings(s, k, m),
     };
 
-    let mut panel_body = row().grow(1.0).min_h(0.0).child(main_route);
+    let mut panel_body = row()
+        .key("orb-panel-body")
+        .grow(1.0)
+        .min_h(0.0)
+        .child(main_route);
     if s.route == Route::Friends && !s.friend_requests_open {
         if s.whisper_inspector_return
             && let Some(ins) = &s.inspector
         {
             panel_body = panel_body
-                .child(el().w(0.5).fill(k.c.border_muted))
+                .child(
+                    el().key("orb-inspector-divider")
+                        .w(0.5)
+                        .fill(k.c.border_muted),
+                )
                 .child(view_inspector(s, ins, k, m));
         } else if let Some(w) = &s.active_whisper {
             panel_body = panel_body
-                .child(el().w(0.5).fill(k.c.border_muted))
+                .child(
+                    el().key("orb-whisper-divider")
+                        .w(0.5)
+                        .fill(k.c.border_muted),
+                )
                 .child(view_whisper_panel(w, k, m));
         }
     } else if s.route != Route::LiveMatch
@@ -384,7 +396,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         && let Some(ins) = &s.inspector
     {
         panel_body = panel_body
-            .child(el().w(0.5).fill(k.c.border_muted))
+            .child(
+                el().key("orb-inspector-divider")
+                    .w(0.5)
+                    .fill(k.c.border_muted),
+            )
             .child(view_inspector(s, ins, k, m));
     }
 
@@ -401,7 +417,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .border(0.5, k.c.border_muted)
         .clip_soft(0.0)
         .child(panel_header)
-        .child(el().h(0.5).fill(k.c.border_muted));
+        .child(el().key("orb-panel-divider").h(0.5).fill(k.c.border_muted));
 
     if let Some(secs) = s.rate_limit_banner {
         panel = panel.child(
@@ -419,7 +435,14 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
 
     if let Some(menu) = link_menu {
-        panel = panel.child(row().justify_end().px(16.0).pt(10.0).child(menu.w(260.0)));
+        panel = panel.child(
+            row()
+                .key("orb-link-menu")
+                .justify_end()
+                .px(16.0)
+                .pt(10.0)
+                .child(menu.w(260.0)),
+        );
     }
     if s.batch_open_menu.is_some() {
         panel_body = panel_body.on_press(|s: &mut AppState| {
@@ -432,7 +455,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     match_history::build_history_filter_overlay(s, k, &mut overlays);
     if let Some(msg) = &s.toast_message {
-        let mut actions = row().gap(6.0).center_y();
+        let mut actions = row().key("toast-actions").gap(6.0).center_y();
         if s.undo_dodge.is_some() {
             actions = actions.child(
                 Button::new("Undo")
@@ -441,7 +464,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                         s.undo_last_dodge_removal();
                         s.toast_shown_at = None;
                     })
-                    .build(k),
+                    .build(k)
+                    .key("toast-undo"),
             );
         }
         actions = actions.child(
@@ -453,7 +477,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                     s.toast_shown_at = None;
                     s.undo_dodge = None;
                 })
-                .build(k),
+                .build(k)
+                .key("toast-dismiss"),
         );
 
         let toast_pill = row()
@@ -518,6 +543,7 @@ fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
         };
 
         let left = row()
+            .key("header-left-detail")
             .gap(10.0)
             .center_y()
             .min_w(0.0)
@@ -535,14 +561,21 @@ fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
                     .build(k)
                     .key("back-to-match-history"),
             )
-            .child(el().w(1.0).h(14.0).fill(k.c.border_base))
+            .child(
+                el().key("header-detail-sep")
+                    .w(1.0)
+                    .h(14.0)
+                    .fill(k.c.border_base),
+            )
             .child(
                 text(map_name)
+                    .key("header-detail-map")
                     .font(ui_medium_style(k, 15.0))
                     .color(k.c.text_base),
             )
             .child(
                 text(meta)
+                    .key("header-detail-meta")
                     .min_w(0.0)
                     .shrink()
                     .truncate()
@@ -550,7 +583,7 @@ fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
                     .color(k.c.text_muted),
             );
 
-        let mut right = row().gap(10.0).center_y();
+        let mut right = row().key("header-right-detail").gap(10.0).center_y();
         if rec.finalized && rec.outcome != MatchOutcome::Unknown {
             let outcome_word = match rec.outcome {
                 MatchOutcome::Win => "Win",
@@ -561,6 +594,7 @@ fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
             };
             right = right.child(
                 text(outcome_word)
+                    .key("header-detail-outcome")
                     .font(ui_medium_style(k, 13.0))
                     .color(outcome_accent_color(rec.outcome, rec.finalized, k)),
             );
@@ -570,6 +604,7 @@ fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
         {
             right = right.child(
                 text(format!("{a}–{e}"))
+                    .key("header-detail-score")
                     .font(tabular_style(k, 14.0))
                     .color(k.c.text_base),
             );
@@ -584,16 +619,19 @@ fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
             && let Some(rr) = rec.self_rr_delta
         {
             let (rr_txt, rr_col) = theme::format_rr_delta(rr, k);
-            right = right.child(text(rr_txt).font(tabular_style(k, 13.0)).color(rr_col));
+            right = right.child(
+                text(rr_txt)
+                    .key("header-detail-rr")
+                    .font(tabular_style(k, 13.0))
+                    .color(rr_col),
+            );
         }
 
         if rec.finalized {
-            right = right.child(external_links::picker(
-                s,
-                k,
-                link_menu,
-                external_links::Target::Match(rec),
-            ));
+            right = right.child(
+                external_links::picker(s, k, link_menu, external_links::Target::Match(rec))
+                    .key("header-detail-links"),
+            );
         }
 
         return row()
@@ -635,20 +673,22 @@ fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
         _ => None,
     };
 
-    let mut left = row().gap(10.0).center_y().child(
+    let mut left = row().key("header-left-route").gap(10.0).center_y().child(
         text(route_title)
+            .key("header-route-title")
             .font(ui_medium_style(k, 15.0))
             .color(k.c.text_base),
     );
     if let Some(ctx) = quiet_context {
         left = left.child(
             text(format!("·  {ctx}"))
+                .key("header-route-context")
                 .font(ui_style(k, 12.5))
                 .color(k.c.text_muted),
         );
     }
 
-    let mut right = row().gap(8.0).center_y();
+    let mut right = row().key("header-right-route").gap(8.0).center_y();
     if let crate::updater::UpdateState::ReadyToRestart { version } = &s.update_state {
         right = right.child(
             Button::new(format!("Update v{version} ready"))
@@ -657,12 +697,14 @@ fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
                     navigate_to(s, Route::Settings);
                     s.settings_category = SettingsCategory::AboutUpdates;
                 })
-                .build(k),
+                .build(k)
+                .key("header-update-btn"),
         );
     }
     if s.settings.streamer_mode {
         right = right.child(
             row()
+                .key("header-streamer-pill")
                 .px(8.0)
                 .py(4.0)
                 .gap(5.0)

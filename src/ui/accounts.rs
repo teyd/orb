@@ -20,7 +20,7 @@ pub fn view_accounts(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 
 fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let is_connected = s.self_puuid.is_some();
-    let mut header_actions = row().gap(8.0).center_y();
+    let mut header_actions = row().key("acct-header-actions").gap(8.0).center_y();
     if !s.valorant_running {
         header_actions = header_actions.child(
             Button::new("Add Account")
@@ -30,7 +30,8 @@ fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         let _ = tx.send(RiotCommand::AddAccount);
                     }
                 })
-                .build(k),
+                .build(k)
+                .key("acct-add-btn"),
         );
     }
     if is_connected {
@@ -42,7 +43,8 @@ fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         let _ = tx.send(RiotCommand::SaveCurrentAccount);
                     }
                 })
-                .build(k),
+                .build(k)
+                .key("acct-save-btn"),
         );
     }
 
@@ -65,11 +67,12 @@ fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         )
         .child(header_actions);
 
-    let mut section = col().gap(10.0).child(header);
+    let mut section = col().gap(10.0).child(header.key("acct-header"));
 
     if s.valorant_running {
         section = section.child(
-            el().fill(k.c.warning.bg)
+            el().key("acct-val-running")
+                .fill(k.c.warning.bg)
                 .border(0.5, k.c.warning.border)
                 .radius(k.radius.md)
                 .px(12.0)
@@ -84,7 +87,8 @@ fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
 
     if s.saved_accounts.is_empty() {
         return section.child(
-            el().fill(k.c.layer_01)
+            el().key("acct-empty")
+                .fill(k.c.layer_01)
                 .border(0.5, k.c.border_muted)
                 .radius(k.radius.lg)
                 .padding(m.page_inset)
@@ -97,6 +101,7 @@ fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     }
 
     let mut list = col()
+        .key("acct-list")
         .fill(k.c.layer_01)
         .border(0.5, k.c.border_muted)
         .radius(k.radius.lg)
@@ -105,7 +110,12 @@ fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let mut current_in_list = false;
     for (idx, acct) in s.saved_accounts.iter().enumerate() {
         if idx > 0 {
-            list = list.child(el().h(0.5).mx(12.0).fill(k.c.border_muted));
+            list = list.child(
+                el().key(format!("acct-sep-{}", acct.puuid))
+                    .h(0.5)
+                    .mx(12.0)
+                    .fill(k.c.border_muted),
+            );
         }
         let is_cur = !matches!(s.phase, GamePhase::WaitingForRiot)
             && s.self_puuid
@@ -115,7 +125,12 @@ fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         if is_cur {
             current_in_list = true;
             if let Some(strip) = crate::ui::theme::penalties_strip(s, k, None) {
-                list = list.child(el().px(12.0).pb(10.0).child(strip));
+                list = list.child(
+                    el().key("acct-cur-penalties")
+                        .px(12.0)
+                        .pb(10.0)
+                        .child(strip),
+                );
             }
         }
     }

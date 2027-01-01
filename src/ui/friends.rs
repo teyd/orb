@@ -331,7 +331,12 @@ fn friend_rows_card(items: &[&FriendEntry], s: &AppState, k: &Kit, m: DensityMet
 
     for (idx, f) in items.iter().enumerate() {
         if idx > 0 {
-            card = card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+            card = card.child(
+                el().key(format!("friend-sep-{}", f.puuid))
+                    .h(0.5)
+                    .mx(m.cell_inset)
+                    .fill(k.c.border_muted),
+            );
         }
         let selected = s
             .active_whisper
@@ -573,13 +578,19 @@ fn view_friend_requests(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .clip_soft(0.0);
             for (idx, req) in incoming.iter().enumerate() {
                 if idx > 0 {
-                    card = card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                    card = card.child(
+                        el().key(format!("freq-in-sep-{}", req.pid))
+                            .h(0.5)
+                            .mx(m.cell_inset)
+                            .fill(k.c.border_muted),
+                    );
                 }
                 let busy = s.friend_request_pending_pids.contains(&req.pid);
                 let req_acc = (*req).clone();
                 let pid_dec = req.pid.clone();
                 card = card.child(
                     row()
+                        .key(format!("freq-in-{}", req.pid))
                         .min_h(m.roster_row_h)
                         .px(m.cell_inset)
                         .py(6.0)
@@ -652,12 +663,18 @@ fn view_friend_requests(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .clip_soft(0.0);
             for (idx, req) in outgoing.iter().enumerate() {
                 if idx > 0 {
-                    card = card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                    card = card.child(
+                        el().key(format!("freq-out-sep-{}", req.pid))
+                            .h(0.5)
+                            .mx(m.cell_inset)
+                            .fill(k.c.border_muted),
+                    );
                 }
                 let busy = s.friend_request_pending_pids.contains(&req.pid);
                 let pid_cancel = req.pid.clone();
                 card = card.child(
                     row()
+                        .key(format!("freq-out-{}", req.pid))
                         .min_h(m.roster_row_h)
                         .px(m.cell_inset)
                         .py(6.0)
