@@ -390,7 +390,7 @@ fn view_appearance(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         vec![
             setting_toggle_row(
                 "Respect Streamer Mode",
-                "Hide Incognito names during agent select and live matches. Completed matches always show available Riot IDs.",
+                "Hide Incognito names and hidden account levels during agent select and live matches. Completed matches always show available Riot IDs.",
                 s.settings.streamer_mode,
                 |s: &mut AppState| {
                     s.settings.streamer_mode = !s.settings.streamer_mode;

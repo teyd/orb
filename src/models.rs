@@ -874,9 +874,13 @@ impl ProjectedIdentity {
                 .to_string()
         };
 
-        // HideAccountLevel always wins, even when Streamer Mode is OFF.
-        let level_hidden = hide_account_level.unwrap_or(true);
-        let visible_level = if level_hidden { None } else { account_level };
+        // Respect HideAccountLevel when Streamer Mode is ON; otherwise show real (> 0) levels.
+        let level_hidden = streamer_mode && hide_account_level.unwrap_or(true);
+        let visible_level = if level_hidden {
+            None
+        } else {
+            account_level.filter(|&lvl| lvl > 0)
+        };
 
         Self {
             display_name,
@@ -1526,7 +1530,20 @@ mod tests {
         assert!(!masked.can_show_note);
         assert_eq!(masked.visible_level, Some(150));
 
-        // HideAccountLevel always wins even when Streamer Mode is OFF.
+        // With Streamer Mode ON, HideAccountLevel hides the level.
+        let masked_hidden_lvl = ProjectedIdentity::project(
+            Some("Secret#EUW"),
+            Some("Omen"),
+            Some(true),
+            Some(150),
+            Some(true),
+            true,
+        );
+        assert!(masked_hidden_lvl.is_masked);
+        assert!(masked_hidden_lvl.level_hidden);
+        assert_eq!(masked_hidden_lvl.visible_level, None);
+
+        // With Streamer Mode OFF, real (> 0) account levels are shown even when HideAccountLevel is true.
         let unmasked_hidden_lvl = ProjectedIdentity::project(
             Some("Secret#EUW"),
             Some("Omen"),
@@ -1536,8 +1553,20 @@ mod tests {
             false,
         );
         assert!(!unmasked_hidden_lvl.is_masked);
+        assert!(!unmasked_hidden_lvl.level_hidden);
         assert_eq!(unmasked_hidden_lvl.display_name, "Secret#EUW");
         assert!(unmasked_hidden_lvl.can_copy_id);
-        assert_eq!(unmasked_hidden_lvl.visible_level, None);
+        assert_eq!(unmasked_hidden_lvl.visible_level, Some(150));
+
+        // Zero / unknown account levels stay hidden as None.
+        let zero_lvl = ProjectedIdentity::project(
+            Some("Secret#EUW"),
+            Some("Omen"),
+            Some(false),
+            Some(0),
+            Some(false),
+            false,
+        );
+        assert_eq!(zero_lvl.visible_level, None);
     }
 }
