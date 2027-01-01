@@ -1518,7 +1518,9 @@ fn resolve_team_outcome(
         }
     }
     let total_rounds = ally_rounds.unwrap_or(0) + enemy_rounds.unwrap_or(0);
-    let outcome = if completion_state.eq_ignore_ascii_case("Remake")
+    let outcome = if completion_state.eq_ignore_ascii_case("All_Disconnected") {
+        MatchOutcome::Unknown
+    } else if completion_state.eq_ignore_ascii_case("Remake")
         || (completion_state.eq_ignore_ascii_case("Surrendered") && total_rounds <= 2)
         || (ally_won == Some(false) && enemy_won == Some(false) && total_rounds <= 2)
     {
@@ -1985,6 +1987,23 @@ mod tests {
         assert_eq!(groups.get("p-1"), Some(&(1, 2)));
         assert_eq!(groups.get("p-2"), Some(&(1, 2)));
         assert_eq!(groups.get("p-3"), None);
+    }
+
+    #[test]
+    fn disconnected_custom_is_not_a_remake() {
+        let teams = ["Red", "Blue"].map(|team_id| RawMatchTeam {
+            team_id,
+            won: false,
+            rounds_won: Some(0),
+        });
+        assert_eq!(
+            resolve_team_outcome(&teams, "Red", "All_Disconnected").0,
+            MatchOutcome::Unknown
+        );
+        assert_eq!(
+            resolve_team_outcome(&teams, "Red", "Remake").0,
+            MatchOutcome::Remake
+        );
     }
 
     #[test]

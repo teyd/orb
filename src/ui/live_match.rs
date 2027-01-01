@@ -191,6 +191,11 @@ fn view_menu(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             .resolve_map_name(&last.map_id)
             .unwrap_or_else(|| "Unknown map".to_string());
         let score_str = match (last.ally_rounds, last.enemy_rounds) {
+            _ if last.queue_id.eq_ignore_ascii_case("deathmatch") => "Deathmatch".to_string(),
+            (Some(0), Some(0)) if last.queue_id.eq_ignore_ascii_case("Custom Game") => {
+                "No result".to_string()
+            }
+            _ if last.outcome == MatchOutcome::Remake => "Remake".to_string(),
             (Some(a), Some(e)) => format!("{a}–{e}"),
             _ => "—".to_string(),
         };
@@ -1638,35 +1643,42 @@ fn roster_player_row(
 }
 
 pub fn outcome_strip(matches: &[MatchSummary], k: &Kit) -> El {
-    let label = match matches.len() {
-        1 => "Last match".to_string(),
-        n => format!("Last {n} matches"),
-    };
-    let mut marks = row()
-        .gap(if matches.len() > 16 { 1.0 } else { 2.0 })
-        .center_y();
+    let mut marks = row().gap(5.0).center_y();
+    let mut count = 0;
     for mt in matches {
-        marks = marks.child(outcome_mark(mt.outcome, k));
+        if matches!(
+            mt.outcome,
+            MatchOutcome::Win | MatchOutcome::Loss | MatchOutcome::Draw
+        ) {
+            marks = marks.child(outcome_mark(mt.outcome, k));
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return el();
     }
     row()
         .center_y()
-        .justify_between()
-        .gap(12.0)
-        .child(text(label).font(ui_style(k, 12.0)).color(k.c.text_muted))
+        .gap(10.0)
+        .child(
+            text("Recent form")
+                .font(ui_style(k, 12.0))
+                .color(k.c.text_muted),
+        )
         .child(marks)
 }
 
 /// Keep outcomes distinguishable by shape even without color.
 pub fn outcome_mark(outcome: MatchOutcome, k: &Kit) -> El {
-    use crate::ui::theme::{ICON_DRAW, ICON_LOSS, ICON_WIN};
-    use rune_kit::glyphs;
-
     let (symbol, tint, label) = match outcome {
-        MatchOutcome::Win => (&ICON_WIN, k.c.success.fg, "Win"),
-        MatchOutcome::Loss => (&ICON_LOSS, k.c.danger.fg, "Loss"),
-        MatchOutcome::Draw => (&ICON_DRAW, k.c.text_muted, "Draw"),
-        MatchOutcome::Remake => (&ICON_DRAW, k.c.text_faint, "Remake"),
-        MatchOutcome::Unknown => (&glyphs::CLOCK, k.c.text_faint, "Result unavailable"),
+        MatchOutcome::Win => ("W", k.c.success.fg, "Win"),
+        MatchOutcome::Loss => ("L", k.c.danger.fg, "Loss"),
+        MatchOutcome::Draw => ("D", k.c.text_muted, "Draw"),
+        MatchOutcome::Remake | MatchOutcome::Unknown => return el(),
     };
-    icon(symbol, 14.0).color(tint).role("img").label(label)
+    text(symbol)
+        .font(ui_medium_style(k, 12.0))
+        .color(tint)
+        .label(label)
+        .help(label)
 }

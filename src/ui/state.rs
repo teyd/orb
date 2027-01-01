@@ -3974,6 +3974,25 @@ pub type SceneEntry = (&'static str, fn(&mut AppState));
 pub static SCENES: &[SceneEntry] = &[
     ("waiting", scene_waiting),
     ("menu", scene_menu),
+    ("menu_unscored", |s| {
+        scene_menu(s);
+        s.self_recent_matches.truncate(3);
+        for m in &mut s.self_recent_matches {
+            m.outcome = MatchOutcome::Unknown;
+            m.queue_id = "deathmatch".into();
+        }
+    }),
+    ("history_custom", |s| {
+        scene_match_history(s);
+        let rec = &mut s.recorded_matches[0];
+        rec.queue_id = "Custom Game".into();
+        rec.ally_rounds = Some(0);
+        rec.enemy_rounds = Some(0);
+        rec.outcome = MatchOutcome::Remake;
+        rec.self_kills = Some(0);
+        rec.self_deaths = Some(0);
+        rec.self_assists = Some(0);
+    }),
     ("riot_client_only", |s| {
         scene_menu(s);
         s.valorant_active = false;

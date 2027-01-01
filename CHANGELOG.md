@@ -2,11 +2,13 @@
 
 ### improvements
 
+- Recent form shows wins, losses and draws as W, L and D. Matches without a result no longer show clock icons.
 - Orb checks the local Riot Client for missing public player names and unresolved names in recorded matches.
 - Agent select shows a question mark before a pick, a gray overlay for a tentative pick and the full-color portrait after lock-in.
 
 ### fixes
 
+- Disconnected custom games with no rounds played now show “No result” in Match History.
 - Orb retries missing Riot IDs after a match and keeps known names when a lookup returns empty fields.
 - Live Match shows “Riot ID unavailable” when Riot returns no name and Streamer Mode is off.
 - The Riot rate limit banner counts down every second and disappears when the wait ends.

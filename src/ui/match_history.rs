@@ -2289,7 +2289,7 @@ fn recorded_outcome_mark(outcome: MatchOutcome, finalized: bool, k: &Kit) -> Opt
         MatchOutcome::Win => (&ICON_WIN, "Win"),
         MatchOutcome::Loss => (&ICON_LOSS, "Loss"),
         MatchOutcome::Draw => (&ICON_DRAW, "Draw"),
-        MatchOutcome::Remake => (&ICON_DRAW, "Remake"),
+        MatchOutcome::Remake => return None,
         MatchOutcome::Unknown => return None,
     };
     Some(icon(glyph, 14.0).color(tint).role("img").label(label))
@@ -2313,6 +2313,11 @@ fn recorded_match_row(s: &AppState, rec: &RecordedMatch, now_ts: i64, k: &Kit) -
 
     let score_str = if rec.is_ffa || !rec.finalized {
         String::new()
+    } else if rec.queue_id.eq_ignore_ascii_case("Custom Game")
+        && matches!(rec.outcome, MatchOutcome::Unknown | MatchOutcome::Remake)
+        && (rec.ally_rounds, rec.enemy_rounds) == (Some(0), Some(0))
+    {
+        "No result".to_string()
     } else if rec.outcome == MatchOutcome::Remake {
         "Remake".to_string()
     } else {
