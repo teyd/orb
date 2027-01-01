@@ -2157,6 +2157,8 @@ impl AppState {
                 q
             } else if lm.is_ffa {
                 "deathmatch".to_string()
+            } else if lm.mode_id.starts_with('/') {
+                String::new()
             } else {
                 lm.mode_id.clone()
             }

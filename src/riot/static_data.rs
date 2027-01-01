@@ -139,32 +139,49 @@ impl StaticCatalog {
             if let Some(name) = self.queues.get(&key) {
                 return name.clone();
             }
-            return match key.as_str() {
-                "competitive" => "Competitive".to_string(),
-                "unrated" => "Unrated".to_string(),
-                "swiftplay" => "Swiftplay".to_string(),
-                "spikerush" => "Spike Rush".to_string(),
-                "deathmatch" => "Deathmatch".to_string(),
-                "hurm" => "Team Deathmatch".to_string(),
-                "ggteam" => "Escalation".to_string(),
-                "premier" => "Premier".to_string(),
-                "custom" => "Custom Game".to_string(),
-                "skirmish2v2" => "Skirmish 2v2".to_string(),
-                _ => queue_id.to_string(),
-            };
+            if let Some(known) = match key.as_str() {
+                "competitive" => Some("Competitive"),
+                "unrated" => Some("Unrated"),
+                "swiftplay" => Some("Swiftplay"),
+                "spikerush" => Some("Spike Rush"),
+                "deathmatch" => Some("Deathmatch"),
+                "hurm" => Some("Team Deathmatch"),
+                "ggteam" => Some("Escalation"),
+                "premier" => Some("Premier"),
+                "custom" => Some("Custom Game"),
+                "skirmish2v2" => Some("Skirmish 2v2"),
+                _ => None,
+            } {
+                return known.to_string();
+            }
+            if key.starts_with('/') {
+                if let Some(mode_name) = mode_path_display_name(&key) {
+                    return if is_custom {
+                        format!("Custom · {mode_name}")
+                    } else {
+                        mode_name.to_string()
+                    };
+                }
+                return if is_custom {
+                    "Custom Game".to_string()
+                } else {
+                    String::new()
+                };
+            }
+            return queue_id.to_string();
         }
         if is_custom {
             let m = mode_id.to_ascii_lowercase();
-            if m.contains("deathmatch") {
-                return "Custom · Deathmatch".to_string();
-            } else if m.contains("hurm") {
-                return "Custom · TDM".to_string();
-            } else if m.contains("swiftplay") {
-                return "Custom · Swiftplay".to_string();
-            } else if m.contains("skirmish") {
-                return "Custom · Skirmish".to_string();
+            if let Some(mode_name) = mode_path_display_name(&m) {
+                return format!("Custom · {mode_name}");
             }
             return "Custom Game".to_string();
+        }
+        if !mode_id.is_empty() {
+            let m = mode_id.to_ascii_lowercase();
+            if let Some(mode_name) = mode_path_display_name(&m) {
+                return mode_name.to_string();
+            }
         }
         String::new()
     }
@@ -585,4 +602,56 @@ async fn download_pngs(http: &Client, tasks: Vec<(String, PathBuf)>, concurrency
         .buffer_unordered(concurrency)
         .collect::<Vec<()>>()
         .await;
+}
+
+fn mode_path_display_name(lower_path: &str) -> Option<&'static str> {
+    if lower_path.contains("swiftplay") {
+        Some("Swiftplay")
+    } else if lower_path.contains("hurm") {
+        Some("Team Deathmatch")
+    } else if lower_path.contains("deathmatch") {
+        Some("Deathmatch")
+    } else if lower_path.contains("quickbomb") || lower_path.contains("spikerush") {
+        Some("Spike Rush")
+    } else if lower_path.contains("gungame")
+        || lower_path.contains("ggteam")
+        || lower_path.contains("escalation")
+    {
+        Some("Escalation")
+    } else if lower_path.contains("skirmish") {
+        Some("Skirmish")
+    } else if lower_path.contains("snowball") {
+        Some("Snowball Fight")
+    } else if lower_path.contains("onefa") || lower_path.contains("replication") {
+        Some("Replication")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_swiftplay_and_other_unreal_mode_paths() {
+        let catalog = StaticCatalog::default();
+        let raw_swiftplay = "/Game/GameModes/_Development/Swiftplay_EndOfRoundCredits/Swiftplay_EoRCredits_GameMode.Swiftplay_EoRCredits_GameMode_C";
+        assert_eq!(
+            catalog.queue_display_name(raw_swiftplay, "", false),
+            "Swiftplay"
+        );
+        assert_eq!(
+            catalog.queue_display_name("", raw_swiftplay, false),
+            "Swiftplay"
+        );
+        assert_eq!(
+            catalog.queue_display_name("", raw_swiftplay, true),
+            "Custom · Swiftplay"
+        );
+        assert_eq!(
+            catalog.queue_display_name("/Game/GameModes/Unknown/Foo.Foo_C", "", false),
+            ""
+        );
+    }
 }
