@@ -20,8 +20,8 @@ use crate::dev_capture::{
 };
 use crate::models::{
     AppSettings, BlockedPlayer, FriendEntry, FriendStatus, GamePhase, MatchSummary,
-    ParticipantRole, PlayerRecord, RankInfo, RecordedMatch, SelectionState,
-    ShopSnapshot, TeamSide, TwitchStreamInfo, WhisperMessage,
+    ParticipantRole, PlayerRecord, RankInfo, RecordedMatch, SelectionState, ShopSnapshot, TeamSide,
+    TwitchStreamInfo, WhisperMessage,
 };
 use crate::platform;
 use crate::riot::api::{
@@ -3573,11 +3573,7 @@ async fn presence_queue_id(local: &LocalRiotClient, self_puuid: &str) -> Option<
         .filter(|queue_id| !queue_id.trim().is_empty())
 }
 
-fn apply_queue_clear_for_transition(
-    last_queue_id: &mut String,
-    from: &GamePhase,
-    to: &GamePhase,
-) {
+fn apply_queue_clear_for_transition(last_queue_id: &mut String, from: &GamePhase, to: &GamePhase) {
     let exits_live_match = matches!(from, GamePhase::PreGame | GamePhase::InGame)
         && matches!(
             to,
@@ -3736,7 +3732,10 @@ async fn bootstrap_session(
         .as_ref()
         .and_then(|parsed| parsed.queue_id.clone())
         .filter(|queue_id| !queue_id.trim().is_empty());
-    let glz_loop_state = session_res.as_ref().ok().map(|sess| sess.loop_state.as_str());
+    let glz_loop_state = session_res
+        .as_ref()
+        .ok()
+        .map(|sess| sess.loop_state.as_str());
     let initial_phase = resolve_bootstrap_phase(glz_loop_state, presence_phase);
     let valorant_active = session_res.is_ok() || self_presence.is_some();
 
@@ -5408,22 +5407,35 @@ fn spawn_post_match_finalization(
     session_tasks.spawn(async move {
         tokio::time::sleep(Duration::from_secs(3)).await;
         let finalized = finalize_match_with_retry(
-            &remote, &storage, &auth, &match_id, &rate_limiter, &dev_capture, &events, &waker,
+            &remote,
+            &storage,
+            &auth,
+            &match_id,
+            &rate_limiter,
+            &dev_capture,
+            &events,
+            &waker,
         )
         .await;
         if !finalized {
             tokio::time::sleep(Duration::from_secs(10)).await;
             let _ = finalize_match_with_retry(
-                &remote, &storage, &auth, &match_id, &rate_limiter, &dev_capture, &events, &waker,
+                &remote,
+                &storage,
+                &auth,
+                &match_id,
+                &rate_limiter,
+                &dev_capture,
+                &events,
+                &waker,
             )
             .await;
         }
-        if let Ok(ranks) = remote.get_player_ranks(&auth, &auth.self_puuid, &seasons).await {
-            mmr_cache.insert(
-                &auth.self_puuid,
-                ranks.current.clone(),
-                ranks.peak.clone(),
-            );
+        if let Ok(ranks) = remote
+            .get_player_ranks(&auth, &auth.self_puuid, &seasons)
+            .await
+        {
+            mmr_cache.insert(&auth.self_puuid, ranks.current.clone(), ranks.peak.clone());
             push_event(
                 &events,
                 &waker,
@@ -5444,8 +5456,7 @@ fn pending_match_needs_finalization(
 ) -> bool {
     !record.finalized
         && record.self_puuid.eq_ignore_ascii_case(self_puuid)
-        && !active_match_id
-            .is_some_and(|active| record.match_id.eq_ignore_ascii_case(active))
+        && !active_match_id.is_some_and(|active| record.match_id.eq_ignore_ascii_case(active))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6485,8 +6496,9 @@ mod tests {
                 | RiotCommand::SetRosterBlock { .. }
                 | RiotCommand::SendWhisper { .. }
                 | RiotCommand::InviteFriendToParty { .. } => assert!(cmd.allowed_in_dev(true)),
-                RiotCommand::ApplyUpdate
-                | RiotCommand::LaunchRiotClient => assert!(!cmd.allowed_in_dev(true)),
+                RiotCommand::ApplyUpdate | RiotCommand::LaunchRiotClient => {
+                    assert!(!cmd.allowed_in_dev(true))
+                }
                 _ => {}
             }
             // Verify rejection events reset UI pending states cleanly.
@@ -7364,10 +7376,13 @@ mod tests {
         }
         for (from, to) in [
             (GamePhase::PreGame, GamePhase::InGame),
-            (GamePhase::Menu, GamePhase::InQueue {
-                queue_id: "unrated".into(),
-                party_size: None,
-            }),
+            (
+                GamePhase::Menu,
+                GamePhase::InQueue {
+                    queue_id: "unrated".into(),
+                    party_size: None,
+                },
+            ),
             (GamePhase::InGame, GamePhase::PreGame),
         ] {
             let mut queue_id = "competitive".to_string();
@@ -7408,8 +7423,9 @@ mod tests {
     #[test]
     fn self_valorant_presence_extracts_active_presence_only() {
         use base64::Engine as _;
-        let b64 = base64::engine::general_purpose::STANDARD
-            .encode(r#"{"sessionLoopState":"MENUS","partyState":"MATCHMAKING","queueId":"competitive"}"#);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(
+            r#"{"sessionLoopState":"MENUS","partyState":"MATCHMAKING","queueId":"competitive"}"#,
+        );
         let presences = vec![
             presence("p-self", "valorant", "mobile", Some(&b64)),
             presence("p-other", "valorant", "chat", Some(&b64)),
@@ -7511,9 +7527,7 @@ mod tests {
         let mut finalized = rec.clone();
         finalized.finalized = true;
         assert!(!pending_match_needs_finalization(
-            &finalized,
-            "p-self",
-            None
+            &finalized, "p-self", None
         ));
     }
 

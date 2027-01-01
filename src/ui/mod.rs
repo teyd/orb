@@ -116,10 +116,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= s.copy_feedback.poll(now);
     // Schedule next penalty countdown tick only while penalties are visible and non-indefinite.
-    if !s.account_penalties.is_empty()
-        && !s.penalties_unverified
-        && s.route == Route::LiveMatch
-    {
+    if !s.account_penalties.is_empty() && !s.penalties_unverified && s.route == Route::LiveMatch {
         let now_ts = chrono::Utc::now().timestamp();
         let next_delay = s
             .account_penalties

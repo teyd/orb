@@ -9,8 +9,8 @@ use crate::config::ConfigFile;
 use crate::models::{
     AliasObservation, AppSettings, DodgeEntry, ExternalTool, FriendEntry, FriendStatus, GamePhase,
     MatchOutcome, MatchSummary, NightMarketOffer, ParticipantRole, PlayerRecord, ProjectedIdentity,
-    RankInfo, RecordedMatch, RecordedMatchPlayer, SelectionState, ShopBundle,
-    ShopOfferItem, ShopSnapshot, TeamSide, TwitchStreamInfo, WalletBalances, WindowMaterial,
+    RankInfo, RecordedMatch, RecordedMatchPlayer, SelectionState, ShopBundle, ShopOfferItem,
+    ShopSnapshot, TeamSide, TwitchStreamInfo, WalletBalances, WindowMaterial,
 };
 use crate::platform;
 use crate::riot::static_data::StaticCatalog;
@@ -505,8 +505,7 @@ fn merge_recorded_matches_snapshot(
             if inc.finalized {
                 continue;
             }
-            let is_active =
-                active_match_id.is_some_and(|id| !id.is_empty() && cur.match_id == id);
+            let is_active = active_match_id.is_some_and(|id| !id.is_empty() && cur.match_id == id);
             if cur.finalized || is_active {
                 *inc = cur.clone();
                 continue;
@@ -1862,11 +1861,10 @@ impl AppState {
         if self.is_fixture_scene {
             return;
         }
-        let need_agents_and_tiers =
-            !matches!(
-                self.phase,
-                GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. }
-            ) || self.route == Route::MatchHistory;
+        let need_agents_and_tiers = !matches!(
+            self.phase,
+            GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. }
+        ) || self.route == Route::MatchHistory;
         let need_shop =
             self.settings.shop_enabled && self.route == Route::Shop && self.shop.is_some();
         let active_map = self
@@ -3122,8 +3120,7 @@ impl AppState {
                         && self.settings.match_found_toast_enabled
                         && !self.is_fixture_scene
                         && !snap.match_id.is_empty()
-                        && self.notified_pregame_match_id.as_deref()
-                            != Some(snap.match_id.as_str())
+                        && self.notified_pregame_match_id.as_deref() != Some(snap.match_id.as_str())
                     {
                         self.notified_pregame_match_id = Some(snap.match_id.clone());
                         platform::send_match_found_toast();
@@ -4092,9 +4089,7 @@ fn pregame_snapshot_refresh_merges_mutable_fields_and_preserves_enriched_state()
     let original_peak = state.live_match.as_ref().unwrap().players[0]
         .peak_rank
         .clone();
-    let original_record = state.live_match.as_ref().unwrap().players[0]
-        .record
-        .clone();
+    let original_record = state.live_match.as_ref().unwrap().players[0].record.clone();
     {
         let self_player = &mut state.live_match.as_mut().unwrap().players[0];
         self_player.party_id = Some("party-alpha".into());
@@ -4192,7 +4187,11 @@ fn pregame_snapshot_refresh_merges_mutable_fields_and_preserves_enriched_state()
     assert_eq!(lm.self_team, TeamSide::Red);
     assert_eq!(lm.enemy_lock_count, Some((4, 5)));
     assert_eq!(lm.players.len(), 3);
-    assert!(!lm.players.iter().any(|p| p.puuid == "p-2" || p.puuid == "p-5"));
+    assert!(
+        !lm.players
+            .iter()
+            .any(|p| p.puuid == "p-2" || p.puuid == "p-5")
+    );
     assert!(lm.players.iter().any(|p| p.puuid == "p-6"));
 
     let self_player = &lm.players[0];
@@ -4208,10 +4207,7 @@ fn pregame_snapshot_refresh_merges_mutable_fields_and_preserves_enriched_state()
     assert_eq!(self_player.party_id.as_deref(), Some("party-alpha"));
     let rec = self_player.record.as_ref().unwrap();
     assert_eq!(rec.game_name, original_record.as_ref().unwrap().game_name);
-    assert_eq!(
-        rec.dodge.as_ref().map(|d| d.note.as_str()),
-        Some("keep")
-    );
+    assert_eq!(rec.dodge.as_ref().map(|d| d.note.as_str()), Some("keep"));
 
     let p3 = lm.players.iter().find(|p| p.puuid == "p-3").unwrap();
     assert_eq!(p3.party_id.as_deref(), Some("party-new"));
@@ -4492,24 +4488,15 @@ fn directories_loaded_syncs_live_match_dodge_state() {
     let mut p2_authoritative = p2_dodge;
     p2_authoritative.dodge = None;
 
-    state.events = Some(Arc::new(Mutex::new(vec![
-        RiotEvent::DirectoriesLoaded {
-            applied_mutation_gen: 0,
-            dodged_players: vec![p3_record.clone()],
-            all_players: vec![p2_authoritative, p3_record],
-        },
-    ])));
+    state.events = Some(Arc::new(Mutex::new(vec![RiotEvent::DirectoriesLoaded {
+        applied_mutation_gen: 0,
+        dodged_players: vec![p3_record.clone()],
+        all_players: vec![p2_authoritative, p3_record],
+    }])));
     assert!(state.drain_riot_events());
 
     let lm = state.live_match.as_ref().unwrap();
-    assert!(
-        lm.players[1]
-            .record
-            .as_ref()
-            .unwrap()
-            .dodge
-            .is_none()
-    );
+    assert!(lm.players[1].record.as_ref().unwrap().dodge.is_none());
     assert_eq!(
         lm.players[2]
             .record
@@ -7828,10 +7815,7 @@ mod feature_settings_tests {
                         _ => {}
                     }
                 }
-                assert!(
-                    saw_party,
-                    "expected LoadParty for {source:?} -> {target:?}"
-                );
+                assert!(saw_party, "expected LoadParty for {source:?} -> {target:?}");
                 assert!(
                     saw_penalties,
                     "expected LoadPenalties for {source:?} -> {target:?}"
