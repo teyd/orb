@@ -1,5 +1,13 @@
 ## Unreleased
 
+### improvements
+
+- Agent select shows a question mark before a pick, a gray overlay for a tentative pick and the full-color portrait after lock-in.
+
+### fixes
+
+- Missing Riot IDs no longer appear as hidden by Streamer Mode when the setting is off.
+
 ## Orb 0.9.9
 
 ### new

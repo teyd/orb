@@ -26,6 +26,9 @@ function Test-OrbScene {
     if ($Without -and ($tree.elements.text -match $Without -or $tree.elements.key -match $Without)) {
         throw "$name contains unexpected content matching $Without"
     }
+    if ($Scene -eq 'pregame' -and !$Script -and $tree.elements.text -notcontains '?') {
+        throw 'Agent select should show a question mark for an unselected agent.'
+    }
     if ($Scene -in 'match_history_detail','ingame_names' -and !$Script -and !($tree.elements.text -match 'HiddenPro')) {
         throw 'Expected the known Riot ID in the unmasked scene.'
     }
@@ -57,6 +60,7 @@ try {
     Test-OrbScene chat_no_query @('orb-sidebar')
     Test-OrbScene ingame_blocked @('roster-unblock-p-2','roster-block-p-3') -Without 'HiddenPro|roster-(un)?block-self-1'
     Test-OrbScene ingame_blocked @('confirm-block-p-2','cancel-block-p-2') -Script roster-unblock -Without 'HiddenPro'
+    Test-OrbScene pregame @('roster-p-4') -Without 'HiddenPro'
     Test-OrbScene pregame @('confirm-block-p-2','cancel-block-p-2') -Script roster-block -Without 'HiddenPro'
     Test-OrbScene riot_client_only @('self-summary-card') -Without 'party-card|Party unavailable|404'
     Test-OrbScene menu_party @('party-card','party-access-seg')

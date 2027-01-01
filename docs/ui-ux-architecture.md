@@ -81,8 +81,8 @@ Reserve exact bounds during decoding and retry. Never fetch, stat or decode file
 | Cell | Contract |
 |---|---|
 | Agent | Join CharacterID to playable agent UUID from `/v1/agents`. Use `displayIcon` in a 30–32px square with `.pixels_fit(image.pixels(), SurfaceFit::Fill).clip_rounded(6.0)`. Expose the name through tooltip and accessibility only in this column. |
-| State | Place a 12px indicator beside the portrait, outside its clip. Use `k.glyph.lock` at full foreground for confirmed Locked and a custom `UNLOCK` in muted foreground for Selected or Hovered. Announce the precise state on focus. |
-| Choosing | Empty CharacterID in select gets a subtle empty slot with no glyph. For missing artwork on a known pick use a neutral image placeholder and retain the state and accessible name. |
+| State | A gray overlay marks a tentative pick. Locked agents use the standard full-color portrait. Expose the state on hover. |
+| Choosing | Show a centered question mark until an agent is selected. Missing artwork for a known pick keeps its selection state. |
 | Current | Join the normalized tier to `/v1/competitivetiers` in the matching tier set. Use `smallIcon` at 22–24px with `.pixels_fit(image.pixels(), SurfaceFit::Fit)` followed by compact “54 RR”. |
 | Peak | Resolve the peak independently using the same PNG renderer. Show the icon alone with full tier, division and act on hover and focus. Include division in the accessible name of both ranks. |
 | Fallback | If tier artwork fails, use a short division such as D2 or A1. Never substitute colored dots. Distinguish Unranked, pending and unavailable. |
@@ -180,7 +180,7 @@ Distinguish “Players appear here after your first match”, “No flagged play
 
 Derive a single presentation model before building rows, search indexes, accessibility names, clipboard actions, menus or notifications. Recheck at action time.
 
-- Streamer Mode defaults **On**. For Incognito or unresolved privacy, show the agent alias or “Hidden” in muted text followed by a small `OUTLINE_EYE_SLASH` from the theme. Use “Streamer Mode · Identity hidden” for tooltip and accessible description. No pill. Leave other IDs visible.
+- Streamer Mode defaults **On**. For Incognito or unresolved privacy, show the agent alias or “Hidden” in muted text followed by a small `OUTLINE_EYE_SLASH` from the theme. Use “Streamer Mode · Identity hidden” for tooltip and accessible description. With Streamer Mode off, unavailable names fall back to the agent without the eye icon. Keep copy and profile links disabled until a Riot ID is available.
 - Apply restrictions only during agent select and play, scoped to the current match ID. Completed matches, player directories and archived conversations show known names even when a previous encounter was Incognito. Keep stats and a generic flag. Allow toggling membership but hide notes, note editing, real names, earlier identities, copy and external links. Exclude hidden values from search, sorting, accessibility and logs. Withhold level whenever disclosure is hidden or unknown.
 - Switching On immediately dismisses identifying popovers, invalidates visible projections and clears sensitive queries. Previously copied text and opened browser pages cannot be recalled. Switching Off explains that real IDs may be shown. Rename tracking is independent and can persist observed aliases locally while masked.
 - With Dodge List disabled remove route, filters, flags, inspector section, actions and notifications. Redirect an active list to Live Match. With tracking disabled stop recording alias changes, hide timelines, counts and prior-name search, retain current identity for encountered players. Both switches preserve existing saved records. Explain retention beside each switch.

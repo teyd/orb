@@ -208,8 +208,6 @@ pub fn agent_portrait(k: &Kit, img: Option<&Image>, size: f32) -> El {
     slot
 }
 
-/// Agent Select (`PREGAME`) portrait state: Choosing = empty slot, Selected = 65% opacity + muted
-/// border, Locked = 100% opacity + crisp 1.5px primary outline (zero floating padlocks).
 pub fn agent_portrait_pregame(
     k: &Kit,
     img: Option<&Image>,
@@ -217,41 +215,23 @@ pub fn agent_portrait_pregame(
     state: crate::models::SelectionState,
 ) -> El {
     use crate::models::SelectionState;
-    let radius = 6.0;
     match state {
-        SelectionState::Choosing => el()
-            .size(size, size)
-            .radius(radius)
-            .fill(k.c.layer_01)
-            .border(1.0, k.c.border_muted)
-            .role("img"),
-        SelectionState::Selected => {
-            let mut slot = el()
-                .size(size, size)
-                .radius(radius)
-                .clip_rounded(radius)
-                .fill(k.c.layer_02)
-                .border(1.0, k.c.border_muted)
-                .opacity(0.65)
-                .role("img");
-            if let Some(image) = img {
-                slot = slot.pixels_fit(image.pixels(), SurfaceFit::Fill);
-            }
-            slot
-        }
-        SelectionState::Locked => {
-            let mut slot = el()
-                .size(size, size)
-                .radius(radius)
-                .clip_rounded(radius)
-                .fill(k.c.layer_02)
-                .border(1.5, k.c.text_base.alpha(0.85))
-                .role("img");
-            if let Some(image) = img {
-                slot = slot.pixels_fit(image.pixels(), SurfaceFit::Fill);
-            }
-            slot
-        }
+        SelectionState::Choosing => agent_portrait(k, None, size)
+            .center()
+            .child(
+                text("?")
+                    .font(ui_style(k, size * 0.62))
+                    .color(k.c.text_muted),
+            )
+            .help("Choosing an agent"),
+        SelectionState::Selected => agent_portrait(k, img, size)
+            .child(
+                el().size(size, size)
+                    .radius(6.0)
+                    .fill(Color::srgb(0x64646B).alpha(0.52)),
+            )
+            .help("Selected, not locked in"),
+        SelectionState::Locked => agent_portrait(k, img, size).help("Locked in"),
     }
 }
 
@@ -762,6 +742,14 @@ pub fn projected_name_label(
                     .color(k.c.text_muted),
             )
             .child(icon(&oc_icons::OUTLINE_EYE_SLASH, 13.0).color(k.c.text_faint))
+    } else if !proj.can_copy_id {
+        text(&proj.display_name)
+            .min_w(0.0)
+            .shrink()
+            .truncate()
+            .font(ui_style(k, 13.0))
+            .color(k.c.text_muted)
+            .help("Riot ID unavailable")
     } else if let Some((name, tag)) = proj.display_name.split_once('#') {
         riot_id_label(name, tag, k)
     } else {

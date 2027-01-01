@@ -860,8 +860,7 @@ impl ProjectedIdentity {
         // Unresolved privacy is treated as masked while Streamer Mode is ON.
         let riot_id = riot_id.map(str::trim).filter(|id| !id.is_empty());
         let has_real_id = riot_id.is_some();
-        let server_redacted = !has_real_id && incognito == Some(true);
-        let is_masked = (streamer_mode && incognito.unwrap_or(true)) || server_redacted;
+        let is_masked = streamer_mode && incognito.unwrap_or(true);
         let display_name = if is_masked {
             agent_name
                 .filter(|s| !s.is_empty())
@@ -1502,6 +1501,7 @@ mod tests {
             for privacy in [None, Some(false), Some(true)] {
                 let p = ProjectedIdentity::project(id, Some("Omen"), privacy, None, None, false);
                 assert_eq!(p.display_name, "Omen");
+                assert!(!p.is_masked);
                 assert!(!p.can_copy_id && !p.can_open_external);
             }
         }

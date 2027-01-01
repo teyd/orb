@@ -2295,7 +2295,14 @@ impl AppState {
             self.masks_current_view(),
         );
         if !proj.can_open_external {
-            self.toast_message = Some("Player is hidden by Streamer Mode".to_string());
+            self.toast_message = Some(
+                if proj.is_masked {
+                    "Player is hidden by Streamer Mode"
+                } else {
+                    "Riot ID unavailable"
+                }
+                .to_string(),
+            );
             return;
         }
         let enabled: Vec<_> = self
@@ -2377,7 +2384,7 @@ impl AppState {
         self.batch_open_menu = None;
         if urls.is_empty() {
             self.toast_message = Some(if skipped > 0 {
-                format!("All {group_label} players are hidden by Streamer Mode")
+                format!("No {group_label} profiles have a visible Riot ID")
             } else {
                 format!("No {group_label} profiles available to open")
             });
@@ -2387,7 +2394,7 @@ impl AppState {
             Ok(n) => {
                 let msg = if skipped > 0 {
                     format!(
-                        "Opening {n} {} on {} ({skipped} hidden by Streamer Mode)",
+                        "Opening {n} {} on {} ({skipped} unavailable)",
                         if n == 1 { "profile" } else { "profiles" },
                         tool.name
                     )
