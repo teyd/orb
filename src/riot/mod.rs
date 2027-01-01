@@ -1022,6 +1022,32 @@ fn spawn_static_catalog_sync(
     });
 }
 
+/// Run a local Riot Client read guarded by lockfile stability. Any lockfile read failure or
+/// rotation (before or during the read) aborts the stale result and emits the caller's failure
+/// event so UI loading states never hang.
+async fn run_lockfile_guarded<F, Fut>(
+    expected_lockfile: Option<LockfileData>,
+    read_lockfile: impl Fn() -> Result<LockfileData, local::LocalError>,
+    on_abort: impl Fn() -> RiotEvent,
+    load: F,
+) -> RiotEvent
+where
+    F: FnOnce(LockfileData) -> Fut,
+    Fut: std::future::Future<Output = RiotEvent>,
+{
+    let Ok(lockfile) = read_lockfile() else {
+        return on_abort();
+    };
+    if expected_lockfile.is_some_and(|expected| expected != lockfile) {
+        return on_abort();
+    }
+    let event = load(lockfile.clone()).await;
+    if read_lockfile().ok().as_ref() != Some(&lockfile) {
+        return on_abort();
+    }
+    event
+}
+
 async fn load_whisper_event(
     client: Result<LocalRiotClient, local::LocalError>,
     cid: String,
@@ -2113,37 +2139,18 @@ async fn run_service_loop(
                         let expected_lockfile = active_local.as_ref().map(|l| l.lockfile().clone());
                         let merge_mock = crate::runtime::dev_seed_enabled();
                         let handle = session_tasks.spawn(async move {
-                            let Ok(lf) = LockfileData::read_default() else {
-                                if merge_mock {
-                                    push_event(
-                                        &events_c,
-                                        &waker_c,
-                                        RiotEvent::FriendsLoaded(crate::dev_seed::mock_friends()),
-                                    );
-                                } else {
-                                    push_event(&events_c, &waker_c, RiotEvent::FriendsFailed);
-                                }
-                                return;
-                            };
-                            if expected_lockfile.as_ref().is_some_and(|exp| exp != &lf) {
-                                return;
-                            }
-                            let Ok(local) = LocalRiotClient::new(lf.clone()) else {
-                                if merge_mock {
-                                    push_event(
-                                        &events_c,
-                                        &waker_c,
-                                        RiotEvent::FriendsLoaded(crate::dev_seed::mock_friends()),
-                                    );
-                                } else {
-                                    push_event(&events_c, &waker_c, RiotEvent::FriendsFailed);
-                                }
-                                return;
-                            };
-                            let mut event = load_friends_event(&local, &cat_c, &cap_c).await;
-                            if LockfileData::read_default().ok().as_ref() != Some(&lf) {
-                                return;
-                            }
+                            let mut event = run_lockfile_guarded(
+                                expected_lockfile,
+                                LockfileData::read_default,
+                                || RiotEvent::FriendsFailed,
+                                |lf| async move {
+                                    let Ok(local) = LocalRiotClient::new(lf) else {
+                                        return RiotEvent::FriendsFailed;
+                                    };
+                                    load_friends_event(&local, &cat_c, &cap_c).await
+                                },
+                            )
+                            .await;
                             if merge_mock {
                                 match &mut event {
                                     RiotEvent::FriendsLoaded(list) => {
@@ -2221,20 +2228,19 @@ async fn run_service_loop(
                             continue;
                         }
                         let handle = session_tasks.spawn(async move {
-                            let lockfile = LockfileData::read_default();
-                            if let Ok(ref lf) = lockfile
-                                && expected_lockfile.as_ref().is_some_and(|exp| exp != lf)
-                            {
-                                return;
-                            }
-                            let lf_snapshot = lockfile.as_ref().ok().cloned();
-                            let client = lockfile.and_then(LocalRiotClient::new);
-                            let event = load_whisper_event(client, cid, &self_puuid).await;
-                            if let Some(ref lf) = lf_snapshot
-                                && LockfileData::read_default().ok().as_ref() != Some(lf)
-                            {
-                                return;
-                            }
+                            let cid_abort = cid.clone();
+                            let event = run_lockfile_guarded(
+                                expected_lockfile,
+                                LockfileData::read_default,
+                                move || RiotEvent::WhisperLoadFailed {
+                                    cid: cid_abort.clone(),
+                                },
+                                |lf| async move {
+                                    let client = LocalRiotClient::new(lf);
+                                    load_whisper_event(client, cid, &self_puuid).await
+                                },
+                            )
+                            .await;
                             push_event(&events_c, &waker_c, event);
                         });
                         replace_task(&mut reads.whisper, handle, "whisper");
@@ -2284,21 +2290,18 @@ async fn run_service_loop(
                         let waker_c = waker.clone();
                         let expected_lockfile = active_local.as_ref().map(|l| l.lockfile().clone());
                         let handle = session_tasks.spawn(async move {
-                            let Ok(lf) = LockfileData::read_default() else {
-                                push_event(&events_c, &waker_c, RiotEvent::BlocklistFailed);
-                                return;
-                            };
-                            if expected_lockfile.as_ref().is_some_and(|exp| exp != &lf) {
-                                return;
-                            }
-                            let Ok(local) = LocalRiotClient::new(lf.clone()) else {
-                                push_event(&events_c, &waker_c, RiotEvent::BlocklistFailed);
-                                return;
-                            };
-                            let event = load_blocklist_event(&local, &cap_c).await;
-                            if LockfileData::read_default().ok().as_ref() != Some(&lf) {
-                                return;
-                            }
+                            let event = run_lockfile_guarded(
+                                expected_lockfile,
+                                LockfileData::read_default,
+                                || RiotEvent::BlocklistFailed,
+                                |lf| async move {
+                                    let Ok(local) = LocalRiotClient::new(lf) else {
+                                        return RiotEvent::BlocklistFailed;
+                                    };
+                                    load_blocklist_event(&local, &cap_c).await
+                                },
+                            )
+                            .await;
                             push_event(&events_c, &waker_c, event);
                         });
                         replace_task(&mut reads.blocklist, handle, "blocklist");
@@ -2597,55 +2600,49 @@ async fn run_service_loop(
                         let expected_lockfile = active_local.as_ref().map(|l| l.lockfile().clone());
                         let merge_mock = crate::runtime::dev_seed_enabled();
                         let handle = session_tasks.spawn(async move {
-                            let lockfile = LockfileData::read_default();
-                            if let Ok(ref lf) = lockfile
-                                && expected_lockfile.as_ref().is_some_and(|exp| exp != lf)
-                            {
-                                return;
-                            }
-                            let lf_snapshot = lockfile.as_ref().ok().cloned();
-                            let res = match lockfile.and_then(LocalRiotClient::new) {
-                                Ok(local) => local.fetch_friend_requests().await,
-                                Err(e) => Err(e),
-                            };
-                            if let Some(ref lf) = lf_snapshot
-                                && LockfileData::read_default().ok().as_ref() != Some(lf)
-                            {
-                                return;
-                            }
-                            match res {
-                                Ok(mut reqs) => {
-                                    if merge_mock {
-                                        reqs.extend(crate::dev_seed::mock_friend_requests());
-                                    }
-                                    push_event(&ev, &wk, RiotEvent::FriendRequestsLoaded(reqs));
-                                }
-                                Err(_) if merge_mock => {
-                                    push_event(
-                                        &ev,
-                                        &wk,
+                            let abort_merge_mock = merge_mock;
+                            let event = run_lockfile_guarded(
+                                expected_lockfile,
+                                LockfileData::read_default,
+                                move || {
+                                    if abort_merge_mock {
                                         RiotEvent::FriendRequestsLoaded(
                                             crate::dev_seed::mock_friend_requests(),
+                                        )
+                                    } else {
+                                        RiotEvent::FriendRequestsFailed { status_code: None }
+                                    }
+                                },
+                                |lf| async move {
+                                    let res = match LocalRiotClient::new(lf) {
+                                        Ok(local) => local.fetch_friend_requests().await,
+                                        Err(e) => Err(e),
+                                    };
+                                    match res {
+                                        Ok(mut reqs) => {
+                                            if merge_mock {
+                                                reqs.extend(
+                                                    crate::dev_seed::mock_friend_requests(),
+                                                );
+                                            }
+                                            RiotEvent::FriendRequestsLoaded(reqs)
+                                        }
+                                        Err(_) if merge_mock => RiotEvent::FriendRequestsLoaded(
+                                            crate::dev_seed::mock_friend_requests(),
                                         ),
-                                    );
-                                }
-                                Err(local::LocalError::Status(code)) => {
-                                    push_event(
-                                        &ev,
-                                        &wk,
-                                        RiotEvent::FriendRequestsFailed {
-                                            status_code: Some(code),
+                                        Err(local::LocalError::Status(code)) => {
+                                            RiotEvent::FriendRequestsFailed {
+                                                status_code: Some(code),
+                                            }
+                                        }
+                                        Err(_) => RiotEvent::FriendRequestsFailed {
+                                            status_code: None,
                                         },
-                                    );
-                                }
-                                Err(_) => {
-                                    push_event(
-                                        &ev,
-                                        &wk,
-                                        RiotEvent::FriendRequestsFailed { status_code: None },
-                                    );
-                                }
-                            }
+                                    }
+                                },
+                            )
+                            .await;
+                            push_event(&ev, &wk, event);
                         });
                         replace_task(&mut reads.friend_requests, handle, "friend_requests");
                     }
@@ -6831,6 +6828,97 @@ mod tests {
         assert!(
             matches!(ev, RiotEvent::WhisperSendFailed { cid, body, .. } if cid == "c6" && body == "hello")
         );
+    }
+
+    #[tokio::test]
+    async fn lockfile_guard_emits_failure_events_on_mismatch_and_rotation() {
+        let lf_a = LockfileData {
+            name: "Riot Client".into(),
+            pid: 1,
+            port: 1001,
+            password: "a".into(),
+            protocol: "https".into(),
+        };
+        let lf_b = LockfileData {
+            name: "Riot Client".into(),
+            pid: 2,
+            port: 1002,
+            password: "b".into(),
+            protocol: "https".into(),
+        };
+
+        // An expected-lockfile mismatch aborts before loading and emits each failure event.
+        let ev = run_lockfile_guarded(
+            Some(lf_a.clone()),
+            || Ok(lf_b.clone()),
+            || RiotEvent::FriendsFailed,
+            |_| async { RiotEvent::FriendsLoaded(Vec::new()) },
+        )
+        .await;
+        assert!(matches!(ev, RiotEvent::FriendsFailed));
+
+        let ev = run_lockfile_guarded(
+            Some(lf_a.clone()),
+            || Ok(lf_b.clone()),
+            || RiotEvent::WhisperLoadFailed { cid: "c1".into() },
+            |_| async {
+                RiotEvent::WhisperLoaded {
+                    cid: "c1".into(),
+                    messages: Vec::new(),
+                }
+            },
+        )
+        .await;
+        assert!(matches!(ev, RiotEvent::WhisperLoadFailed { cid } if cid == "c1"));
+
+        let ev = run_lockfile_guarded(
+            Some(lf_a.clone()),
+            || Ok(lf_b.clone()),
+            || RiotEvent::BlocklistFailed,
+            |_| async { RiotEvent::BlocklistLoaded(Vec::new()) },
+        )
+        .await;
+        assert!(matches!(ev, RiotEvent::BlocklistFailed));
+
+        let ev = run_lockfile_guarded(
+            Some(lf_a.clone()),
+            || Ok(lf_b.clone()),
+            || RiotEvent::FriendRequestsFailed { status_code: None },
+            |_| async { RiotEvent::FriendRequestsLoaded(Vec::new()) },
+        )
+        .await;
+        assert!(matches!(
+            ev,
+            RiotEvent::FriendRequestsFailed { status_code: None }
+        ));
+
+        // Rotation while the read is in flight discards the stale result and emits the failure.
+        let calls = std::cell::Cell::new(0);
+        let rotating = || {
+            let n = calls.get();
+            calls.set(n + 1);
+            Ok(if n == 0 { lf_a.clone() } else { lf_b.clone() })
+        };
+        let ev = run_lockfile_guarded(
+            None,
+            rotating,
+            || RiotEvent::BlocklistFailed,
+            |_| async { RiotEvent::BlocklistLoaded(Vec::new()) },
+        )
+        .await;
+        assert!(matches!(ev, RiotEvent::BlocklistFailed));
+        assert_eq!(calls.get(), 2);
+
+        // A stable lockfile returns the loaded event.
+        let stable = || Ok(lf_a.clone());
+        let ev = run_lockfile_guarded(
+            Some(lf_a.clone()),
+            stable,
+            || RiotEvent::BlocklistFailed,
+            |_| async { RiotEvent::BlocklistLoaded(Vec::new()) },
+        )
+        .await;
+        assert!(matches!(ev, RiotEvent::BlocklistLoaded(_)));
     }
 
     #[test]

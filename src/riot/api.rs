@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use futures_util::future::try_join_all;
+use futures_util::future::join_all;
 use reqwest::{Client, Method, StatusCode};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -383,6 +383,47 @@ pub fn parse_name_service_entries(bytes: &[u8]) -> Result<Vec<NameServiceEntry>,
     Ok(serde_json::from_slice(bytes)?)
 }
 
+/// Combine concurrent name-service chunk results. Partial success is preserved: as long as at
+/// least one chunk succeeds, resolved entries from it are returned even if other chunks fail.
+/// Only when every chunk fails do we surface an error, preferring `RateLimited` if any chunk was
+/// rate limited so the caller backs off correctly.
+fn merge_name_service_chunk_results(
+    chunk_results: Vec<Result<Vec<NameServiceEntry>, RiotApiError>>,
+) -> Result<Vec<NameServiceEntry>, RiotApiError> {
+    let mut all = Vec::with_capacity(chunk_results.len() * 10);
+    let mut any_ok = false;
+    let mut first_err: Option<RiotApiError> = None;
+    let mut rate_limited_secs: Option<u64> = None;
+    for result in chunk_results {
+        match result {
+            Ok(mut entries) => {
+                any_ok = true;
+                all.append(&mut entries);
+            }
+            Err(RiotApiError::RateLimited(secs)) => {
+                rate_limited_secs = Some(rate_limited_secs.map_or(secs, |prev| prev.max(secs)));
+                if first_err.is_none() {
+                    first_err = Some(RiotApiError::RateLimited(secs));
+                }
+            }
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+    }
+    if any_ok {
+        Ok(all)
+    } else if let Some(secs) = rate_limited_secs {
+        Err(RiotApiError::RateLimited(secs))
+    } else if let Some(err) = first_err {
+        Err(err)
+    } else {
+        Ok(all)
+    }
+}
+
 /// Anonymous aggregate outcome of a `PUT /name-service/v2/players` batch.
 /// Contains only counts, a static failure category, and an optional HTTP status code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -718,12 +759,8 @@ impl RemoteRiotClient {
                 parse_name_service_entries(&bytes)
             }
         });
-        let chunk_results = try_join_all(chunk_futs).await?;
-        let mut all = Vec::with_capacity(puuids.len());
-        for mut entries in chunk_results {
-            all.append(&mut entries);
-        }
-        Ok(all)
+        let chunk_results = join_all(chunk_futs).await;
+        merge_name_service_chunk_results(chunk_results)
     }
 
     /// Fetch the local player's account level (`GET /account-xp/v1/players/{puuid}`).
@@ -1557,17 +1594,36 @@ struct RawDamageEntry<'a> {
     legshots: u32,
 }
 
+fn raw_match_is_ffa(parsed: &RawMatch<'_>) -> bool {
+    parsed
+        .match_info
+        .queue_id
+        .eq_ignore_ascii_case("deathmatch")
+}
+
 fn resolve_team_outcome(
     teams: &[RawMatchTeam<'_>],
     self_team_id: &str,
     completion_state: &str,
+    is_ffa: bool,
 ) -> (MatchOutcome, Option<u32>, Option<u32>) {
+    let self_team_id = self_team_id.trim();
+    if is_ffa
+        || self_team_id.is_empty()
+        || self_team_id.eq_ignore_ascii_case("Neutral")
+        || teams.len() != 2
+        || !teams
+            .iter()
+            .any(|t| t.team_id.eq_ignore_ascii_case(self_team_id))
+    {
+        return (MatchOutcome::Unknown, None, None);
+    }
     let mut ally_won = None;
     let mut enemy_won = None;
     let mut ally_rounds = None;
     let mut enemy_rounds = None;
     for t in teams {
-        if t.team_id == self_team_id {
+        if t.team_id.eq_ignore_ascii_case(self_team_id) {
             ally_won = Some(t.won);
             ally_rounds = t.rounds_won;
         } else {
@@ -1691,11 +1747,25 @@ fn parse_match_summary_from_raw(parsed: &RawMatch<'_>, target_puuid: &str) -> Op
         }
     }
 
+    let is_ffa = raw_match_is_ffa(parsed);
     let (outcome, ally_rounds, enemy_rounds) = parsed
         .teams
         .as_deref()
+        .filter(|teams| {
+            teams.len() == 2
+                && !is_ffa
+                && !player.team_id.trim().is_empty()
+                && teams
+                    .iter()
+                    .any(|t| t.team_id.eq_ignore_ascii_case(player.team_id))
+        })
         .map(|teams| {
-            resolve_team_outcome(teams, player.team_id, parsed.match_info.completion_state)
+            resolve_team_outcome(
+                teams,
+                player.team_id,
+                parsed.match_info.completion_state,
+                is_ffa,
+            )
         })
         .unwrap_or((MatchOutcome::Unknown, None, None));
 
@@ -1779,11 +1849,26 @@ pub fn parse_recorded_match_details(
         .map(|p| p.team_id)
         .unwrap_or("");
 
+    let is_ffa = raw_match_is_ffa(&parsed);
     let (outcome, ally_rounds, enemy_rounds) = parsed
         .teams
         .as_deref()
-        .filter(|teams| teams.len() == 2 && !self_team_id.is_empty())
-        .map(|teams| resolve_team_outcome(teams, self_team_id, parsed.match_info.completion_state))
+        .filter(|teams| {
+            teams.len() == 2
+                && !is_ffa
+                && !self_team_id.trim().is_empty()
+                && teams
+                    .iter()
+                    .any(|t| t.team_id.eq_ignore_ascii_case(self_team_id))
+        })
+        .map(|teams| {
+            resolve_team_outcome(
+                teams,
+                self_team_id,
+                parsed.match_info.completion_state,
+                is_ffa,
+            )
+        })
         .unwrap_or((MatchOutcome::Unknown, None, None));
 
     let rounds = parsed.round_results.as_deref().unwrap_or(&[]);
@@ -2070,12 +2155,25 @@ mod tests {
             rounds_won: Some(0),
         });
         assert_eq!(
-            resolve_team_outcome(&teams, "Red", "All_Disconnected").0,
+            resolve_team_outcome(&teams, "Red", "All_Disconnected", false).0,
             MatchOutcome::Unknown
         );
         assert_eq!(
-            resolve_team_outcome(&teams, "Red", "Remake").0,
+            resolve_team_outcome(&teams, "Red", "Remake", false).0,
             MatchOutcome::Remake
+        );
+        // Observer / empty / unknown team IDs and FFA never resolve a team outcome.
+        assert_eq!(
+            resolve_team_outcome(&teams, "Neutral", "Completed", false).0,
+            MatchOutcome::Unknown
+        );
+        assert_eq!(
+            resolve_team_outcome(&teams, "", "Completed", false).0,
+            MatchOutcome::Unknown
+        );
+        assert_eq!(
+            resolve_team_outcome(&teams, "Red", "Completed", true).0,
+            MatchOutcome::Unknown
         );
     }
 
@@ -2217,5 +2315,178 @@ mod tests {
         let details = parse_recorded_match_details(raw.to_string().as_bytes(), "p-1").unwrap();
         assert!(details.queue_id.is_empty());
         assert_eq!(details.started_at, None);
+    }
+
+    #[test]
+    fn custom_observer_outcome_is_unknown_not_loss() {
+        for team_id in ["Neutral", ""] {
+            let raw = serde_json::json!({
+                "matchInfo": {
+                    "matchId": "m-observer",
+                    "queueID": "custom",
+                    "completionState": "Completed"
+                },
+                "players": [{
+                    "subject": "obs",
+                    "teamId": team_id,
+                    "characterId": "sova",
+                    "stats": { "kills": 0, "deaths": 0, "assists": 0 }
+                }],
+                "teams": [
+                    { "teamId": "Blue", "won": true, "roundsWon": 13 },
+                    { "teamId": "Red", "won": false, "roundsWon": 7 }
+                ]
+            });
+            let bytes = raw.to_string();
+            let parsed: RawMatch<'_> = serde_json::from_slice(bytes.as_bytes()).unwrap();
+            let summary = parse_match_summary_from_raw(&parsed, "obs").unwrap();
+            assert_eq!(summary.outcome, MatchOutcome::Unknown);
+            assert_eq!(summary.ally_rounds, None);
+            assert_eq!(summary.enemy_rounds, None);
+
+            let details = parse_recorded_match_details(bytes.as_bytes(), "obs").unwrap();
+            assert_eq!(details.outcome, MatchOutcome::Unknown);
+            assert_eq!(details.ally_rounds, None);
+            assert_eq!(details.enemy_rounds, None);
+        }
+    }
+
+    #[test]
+    fn twelve_team_deathmatch_outcome_is_unknown() {
+        let teams: Vec<_> = (0..12)
+            .map(|i| {
+                serde_json::json!({
+                    "teamId": format!("Team{i}"),
+                    "won": i == 0,
+                    "roundsWon": 40 - i
+                })
+            })
+            .collect();
+        let raw = serde_json::json!({
+            "matchInfo": {
+                "matchId": "m-dm",
+                "queueID": "deathmatch",
+                "completionState": "Completed"
+            },
+            "players": [{
+                "subject": "me",
+                "teamId": "Team0",
+                "stats": { "kills": 30, "deaths": 20, "assists": 0 }
+            }],
+            "teams": teams
+        });
+        let bytes = raw.to_string();
+        let parsed: RawMatch<'_> = serde_json::from_slice(bytes.as_bytes()).unwrap();
+        let summary = parse_match_summary_from_raw(&parsed, "me").unwrap();
+        assert_eq!(summary.outcome, MatchOutcome::Unknown);
+        assert_eq!(summary.ally_rounds, None);
+        assert_eq!(summary.enemy_rounds, None);
+
+        // Even a two-team payload must not produce a team outcome for an FFA queue.
+        let two_team_dm = serde_json::json!({
+            "matchInfo": {
+                "matchId": "m-dm-2",
+                "queueID": "deathmatch",
+                "completionState": "Completed"
+            },
+            "players": [{
+                "subject": "me",
+                "teamId": "Blue",
+                "stats": { "kills": 30, "deaths": 20, "assists": 0 }
+            }],
+            "teams": [
+                { "teamId": "Blue", "won": true, "roundsWon": 40 },
+                { "teamId": "Red", "won": false, "roundsWon": 20 }
+            ]
+        });
+        let two_team_bytes = two_team_dm.to_string();
+        let parsed: RawMatch<'_> = serde_json::from_slice(two_team_bytes.as_bytes()).unwrap();
+        let summary = parse_match_summary_from_raw(&parsed, "me").unwrap();
+        assert_eq!(summary.outcome, MatchOutcome::Unknown);
+        assert_eq!(summary.ally_rounds, None);
+        assert_eq!(summary.enemy_rounds, None);
+    }
+
+    async fn spawn_name_service_mock(responses: Vec<(u16, String)>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for (status, body) in responses {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let reason = match status {
+                    200 => "OK",
+                    429 => "Too Many Requests",
+                    503 => "Service Unavailable",
+                    _ => "Error",
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(reply.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn test_auth(base_url: String) -> RiotSessionAuth {
+        RiotSessionAuth {
+            access_token: "tok".into(),
+            entitlements_jwt: "ent".into(),
+            client_version: "release-09.04".into(),
+            client_platform: RiotSessionAuth::default_client_platform_b64(),
+            region: "eu".into(),
+            shard: "eu".into(),
+            self_puuid: "self".into(),
+            base_url_override: Some(base_url),
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_name_service_preserves_partial_chunk_success() {
+        let body = serde_json::to_string(
+            &(1..=10)
+                .map(|i| {
+                    serde_json::json!({
+                        "Subject": format!("p-{i}"),
+                        "GameName": format!("Player{i}"),
+                        "TagLine": "EUW"
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let base = spawn_name_service_mock(vec![
+            (200, body),
+            (503, r#"{"error":"unavailable"}"#.to_string()),
+        ])
+        .await;
+        let api = RemoteRiotClient::new().unwrap();
+        let puuids: Vec<String> = (1..=12).map(|i| format!("p-{i}")).collect();
+        let entries = api
+            .batch_name_service(&test_auth(base), &puuids)
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), 10);
+        assert!(entries.iter().all(|e| e.resolved_name_parts().is_some()));
+    }
+
+    #[tokio::test]
+    async fn batch_name_service_returns_rate_limited_when_all_chunks_fail() {
+        let base =
+            spawn_name_service_mock(vec![(503, "{}".to_string()), (429, "{}".to_string())]).await;
+        let api = RemoteRiotClient::new().unwrap();
+        let puuids: Vec<String> = (1..=12).map(|i| format!("p-{i}")).collect();
+        let err = api
+            .batch_name_service(&test_auth(base), &puuids)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RiotApiError::RateLimited(_)));
     }
 }
