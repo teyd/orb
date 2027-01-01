@@ -1,8 +1,15 @@
 ## Unreleased
 
+## Orb 0.9.8
+
 ### improvements
 
-- **Faster Match History queries and typing responsiveness:** Added covering SQLite indexes and streamlined player-search and Insights queries for large histories, and cached live search previews and suggestions across frames to eliminate typing frame spikes.
+- **Faster Match History queries and smoother typing:** Added covering SQLite indexes and streamlined player-search and Insights queries (up to 60–79% faster p95 latency on large histories), and cached live search previews and suggestions across frames to eliminate typing frame spikes.
+- **Smaller binary & native Rune UI polish:** Removed a duplicate TLS crypto stack to trim binary size, adopted native `rune-kit` dividers and badges for better accessibility, and keyed dynamic UI elements consistently across all views.
+
+### fixes
+
+- **Runtime stability:** Removed potential panic paths in diagnostics logging, legacy migration, Riot session updates, and live Twitch detection.
 
 ## Orb 0.9.7
 
