@@ -644,3 +644,20 @@ mod ui {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn product_spec_matches_orb_identity_and_marker() {
+        let spec = product_spec();
+        assert_eq!(spec.name, "Orb");
+        assert_eq!(spec.app_id, "teyd.Orb");
+        assert_eq!(spec.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(WIN_INSTALL_MARKER, *b"RNWININSTALL_V1\0");
+        if let Some(dir) = orb_data_dir() {
+            assert_eq!(dir.file_name().and_then(|n| n.to_str()), Some("Orb"));
+        }
+    }
+}
