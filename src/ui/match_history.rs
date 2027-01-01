@@ -1162,7 +1162,7 @@ fn views_menu(s: &AppState, k: &Kit) -> El {
         .history_views
         .iter()
         .any(|v| v.name.eq_ignore_ascii_case(name));
-    let mut list = col().padding(6.).gap(3.).child(
+    let mut list = col().padding(6.0).gap(2.0).child(
         Button::new(if exists {
             "Update existing view"
         } else {
@@ -1176,24 +1176,46 @@ fn views_menu(s: &AppState, k: &Kit) -> El {
     );
     if !s.settings.history_views.is_empty() {
         list = list.child(
-            text("Saved views")
-                .font(ui_medium_style(k, 12.))
-                .color(k.c.text_muted),
+            el().px(8.0).pt(4.0).pb(2.0).child(
+                text("Saved views")
+                    .font(ui_medium_style(k, 11.0))
+                    .color(k.c.text_faint),
+            ),
         );
     }
     for (idx, view) in s.settings.history_views.iter().enumerate() {
         list = list.child(
             row()
-                .gap(4.)
+                .key(format!("saved-view-row-{idx}"))
+                .gap(4.0)
                 .center_y()
                 .child(
-                    el().grow(1.).min_w(0.).child(
-                        Button::new(view.name.clone())
-                            .variant(ButtonVariant::Ghost)
-                            .on_press(move |s: &mut AppState| s.apply_history_view(idx))
-                            .build(k)
-                            .key(format!("load-view-{idx}")),
-                    ),
+                    row()
+                        .key(format!("load-view-{idx}"))
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .h(28.0)
+                        .px(8.0)
+                        .radius(k.radius.sm)
+                        .center_y()
+                        .focusable(true)
+                        .hover(k.c.hover)
+                        .on_press(move |s: &mut AppState| s.apply_history_view(idx))
+                        .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
+                            if ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " ") {
+                                s.apply_history_view(idx);
+                                return true;
+                            }
+                            false
+                        })
+                        .child(
+                            text(view.name.clone())
+                                .min_w(0.0)
+                                .shrink()
+                                .truncate()
+                                .font(ui_style(k, 12.5))
+                                .color(k.c.text_base),
+                        ),
                 )
                 .child(
                     IconButton::new(&oc_icons::CHECK)
@@ -1216,29 +1238,57 @@ fn views_menu(s: &AppState, k: &Kit) -> El {
                 ),
         );
     }
-    list = list.child(
-        text("Sort matches")
-            .font(ui_medium_style(k, 12.))
-            .color(k.c.text_muted),
+    list = list.child(divider_h(k).my(4.0)).child(
+        el().px(8.0).pt(2.0).pb(2.0).child(
+            text("Sort matches")
+                .font(ui_medium_style(k, 11.0))
+                .color(k.c.text_faint),
+        ),
     );
     for sort in crate::filter::HistorySort::ALL {
-        let btn = Button::new(sort.label())
-            .variant(ButtonVariant::Ghost)
-            .on_press(move |s: &mut AppState| {
-                let query = s.active_history_query();
-                s.history_rules = query.rules;
-                s.history_search_edit = TextEdit::new(query.quick_text);
-                s.history_sort = sort;
-                s.history_popover = None;
-                s.history_popover_search = TextEdit::default();
-                s.trigger_history_query();
-            });
-        let btn = if sort == s.history_sort {
-            btn.icon(&oc_icons::CHECK)
-        } else {
-            btn
+        let active = sort == s.history_sort;
+        let apply_sort = move |s: &mut AppState| {
+            let query = s.active_history_query();
+            s.history_rules = query.rules;
+            s.history_search_edit.replace_text(query.quick_text);
+            s.history_sort = sort;
+            s.history_popover = None;
+            s.history_popover_search = TextEdit::default();
+            s.trigger_history_query();
         };
-        list = list.child(btn.build(k).key(format!("sort-{sort:?}")));
+        let mut opt_row = row()
+            .key(format!("sort-{sort:?}"))
+            .h(28.0)
+            .px(8.0)
+            .radius(k.radius.sm)
+            .justify_between()
+            .center_y()
+            .focusable(true)
+            .hover(k.c.hover)
+            .on_press(apply_sort)
+            .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
+                if ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " ") {
+                    apply_sort(s);
+                    return true;
+                }
+                false
+            })
+            .child(
+                text(sort.label())
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate()
+                    .font(if active {
+                        ui_medium_style(k, 12.5)
+                    } else {
+                        ui_style(k, 12.5)
+                    })
+                    .color(k.c.text_base),
+            );
+        if active {
+            opt_row = opt_row.child(icon(&oc_icons::CHECK, 13.0).color(k.c.text_accent));
+        }
+        list = list.child(opt_row);
     }
     list
 }
