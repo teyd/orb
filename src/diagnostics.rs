@@ -22,7 +22,7 @@ fn ensure_subscriber() {
             .with_ansi(false)
             .with_env_filter("off,orb::riot=debug,orb::diagnostics=info")
             .with_writer(|| -> Box<dyn Write> {
-                match OUTPUT.lock().unwrap().as_ref() {
+                match OUTPUT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                     Some((writer, _)) => Box::new(writer.clone()),
                     None => Box::new(std::io::sink()),
                 }
@@ -55,7 +55,7 @@ pub fn configure(enabled: bool) -> bool {
     if crate::runtime::is_offline() {
         return true;
     }
-    let mut output = OUTPUT.lock().unwrap();
+    let mut output = OUTPUT.lock().unwrap_or_else(|e| e.into_inner());
     if !enabled {
         let previous = output.take();
         drop(output);

@@ -1633,6 +1633,8 @@ async fn run_service_loop(
                         }
                         _ => {}
                     }
+                    let finalize_auth = auth.clone();
+                    let ws_auth = auth.clone();
                     active_local = Some(local);
                     active_auth = Some(auth);
                     disconnected_polls = 0;
@@ -1649,7 +1651,7 @@ async fn run_service_loop(
                         &mut session_tasks,
                         Arc::clone(&remote),
                         Arc::clone(&storage),
-                        active_auth.clone().unwrap(),
+                        finalize_auth,
                         rate_limiter.clone(),
                         dev_capture.clone(),
                         Arc::clone(&events),
@@ -1660,7 +1662,6 @@ async fn run_service_loop(
                     let ws_events = Arc::clone(&events);
                     let ws_waker = waker.clone();
                     let ws_remote = Arc::clone(&remote);
-                    let ws_auth = active_auth.clone().unwrap();
                     let ws_seasons = seasons.clone();
                     let ws_storage = Arc::clone(&storage);
                     let ws_cap = dev_capture.clone();

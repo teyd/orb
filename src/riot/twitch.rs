@@ -146,10 +146,15 @@ pub async fn check_live_valorant_streams(
         ops.push(build_gql_op(chunk));
     }
 
-    let body = if ops.len() == 1 {
-        ops.into_iter().next().unwrap()
-    } else {
-        Value::Array(ops)
+    let mut ops_iter = ops.into_iter();
+    let body = match (ops_iter.next(), ops_iter.next()) {
+        (Some(first), None) => first,
+        (Some(first), Some(second)) => {
+            let mut all = vec![first, second];
+            all.extend(ops_iter);
+            Value::Array(all)
+        }
+        _ => return HashMap::new(),
     };
 
     let resp = match http

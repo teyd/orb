@@ -12,7 +12,9 @@ pub fn import_legacy_data() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub(crate) fn import_settings(config: &Path) -> std::io::Result<()> {
-    let roaming = config.parent().unwrap();
+    let Some(roaming) = config.parent() else {
+        return Ok(());
+    };
     let old_config = roaming.with_file_name("Spot").join("config.toml");
     if !config.try_exists()? && old_config.try_exists()? {
         fs::create_dir_all(roaming)?;
@@ -30,7 +32,9 @@ pub(crate) fn import_settings(config: &Path) -> std::io::Result<()> {
 
 fn import(db: &Path, config: &Path) -> Result<(), Box<dyn std::error::Error>> {
     import_settings(config)?;
-    let local = db.parent().unwrap();
+    let Some(local) = db.parent() else {
+        return Ok(());
+    };
     let legacy = local.with_file_name("Spot");
     let source = legacy.join("data.db");
     if !db.try_exists()? && source.try_exists()? {
