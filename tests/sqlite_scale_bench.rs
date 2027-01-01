@@ -318,6 +318,7 @@ fn measure_ms(iters: usize, mut f: impl FnMut()) -> (f64, f64) {
 
 fn explain_query_plan(path: &Path, query: &MatchFilterQuery, now: i64) -> String {
     let conn = Connection::open(path).unwrap();
+    orb::storage::Storage::install_search_functions(&conn).unwrap();
     let compiled = compile_match_filter(query, false, now);
     let sql = format!(
         "EXPLAIN QUERY PLAN SELECT m.match_id FROM recorded_matches AS m WHERE {} ORDER BY m.started_at DESC LIMIT {}",

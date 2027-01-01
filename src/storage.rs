@@ -25,12 +25,42 @@ pub enum StorageError {
         expected: i32,
         actual: i32,
     },
+    #[error("foreign key integrity check failed with {count} violation(s)")]
+    ForeignKeyViolation { count: usize },
 }
 
 pub type Result<T> = std::result::Result<T, StorageError>;
 
 /// Highest schema version this build can open and migrate to.
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
+
+struct EmbeddedMigration {
+    version: i32,
+    sql: &'static str,
+}
+
+const MIGRATIONS: &[EmbeddedMigration] = &[
+    EmbeddedMigration {
+        version: 1,
+        sql: include_str!("../migrations/0001_initial.sql"),
+    },
+    EmbeddedMigration {
+        version: 2,
+        sql: include_str!("../migrations/0002_player_indexes.sql"),
+    },
+    EmbeddedMigration {
+        version: 3,
+        sql: include_str!("../migrations/0003_recorded_match_players.sql"),
+    },
+    EmbeddedMigration {
+        version: 4,
+        sql: include_str!("../migrations/0004_chat_and_fts.sql"),
+    },
+    EmbeddedMigration {
+        version: 5,
+        sql: include_str!("../migrations/0005_strict_constraints_and_roster_integrity.sql"),
+    },
+];
 
 const RECORDED_MATCH_SELECT_COLS: &str = "
     m.match_id, m.self_puuid, m.self_riot_id, m.map_id, m.queue_id, m.server_label,
@@ -130,6 +160,64 @@ impl ChatSort {
     }
 }
 
+fn fnv1a_128(parts: &[&[u8]]) -> u128 {
+    const OFFSET_BASIS: u128 = 0x6c62272e07bb014262b821756295c58d;
+    const PRIME: u128 = 0x0000000001000000000000000000013b;
+    let mut hash = OFFSET_BASIS;
+    for (idx, part) in parts.iter().enumerate() {
+        if idx > 0 {
+            hash ^= 0xff;
+            hash = hash.wrapping_mul(PRIME);
+        }
+        for &b in *part {
+            hash ^= u128::from(b);
+            hash = hash.wrapping_mul(PRIME);
+        }
+    }
+    hash
+}
+
+fn fallback_chat_message_id(timestamp: i64, cid: &str, puuid: &str, body: &str) -> String {
+    let sender = puuid.to_ascii_lowercase();
+    let hash = fnv1a_128(&[
+        &timestamp.to_le_bytes(),
+        cid.as_bytes(),
+        sender.as_bytes(),
+        body.as_bytes(),
+    ]);
+    format!("gen-{timestamp}-{hash:032x}")
+}
+
+fn escape_like_pattern(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChatPrivacyMask<'a> {
+    None,
+    ActiveMatch(&'a str),
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatCursor {
+    pub sent_at_ms: i64,
+    pub id: String,
+    pub cid: String,
+}
+
+impl ChatCursor {
+    pub fn from_record(record: &ChatMessageRecord) -> Self {
+        Self {
+            sent_at_ms: record.sent_at_ms,
+            id: record.id.clone(),
+            cid: record.cid.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ChatSearchQuery {
     pub channels: Vec<ChatChannel>,
@@ -142,7 +230,7 @@ pub struct ChatSearchQuery {
     pub text: String,
     pub sort: ChatSort,
     pub limit: usize,
-    pub offset: usize,
+    pub cursor: Option<ChatCursor>,
 }
 
 /// Shared cross-account SQLite database keyed by immutable Riot PUUID.
@@ -195,11 +283,47 @@ impl Storage {
         Ok(storage)
     }
 
+    /// Open a dedicated read-only SQLite connection for costly queries (WAL readers never block
+    /// the single writer connection). Assumes the writer connection has already migrated the schema.
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let storage = Self {
+            conn,
+            path: Some(path.to_path_buf()),
+        };
+        storage.configure_read_only_pragmas()?;
+        Ok(storage)
+    }
+
+    /// Open a companion read-only handle to the same database file, or `Ok(None)` for in-memory DBs.
+    pub fn open_read_only_handle(&self) -> Result<Option<Self>> {
+        self.path.as_deref().map(Self::open_read_only).transpose()
+    }
+
     pub fn db_path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
+    pub fn install_search_functions(conn: &Connection) -> rusqlite::Result<()> {
+        use rusqlite::functions::FunctionFlags as Flags;
+        conn.create_scalar_function(
+            "orb_fold",
+            1,
+            Flags::SQLITE_UTF8 | Flags::SQLITE_DETERMINISTIC | Flags::SQLITE_INNOCUOUS,
+            |ctx| {
+                Ok(ctx
+                    .get::<Option<String>>(0)?
+                    .as_deref()
+                    .map(crate::fold_search))
+            },
+        )
+    }
+
     fn configure_pragmas(&self) -> Result<()> {
+        Self::install_search_functions(&self.conn)?;
         // Connection-local settings only. WAL is persistent in the database header and is
         // enabled in `migrate` after confirming this build understands the schema version.
         self.conn.execute_batch(
@@ -229,247 +353,76 @@ impl Storage {
         Ok(())
     }
 
+    fn configure_read_only_pragmas(&self) -> Result<()> {
+        Self::install_search_functions(&self.conn)?;
+        self.conn.execute_batch(
+            "
+            PRAGMA busy_timeout = 5000;
+            PRAGMA query_only = ON;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -1000;
+            PRAGMA mmap_size = 0;
+            ",
+        )?;
+        let query_only: i32 = self
+            .conn
+            .query_row("PRAGMA query_only", [], |row| row.get(0))?;
+        if query_only != 1 {
+            return Err(StorageError::PragmaNotApplied {
+                pragma: "query_only",
+                expected: 1,
+                actual: query_only,
+            });
+        }
+        Ok(())
+    }
+
     /// Ask SQLite to free unused page-cache memory back to the OS allocator.
     pub fn shrink_memory(&self) {
         let _ = self.conn.execute_batch("PRAGMA shrink_memory;");
     }
 
     fn migrate(&mut self) -> Result<()> {
-        const SCHEMA_V1: &str = "
-            CREATE TABLE IF NOT EXISTS players (
-                puuid           TEXT PRIMARY KEY,
-                game_name       TEXT NOT NULL,
-                tag_line        TEXT NOT NULL,
-                last_incognito  INTEGER NOT NULL DEFAULT 0,
-                last_seen_at    INTEGER NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS riot_id_history (
-                id              INTEGER PRIMARY KEY AUTOINCREMENT,
-                puuid           TEXT NOT NULL REFERENCES players(puuid) ON DELETE CASCADE,
-                game_name       TEXT NOT NULL,
-                tag_line        TEXT NOT NULL,
-                first_seen_at   INTEGER NOT NULL,
-                last_seen_at    INTEGER NOT NULL,
-                UNIQUE(puuid, game_name, tag_line)
-            );
-            CREATE INDEX IF NOT EXISTS idx_riot_id_history_puuid
-                ON riot_id_history(puuid, last_seen_at DESC);
-
-            CREATE TABLE IF NOT EXISTS dodge_list (
-                puuid           TEXT PRIMARY KEY REFERENCES players(puuid) ON DELETE CASCADE,
-                reason          TEXT NOT NULL DEFAULT 'None',
-                note            TEXT NOT NULL DEFAULT '',
-                created_at      INTEGER NOT NULL,
-                updated_at      INTEGER NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS match_cache (
-                match_id        TEXT PRIMARY KEY,
-                queue_id        TEXT NOT NULL DEFAULT '',
-                started_at      INTEGER NOT NULL DEFAULT 0,
-                payload_zstd    BLOB NOT NULL,
-                cached_at       INTEGER NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS static_cache (
-                cache_key       TEXT PRIMARY KEY,
-                manifest_id     TEXT NOT NULL,
-                payload_json    TEXT NOT NULL,
-                updated_at      INTEGER NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS settings (
-                key             TEXT PRIMARY KEY,
-                value_json      TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS accounts (
-                puuid               TEXT PRIMARY KEY,
-                game_name           TEXT NOT NULL,
-                tag_line            TEXT NOT NULL,
-                region              TEXT NOT NULL DEFAULT '',
-                shard               TEXT NOT NULL DEFAULT '',
-                account_level       INTEGER,
-                current_tier        INTEGER,
-                current_rr          INTEGER,
-                peak_tier           INTEGER,
-                session_blob_dpapi  BLOB,
-                session_saved_at    INTEGER,
-                rank_updated_at     INTEGER,
-                last_used_at        INTEGER NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS recorded_matches (
-                match_id        TEXT NOT NULL,
-                self_puuid      TEXT NOT NULL,
-                self_riot_id    TEXT NOT NULL DEFAULT '',
-                map_id          TEXT NOT NULL DEFAULT '',
-                queue_id        TEXT NOT NULL DEFAULT '',
-                server_label    TEXT NOT NULL DEFAULT '',
-                is_ffa          INTEGER NOT NULL DEFAULT 0,
-                self_team       TEXT NOT NULL DEFAULT 'Unknown',
-                self_agent_id   TEXT NOT NULL DEFAULT '',
-                outcome         TEXT NOT NULL DEFAULT 'Unknown',
-                ally_rounds     INTEGER,
-                enemy_rounds    INTEGER,
-                self_kills      INTEGER,
-                self_deaths     INTEGER,
-                self_assists    INTEGER,
-                self_rr_delta   INTEGER,
-                started_at      INTEGER NOT NULL,
-                finalized       INTEGER NOT NULL DEFAULT 0,
-                roster_json     TEXT NOT NULL DEFAULT '[]',
-                PRIMARY KEY (match_id, self_puuid)
-            );
-            CREATE INDEX IF NOT EXISTS idx_recorded_matches_started
-                ON recorded_matches(started_at DESC, match_id, self_puuid);
-        ";
-        // `players(last_seen_at DESC, puuid ASC)` serves `list_all_players` ordering without a
-        // sort. `lower(puuid)` matches the exact expression in `get_player_record`; SQLite's
-        // built-in `lower()` folds ASCII, the same domain as `to_ascii_lowercase()` for PUUIDs.
-        const SCHEMA_V2: &str = "
-            CREATE INDEX IF NOT EXISTS idx_players_last_seen
-                ON players(last_seen_at DESC, puuid ASC);
-            CREATE INDEX IF NOT EXISTS idx_players_lower_puuid
-                ON players(lower(puuid)) WHERE puuid != lower(puuid);
-        ";
-        const SCHEMA_V3: &str = "
-            ALTER TABLE recorded_matches ADD COLUMN self_party_size INTEGER;
-
-            CREATE INDEX IF NOT EXISTS idx_rm_started_outcome
-                ON recorded_matches(started_at DESC, outcome, queue_id, map_id);
-            CREATE INDEX IF NOT EXISTS idx_rm_account_started
-                ON recorded_matches(self_puuid, started_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_rm_queue_map_started
-                ON recorded_matches(queue_id, map_id, started_at DESC);
-
-            CREATE TABLE IF NOT EXISTS recorded_match_players (
-                match_id           TEXT NOT NULL,
-                self_puuid         TEXT NOT NULL,
-                player_puuid       TEXT NOT NULL,
-                riot_id            TEXT NOT NULL DEFAULT '',
-                incognito          INTEGER,
-                hide_account_level INTEGER,
-                account_level      INTEGER,
-                team               TEXT NOT NULL DEFAULT 'Unknown',
-                is_ally            INTEGER NOT NULL DEFAULT 0,
-                role               TEXT NOT NULL DEFAULT 'Player',
-                is_self            INTEGER NOT NULL DEFAULT 0,
-                character_id       TEXT NOT NULL DEFAULT '',
-                party_id           TEXT NOT NULL DEFAULT '',
-                recorded_tier      INTEGER,
-                recorded_rr        INTEGER,
-                kills              INTEGER,
-                deaths             INTEGER,
-                assists            INTEGER,
-                PRIMARY KEY (match_id, self_puuid, player_puuid),
-                FOREIGN KEY (match_id, self_puuid)
-                    REFERENCES recorded_matches(match_id, self_puuid) ON DELETE CASCADE
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_rmp_player_match
-                ON recorded_match_players(player_puuid, is_ally, match_id, self_puuid);
-            CREATE INDEX IF NOT EXISTS idx_rmp_agent_match
-                ON recorded_match_players(character_id, is_ally, is_self, match_id, self_puuid);
-            CREATE INDEX IF NOT EXISTS idx_rmp_match_party
-                ON recorded_match_players(match_id, self_puuid, party_id) WHERE party_id != '';
-        ";
-
-        const SCHEMA_V4: &str = "
-            ALTER TABLE recorded_matches ADD COLUMN self_acs REAL;
-            ALTER TABLE recorded_matches ADD COLUMN self_hs_pct REAL;
-            ALTER TABLE recorded_matches ADD COLUMN self_adr REAL;
-            ALTER TABLE recorded_matches ADD COLUMN self_first_bloods INTEGER;
-            ALTER TABLE recorded_matches ADD COLUMN self_aces INTEGER;
-            ALTER TABLE recorded_matches ADD COLUMN duration_secs INTEGER;
-            ALTER TABLE recorded_matches ADD COLUMN surrendered INTEGER NOT NULL DEFAULT 0;
-            ALTER TABLE recorded_matches ADD COLUMN season_id TEXT NOT NULL DEFAULT '';
-
-            CREATE TABLE IF NOT EXISTS chat_messages (
-                id               TEXT NOT NULL,
-                cid              TEXT NOT NULL,
-                channel          TEXT NOT NULL,
-                self_puuid       TEXT NOT NULL,
-                match_id         TEXT,
-                sender_puuid     TEXT NOT NULL DEFAULT '',
-                sender_game_name TEXT NOT NULL DEFAULT '',
-                sender_game_tag  TEXT NOT NULL DEFAULT '',
-                sender_riot_id   TEXT NOT NULL DEFAULT '',
-                body             TEXT NOT NULL,
-                sent_at_ms       INTEGER NOT NULL,
-                is_self          INTEGER NOT NULL DEFAULT 0,
-                sender_incognito INTEGER,
-                PRIMARY KEY (id, cid)
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_chat_sent_at
-                ON chat_messages(sent_at_ms DESC);
-            CREATE INDEX IF NOT EXISTS idx_chat_channel_sent_at
-                ON chat_messages(channel, sent_at_ms DESC);
-            CREATE INDEX IF NOT EXISTS idx_chat_match_sent_at
-                ON chat_messages(match_id, sent_at_ms ASC) WHERE match_id IS NOT NULL;
-            CREATE INDEX IF NOT EXISTS idx_chat_sender_sent_at
-                ON chat_messages(sender_puuid, sent_at_ms DESC) WHERE sender_puuid != '';
-
-            CREATE VIRTUAL TABLE IF NOT EXISTS chat_messages_fts USING fts5(
-                body,
-                sender_riot_id,
-                content='chat_messages',
-                content_rowid='rowid',
-                tokenize='unicode61 remove_diacritics 1'
-            );
-
-            CREATE TRIGGER IF NOT EXISTS trg_chat_messages_ai AFTER INSERT ON chat_messages BEGIN
-                INSERT INTO chat_messages_fts(rowid, body, sender_riot_id)
-                VALUES (new.rowid, new.body, new.sender_riot_id);
-            END;
-            CREATE TRIGGER IF NOT EXISTS trg_chat_messages_ad AFTER DELETE ON chat_messages BEGIN
-                INSERT INTO chat_messages_fts(chat_messages_fts, rowid, body, sender_riot_id)
-                VALUES ('delete', old.rowid, old.body, old.sender_riot_id);
-            END;
-            CREATE TRIGGER IF NOT EXISTS trg_chat_messages_au AFTER UPDATE ON chat_messages BEGIN
-                INSERT INTO chat_messages_fts(chat_messages_fts, rowid, body, sender_riot_id)
-                VALUES ('delete', old.rowid, old.body, old.sender_riot_id);
-                INSERT INTO chat_messages_fts(rowid, body, sender_riot_id)
-                VALUES (new.rowid, new.body, new.sender_riot_id);
-            END;
-
-            CREATE VIRTUAL TABLE IF NOT EXISTS dodge_fts USING fts5(
-                note,
-                reason,
-                content='dodge_list',
-                content_rowid='rowid',
-                tokenize='unicode61 remove_diacritics 1'
-            );
-            INSERT INTO dodge_fts(rowid, note, reason)
-                SELECT rowid, note, reason FROM dodge_list;
-
-            CREATE TRIGGER IF NOT EXISTS trg_dodge_list_ai AFTER INSERT ON dodge_list BEGIN
-                INSERT INTO dodge_fts(rowid, note, reason) VALUES (new.rowid, new.note, new.reason);
-            END;
-            CREATE TRIGGER IF NOT EXISTS trg_dodge_list_ad AFTER DELETE ON dodge_list BEGIN
-                INSERT INTO dodge_fts(dodge_fts, rowid, note, reason)
-                VALUES ('delete', old.rowid, old.note, old.reason);
-            END;
-            CREATE TRIGGER IF NOT EXISTS trg_dodge_list_au AFTER UPDATE ON dodge_list BEGIN
-                INSERT INTO dodge_fts(dodge_fts, rowid, note, reason)
-                VALUES ('delete', old.rowid, old.note, old.reason);
-                INSERT INTO dodge_fts(rowid, note, reason) VALUES (new.rowid, new.note, new.reason);
-            END;
-        ";
-
         let observed: i32 = self
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))?;
         Self::ensure_supported_schema_version(observed)?;
         if observed == SCHEMA_VERSION {
-            self.ensure_rr_delta_column()?;
-            self.ensure_perf_indexes()?;
             self.conn.execute_batch("PRAGMA journal_mode = WAL;")?;
             return Ok(());
         }
 
+        // Table rebuilds in v5 require foreign_keys = OFF outside the transaction; restore and
+        // verify foreign_keys = ON unconditionally before returning.
+        self.conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+        let migrate_result = self.apply_pending_migrations();
+        let fk_restore = self.enable_and_verify_foreign_keys();
+        migrate_result?;
+        fk_restore?;
+
+        // WAL is persistent in the database header and cannot be changed inside a transaction.
+        // Enabling it only after commit means a failed upgrade leaves journal mode untouched;
+        // rejecting a newer schema above also happens before any write.
+        self.conn.execute_batch("PRAGMA journal_mode = WAL;")?;
+        Ok(())
+    }
+
+    fn enable_and_verify_foreign_keys(&self) -> Result<()> {
+        self.conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        let foreign_keys: i32 = self
+            .conn
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
+        if foreign_keys != 1 {
+            return Err(StorageError::PragmaNotApplied {
+                pragma: "foreign_keys",
+                expected: 1,
+                actual: foreign_keys,
+            });
+        }
+        Ok(())
+    }
+
+    fn apply_pending_migrations(&mut self) -> Result<()> {
         // All pending DDL and the user_version bump commit atomically. BEGIN IMMEDIATE takes the
         // write lock up front so two processes opening an old database cannot both migrate.
         let tx = self
@@ -478,73 +431,240 @@ impl Storage {
         let current: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         Self::ensure_supported_schema_version(current)?;
         if current == SCHEMA_VERSION {
-            drop(tx);
-            self.conn.execute_batch("PRAGMA journal_mode = WAL;")?;
             return Ok(());
         }
-        if current < 1 {
-            tx.execute_batch(SCHEMA_V1)?;
+
+        for migration in MIGRATIONS {
+            if current >= migration.version {
+                continue;
+            }
+            match migration.version {
+                3 => {
+                    tx.execute_batch(migration.sql)?;
+                    Self::backfill_v3_recorded_match_players(&tx)?;
+                }
+                5 => {
+                    Self::ensure_rr_delta_column(&tx)?;
+                    let custom_triggers = Self::capture_custom_triggers(&tx)?;
+                    // Keep replays of legacy messages idempotent after the ID format change.
+                    use rusqlite::functions::FunctionFlags;
+                    tx.create_scalar_function(
+                        "orb_v5_message_id",
+                        4,
+                        FunctionFlags::SQLITE_UTF8
+                            | FunctionFlags::SQLITE_DETERMINISTIC
+                            | FunctionFlags::SQLITE_DIRECTONLY,
+                        |ctx| {
+                            Ok(fallback_chat_message_id(
+                                ctx.get(0)?,
+                                &ctx.get::<String>(1)?,
+                                &ctx.get::<String>(2)?,
+                                &ctx.get::<String>(3)?,
+                            ))
+                        },
+                    )?;
+                    tx.execute_batch(migration.sql)?;
+                    // SQLite keeps FTS statements active, so the helper expires with this connection.
+                    for trigger_sql in custom_triggers {
+                        tx.execute_batch(&trigger_sql)?;
+                    }
+                    Self::reconcile_v5_recorded_match_players(&tx)?;
+                    Self::validate_foreign_keys(&tx)?;
+                }
+                _ => {
+                    tx.execute_batch(migration.sql)?;
+                }
+            }
         }
-        if current < 2 {
-            tx.execute_batch(SCHEMA_V2)?;
-        }
-        if current < 3 {
-            tx.execute_batch(SCHEMA_V3)?;
-            Self::backfill_v3_recorded_match_players(&tx)?;
-        }
-        if current < 4 {
-            tx.execute_batch(SCHEMA_V4)?;
-            tx.execute_batch(Self::PERF_INDEXES_SQL)?;
-        }
+
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
-        // WAL is persistent in the database header and cannot be changed inside a transaction.
-        // Enabling it only after commit means a failed upgrade leaves journal mode untouched;
-        // rejecting a newer schema above also happens before any write.
-        self.conn.execute_batch("PRAGMA journal_mode = WAL;")?;
-        self.ensure_rr_delta_column()?;
-        self.ensure_perf_indexes()?;
         Ok(())
     }
 
-    const PERF_INDEXES_SQL: &str = "
-        CREATE INDEX IF NOT EXISTS idx_rm_stats_cover
-            ON recorded_matches(
-                started_at DESC, match_id, self_puuid,
-                finalized, outcome, is_ffa, self_team,
-                self_agent_id, self_kills, self_deaths, self_assists,
-                self_party_size, ally_rounds, enemy_rounds, map_id, queue_id
-            );
-        CREATE INDEX IF NOT EXISTS idx_rmp_non_player_self
-            ON recorded_match_players(match_id, self_puuid)
-            WHERE is_self = 1 AND role != 'Player';
-        CREATE INDEX IF NOT EXISTS idx_rmp_teammate_cover
-            ON recorded_match_players(
-                match_id, self_puuid, is_self, is_ally, team,
-                player_puuid, riot_id, incognito, party_id
-            )
-            WHERE role = 'Player';
-    ";
+    /// Capture any pre-existing non-managed triggers on tables rebuilt by v5 so they survive
+    /// table replacement intact.
+    fn capture_custom_triggers(tx: &rusqlite::Transaction<'_>) -> Result<Vec<String>> {
+        let mut stmt = tx.prepare(
+            "SELECT sql FROM sqlite_master
+             WHERE type = 'trigger'
+               AND sql IS NOT NULL
+               AND tbl_name IN (
+                   'players', 'riot_id_history', 'recorded_matches', 'recorded_match_players',
+                   'chat_messages'
+               )
+               AND name NOT IN (
+                   'trg_chat_messages_ai', 'trg_chat_messages_ad', 'trg_chat_messages_au'
+               )
+             ORDER BY name",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
 
-    /// Idempotently add performance covering/partial indexes to existing Schema v4 databases
-    /// without bumping `user_version` (100% backwards-compatible with v4 readers).
-    fn ensure_perf_indexes(&self) -> Result<()> {
-        self.conn.execute_batch(Self::PERF_INDEXES_SQL)?;
+    fn validate_foreign_keys(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+        let mut stmt = tx.prepare("PRAGMA foreign_key_check")?;
+        let mut rows = stmt.query([])?;
+        let mut count = 0usize;
+        while rows.next()?.is_some() {
+            count += 1;
+        }
+        if count > 0 {
+            return Err(StorageError::ForeignKeyViolation { count });
+        }
         Ok(())
     }
 
-    /// Idempotently add the nullable `self_rr_delta` column to existing Schema v3 databases
-    /// without bumping `user_version`.
-    fn ensure_rr_delta_column(&self) -> Result<()> {
-        let mut stmt = self.conn.prepare("PRAGMA table_info(recorded_matches)")?;
+    /// Idempotently add the nullable `self_rr_delta` column to legacy databases (e.g. v0.9.2)
+    /// before v5 rebuilds `recorded_matches`.
+    fn ensure_rr_delta_column(conn: &Connection) -> Result<()> {
+        let mut stmt = conn.prepare("PRAGMA table_info(recorded_matches)")?;
         let has_col = stmt
             .query_map([], |r| r.get::<_, String>(1))?
             .filter_map(|r| r.ok())
             .any(|name| name.eq_ignore_ascii_case("self_rr_delta"));
         if !has_col {
-            self.conn.execute(
+            conn.execute(
                 "ALTER TABLE recorded_matches ADD COLUMN self_rr_delta INTEGER",
                 [],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Repair historical drift between `recorded_matches.roster_json` and `recorded_match_players`
+    /// while preserving existing `recorded_match_players` rows for sparse/empty (`[]`) rosters.
+    fn reconcile_v5_recorded_match_players(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+        // Stream one roster at a time. Defer changes to the scanned table until the cursor closes.
+        let mut party_sizes = Vec::new();
+        let mut stmt = tx.prepare(
+            "SELECT match_id, self_puuid, is_ffa, self_team, roster_json, self_party_size
+             FROM recorded_matches WHERE roster_json != '[]'",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let match_id: String = row.get(0)?;
+            let self_puuid: String = row.get(1)?;
+            let is_ffa: bool = row.get(2)?;
+            let self_team_s: String = row.get(3)?;
+            let roster_json: String = row.get(4)?;
+            let existing_party_size: Option<i64> = row.get(5)?;
+            let players: Vec<RecordedMatchPlayer> =
+                serde_json::from_str(&roster_json).unwrap_or_default();
+            if players.is_empty() {
+                continue;
+            }
+            let self_team = TeamSide::from_db_str(&self_team_s);
+            Self::reconcile_recorded_match_players(
+                tx,
+                &match_id,
+                &self_puuid,
+                self_team,
+                is_ffa,
+                &players,
+            )?;
+            if existing_party_size.is_none() {
+                let self_pid = players
+                    .iter()
+                    .find(|p| p.is_self || p.puuid.eq_ignore_ascii_case(&self_puuid))
+                    .and_then(|p| p.party_id.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(pid) = self_pid {
+                    let sz = players
+                        .iter()
+                        .filter(|p| {
+                            p.party_id
+                                .as_deref()
+                                .is_some_and(|x| x.trim().eq_ignore_ascii_case(pid))
+                        })
+                        .count() as i64;
+                    if sz > 0 {
+                        party_sizes.push((sz, match_id, self_puuid));
+                    }
+                }
+            }
+        }
+        drop(rows);
+        let mut update = tx.prepare(
+            "UPDATE recorded_matches SET self_party_size = ?1 WHERE match_id = ?2 AND self_puuid = ?3",
+        )?;
+        for (size, match_id, self_puuid) in party_sizes {
+            update.execute(params![size, match_id, self_puuid])?;
+        }
+        Ok(())
+    }
+
+    fn reconcile_recorded_match_players(
+        tx: &rusqlite::Transaction<'_>,
+        match_id: &str,
+        self_puuid: &str,
+        self_team: TeamSide,
+        is_ffa: bool,
+        players: &[RecordedMatchPlayer],
+    ) -> Result<()> {
+        if players.is_empty() {
+            return Ok(());
+        }
+        let keep_puuids: Vec<String> = players
+            .iter()
+            .map(|p| p.puuid.to_ascii_lowercase())
+            .collect();
+        let keep_json = serde_json::to_string(&keep_puuids)?;
+        {
+            let mut del = tx.prepare_cached(
+                "DELETE FROM recorded_match_players
+                 WHERE match_id = ?1
+                   AND self_puuid = ?2
+                   AND player_puuid NOT IN (SELECT value FROM json_each(?3))",
+            )?;
+            del.execute(params![match_id, self_puuid, keep_json])?;
+        }
+        let mut ins = tx.prepare_cached(
+            "INSERT INTO recorded_match_players (
+                match_id, self_puuid, player_puuid, riot_id, incognito, hide_account_level,
+                account_level, team, is_ally, role, is_self, character_id, party_id,
+                recorded_tier, recorded_rr, kills, deaths, assists
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+             ON CONFLICT(match_id, self_puuid, player_puuid) DO UPDATE SET
+                riot_id            = excluded.riot_id,
+                incognito          = excluded.incognito,
+                hide_account_level = excluded.hide_account_level,
+                account_level      = excluded.account_level,
+                team               = excluded.team,
+                is_ally            = excluded.is_ally,
+                role               = excluded.role,
+                is_self            = excluded.is_self,
+                character_id       = excluded.character_id,
+                party_id           = excluded.party_id,
+                recorded_tier      = excluded.recorded_tier,
+                recorded_rr        = excluded.recorded_rr,
+                kills              = excluded.kills,
+                deaths             = excluded.deaths,
+                assists            = excluded.assists
+             WHERE recorded_match_players.riot_id != excluded.riot_id
+                OR recorded_match_players.incognito IS NOT excluded.incognito
+                OR recorded_match_players.hide_account_level IS NOT excluded.hide_account_level
+                OR recorded_match_players.account_level IS NOT excluded.account_level
+                OR recorded_match_players.team != excluded.team
+                OR recorded_match_players.is_ally != excluded.is_ally
+                OR recorded_match_players.role != excluded.role
+                OR recorded_match_players.is_self != excluded.is_self
+                OR recorded_match_players.character_id != excluded.character_id
+                OR recorded_match_players.party_id != excluded.party_id
+                OR recorded_match_players.recorded_tier IS NOT excluded.recorded_tier
+                OR recorded_match_players.recorded_rr IS NOT excluded.recorded_rr
+                OR recorded_match_players.kills IS NOT excluded.kills
+                OR recorded_match_players.deaths IS NOT excluded.deaths
+                OR recorded_match_players.assists IS NOT excluded.assists",
+        )?;
+        for p in players {
+            Self::exec_recorded_match_player_row(
+                &mut ins, match_id, self_puuid, self_team, is_ffa, p,
             )?;
         }
         Ok(())
@@ -906,6 +1026,104 @@ impl Storage {
                 .sort_by_key(|a| std::cmp::Reverse(a.last_seen_at));
         }
         Ok(record)
+    }
+
+    /// Fetch full player records (including previous aliases and Dodge List status) for many
+    /// PUUIDs in two constant-count batched queries (eliminating N+1 roster lookups).
+    /// Returned map is keyed by lowercase PUUID and preserves `get_player_record` mixed-case precedence.
+    pub fn get_player_records_batch(
+        &self,
+        puuids: &[&str],
+    ) -> Result<HashMap<String, PlayerRecord>> {
+        let mut norm_keys: Vec<String> = Vec::with_capacity(puuids.len());
+        let mut seen = std::collections::HashSet::with_capacity(puuids.len());
+        for &p in puuids {
+            if p.is_empty() {
+                continue;
+            }
+            let lower = p.to_ascii_lowercase();
+            if seen.insert(lower.clone()) {
+                norm_keys.push(lower);
+            }
+        }
+        if norm_keys.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let keys_json = serde_json::to_string(&norm_keys)?;
+        let mut stmt = self.conn.prepare_cached(
+            "
+            SELECT p.puuid, p.game_name, p.tag_line, p.last_incognito, p.last_seen_at,
+                   d.note, d.created_at, d.updated_at
+            FROM players p
+            LEFT JOIN dodge_list d ON d.puuid = p.puuid
+            WHERE p.puuid IN (SELECT value FROM json_each(?1))
+            UNION ALL
+            SELECT p.puuid, p.game_name, p.tag_line, p.last_incognito, p.last_seen_at,
+                   d.note, d.created_at, d.updated_at
+            FROM players p
+            LEFT JOIN dodge_list d ON d.puuid = p.puuid
+            WHERE p.puuid != lower(p.puuid)
+              AND lower(p.puuid) IN (SELECT value FROM json_each(?1))
+            ",
+        )?;
+        let rows = stmt.query_map([keys_json], Self::map_player_row)?;
+        let mut by_lower: HashMap<String, PlayerRecord> = HashMap::with_capacity(norm_keys.len());
+        for item in rows {
+            let rec = item?;
+            let key = rec.puuid.to_ascii_lowercase();
+            let replace = match by_lower.get(&key) {
+                None => true,
+                Some(existing) => {
+                    let rec_mixed = rec.puuid != key;
+                    let existing_mixed = existing.puuid != key;
+                    match (rec_mixed, existing_mixed) {
+                        (true, false) => true,
+                        (false, true) => false,
+                        (true, true) => rec.puuid < existing.puuid,
+                        (false, false) => false,
+                    }
+                }
+            };
+            if replace {
+                by_lower.insert(key, rec);
+            }
+        }
+
+        if !by_lower.is_empty() {
+            let exact_puuids: Vec<&str> = by_lower.values().map(|r| r.puuid.as_str()).collect();
+            let exact_json = serde_json::to_string(&exact_puuids)?;
+            let mut alias_stmt = self.conn.prepare_cached(
+                "
+                SELECT puuid, game_name, tag_line, first_seen_at, last_seen_at
+                FROM riot_id_history
+                WHERE puuid IN (SELECT value FROM json_each(?1))
+                ",
+            )?;
+            let mut aliases_by_exact: HashMap<String, Vec<AliasObservation>> = HashMap::new();
+            let mut alias_rows = alias_stmt.query([exact_json])?;
+            while let Some(row) = alias_rows.next()? {
+                let puuid: String = row.get(0)?;
+                aliases_by_exact
+                    .entry(puuid)
+                    .or_default()
+                    .push(AliasObservation {
+                        game_name: row.get(1)?,
+                        tag_line: row.get(2)?,
+                        first_seen_at: row.get(3)?,
+                        last_seen_at: row.get(4)?,
+                    });
+            }
+            for rec in by_lower.values_mut() {
+                if let Some(mut aliases) = aliases_by_exact.remove(&rec.puuid) {
+                    aliases.retain(|a| a.game_name != rec.game_name || a.tag_line != rec.tag_line);
+                    aliases.sort_by_key(|a| std::cmp::Reverse(a.last_seen_at));
+                    rec.previous_aliases = aliases;
+                }
+            }
+        }
+
+        Ok(by_lower)
     }
 
     /// List all flagged players in a single batched query (no N+1).
@@ -1289,7 +1507,7 @@ impl Storage {
         };
         let self_party_size = crate::filter::compute_self_party_size(rec).map(|v| v as i64);
         let tx = self.conn.transaction()?;
-        let changed = {
+        let upserted: Option<(String, bool)> = {
             let mut stmt = tx.prepare_cached(
                 "
                 INSERT INTO recorded_matches (
@@ -1353,86 +1571,78 @@ impl Storage {
                    OR (excluded.duration_secs IS NOT NULL AND excluded.duration_secs IS NOT recorded_matches.duration_secs)
                    OR excluded.surrendered > recorded_matches.surrendered
                    OR (excluded.season_id != '' AND excluded.season_id != recorded_matches.season_id))
+                RETURNING self_team, is_ffa
                 ",
             )?;
-            stmt.execute(params![
-                rec.match_id,
-                self_puuid,
-                rec.self_riot_id,
-                rec.map_id,
-                rec.queue_id,
-                rec.server_label,
-                i32::from(rec.is_ffa),
-                team_str,
-                rec.self_agent_id,
-                outcome_str,
-                rec.ally_rounds.map(|v| v as i64),
-                rec.enemy_rounds.map(|v| v as i64),
-                rec.self_kills.map(|v| v as i64),
-                rec.self_deaths.map(|v| v as i64),
-                rec.self_assists.map(|v| v as i64),
-                rec.self_rr_delta.map(|v| v as i64),
-                rec.started_at,
-                i32::from(rec.finalized),
-                roster_json,
-                self_party_size,
-                rec.self_acs,
-                rec.self_hs_pct,
-                rec.self_adr,
-                rec.self_first_bloods.map(|v| v as i64),
-                rec.self_aces.map(|v| v as i64),
-                rec.duration_secs.map(|v| v as i64),
-                i32::from(rec.surrendered),
-                rec.season_id,
-            ])?
+            stmt.query_row(
+                params![
+                    rec.match_id,
+                    self_puuid,
+                    rec.self_riot_id,
+                    rec.map_id,
+                    rec.queue_id,
+                    rec.server_label,
+                    i32::from(rec.is_ffa),
+                    team_str,
+                    rec.self_agent_id,
+                    outcome_str,
+                    rec.ally_rounds.map(|v| v as i64),
+                    rec.enemy_rounds.map(|v| v as i64),
+                    rec.self_kills.map(|v| v as i64),
+                    rec.self_deaths.map(|v| v as i64),
+                    rec.self_assists.map(|v| v as i64),
+                    rec.self_rr_delta.map(|v| v as i64),
+                    rec.started_at,
+                    i32::from(rec.finalized),
+                    roster_json,
+                    self_party_size,
+                    rec.self_acs,
+                    rec.self_hs_pct,
+                    rec.self_adr,
+                    rec.self_first_bloods.map(|v| v as i64),
+                    rec.self_aces.map(|v| v as i64),
+                    rec.duration_secs.map(|v| v as i64),
+                    i32::from(rec.surrendered),
+                    rec.season_id,
+                ],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i32>(1)? != 0)),
+            )
+            .optional()?
         };
-        if changed > 0 && !rec.players.is_empty() {
-            let mut ins = tx.prepare_cached(
-                "INSERT INTO recorded_match_players (
-                    match_id, self_puuid, player_puuid, riot_id, incognito, hide_account_level,
-                    account_level, team, is_ally, role, is_self, character_id, party_id,
-                    recorded_tier, recorded_rr, kills, deaths, assists
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
-                 ON CONFLICT(match_id, self_puuid, player_puuid) DO UPDATE SET
-                    riot_id            = excluded.riot_id,
-                    incognito          = excluded.incognito,
-                    hide_account_level = excluded.hide_account_level,
-                    account_level      = excluded.account_level,
-                    team               = excluded.team,
-                    is_ally            = excluded.is_ally,
-                    role               = excluded.role,
-                    is_self            = excluded.is_self,
-                    character_id       = excluded.character_id,
-                    party_id           = excluded.party_id,
-                    recorded_tier      = excluded.recorded_tier,
-                    recorded_rr        = excluded.recorded_rr,
-                    kills              = excluded.kills,
-                    deaths             = excluded.deaths,
-                    assists            = excluded.assists
-                 WHERE recorded_match_players.riot_id != excluded.riot_id
-                    OR recorded_match_players.incognito IS NOT excluded.incognito
-                    OR recorded_match_players.hide_account_level IS NOT excluded.hide_account_level
-                    OR recorded_match_players.account_level IS NOT excluded.account_level
-                    OR recorded_match_players.team != excluded.team
-                    OR recorded_match_players.is_ally != excluded.is_ally
-                    OR recorded_match_players.role != excluded.role
-                    OR recorded_match_players.is_self != excluded.is_self
-                    OR recorded_match_players.character_id != excluded.character_id
-                    OR recorded_match_players.party_id != excluded.party_id
-                    OR recorded_match_players.recorded_tier IS NOT excluded.recorded_tier
-                    OR recorded_match_players.recorded_rr IS NOT excluded.recorded_rr
-                    OR recorded_match_players.kills IS NOT excluded.kills
-                    OR recorded_match_players.deaths IS NOT excluded.deaths
-                    OR recorded_match_players.assists IS NOT excluded.assists",
-            )?;
-            for p in &rec.players {
-                Self::exec_recorded_match_player_row(
-                    &mut ins,
+        if !rec.players.is_empty() {
+            let effective = match upserted {
+                Some((effective_team, effective_is_ffa)) => {
+                    Some((TeamSide::from_db_str(&effective_team), effective_is_ffa))
+                }
+                None => {
+                    let existing: Option<(bool, String, bool)> = tx
+                        .prepare_cached(
+                            "SELECT finalized, self_team, is_ffa
+                             FROM recorded_matches
+                             WHERE match_id = ?1 AND self_puuid = ?2",
+                        )?
+                        .query_row(params![rec.match_id, self_puuid], |r| {
+                            Ok((
+                                r.get::<_, i32>(0)? != 0,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, i32>(2)? != 0,
+                            ))
+                        })
+                        .optional()?;
+                    existing.and_then(|(stored_finalized, stored_team, stored_is_ffa)| {
+                        (!stored_finalized || rec.finalized)
+                            .then_some((TeamSide::from_db_str(&stored_team), stored_is_ffa))
+                    })
+                }
+            };
+            if let Some((effective_team, effective_is_ffa)) = effective {
+                Self::reconcile_recorded_match_players(
+                    &tx,
                     &rec.match_id,
                     &self_puuid,
-                    rec.self_team,
-                    rec.is_ffa,
-                    p,
+                    effective_team,
+                    effective_is_ffa,
+                    &rec.players,
                 )?;
             }
         }
@@ -1466,6 +1676,8 @@ impl Storage {
         streamer_mode: bool,
         now_ts: i64,
     ) -> Result<(crate::filter::HistoryAggregateStats, Vec<RecordedMatch>)> {
+        // Keep counts, rows and hydrated names on the same WAL snapshot.
+        let _snapshot = self.conn.unchecked_transaction()?;
         let compiled = crate::filter::compile_match_filter(query, streamer_mode, now_ts);
 
         let agg_sql = format!(
@@ -1530,6 +1742,8 @@ impl Storage {
         streamer_mode: bool,
         now_ts: i64,
     ) -> Result<crate::models::HistoryInsights> {
+        // Keep counts, rows and hydrated names on the same WAL snapshot.
+        let _snapshot = self.conn.unchecked_transaction()?;
         use crate::models::{AgentInsight, HistoryInsights, MapInsight, TeammateInsight};
         let compiled = crate::filter::compile_match_filter(query, streamer_mode, now_ts);
         let eligible_where = format!(
@@ -1930,19 +2144,15 @@ impl Storage {
                     sender_incognito = COALESCE(excluded.sender_incognito, chat_messages.sender_incognito)
                 WHERE (excluded.match_id IS NOT NULL AND chat_messages.match_id IS NULL)
                    OR (excluded.sender_riot_id != '' AND chat_messages.sender_riot_id = '')
-                   OR (excluded.sender_incognito IS NOT NULL AND chat_messages.sender_incognito IS NULL)",
+                   OR (excluded.sender_game_tag != '' AND chat_messages.sender_game_tag = '')
+                   OR (excluded.sender_incognito IS NOT NULL AND chat_messages.sender_incognito IS NOT excluded.sender_incognito)",
             )?;
             for m in msgs {
                 if m.body.trim().is_empty() || m.cid.trim().is_empty() {
                     continue;
                 }
                 let id = if m.id.trim().is_empty() {
-                    format!(
-                        "gen-{}-{}-{}",
-                        m.sent_at_ms,
-                        m.sender_puuid.to_ascii_lowercase(),
-                        m.body.len()
-                    )
+                    fallback_chat_message_id(m.sent_at_ms, &m.cid, &m.sender_puuid, &m.body)
                 } else {
                     m.id.clone()
                 };
@@ -1969,6 +2179,34 @@ impl Storage {
         Ok(inserted)
     }
 
+    /// Batch-lookup `last_incognito` from `players` for a set of PUUIDs (case-insensitive).
+    pub fn get_players_incognito_batch(&self, puuids: &[String]) -> Result<HashMap<String, bool>> {
+        let unique: std::collections::HashSet<String> = puuids
+            .iter()
+            .map(|p| p.trim().to_ascii_lowercase())
+            .filter(|p| !p.is_empty())
+            .collect();
+        if unique.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let keys = serde_json::to_string(&unique.into_iter().collect::<Vec<_>>())?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT puuid, last_incognito FROM players
+             WHERE puuid IN (SELECT value FROM json_each(?1))
+             UNION ALL
+             SELECT puuid, last_incognito FROM players
+             WHERE puuid != lower(puuid) AND lower(puuid) IN (SELECT value FROM json_each(?1))",
+        )?;
+        let mut rows = stmt.query([keys])?;
+        let mut out = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let puuid: String = row.get(0)?;
+            let incognito: bool = row.get::<_, i32>(1)? != 0;
+            out.insert(puuid.to_ascii_lowercase(), incognito);
+        }
+        Ok(out)
+    }
+
     /// Total number of archived chat messages in SQLite.
     pub fn chat_message_count(&self) -> Result<usize> {
         let count: i64 = self
@@ -1977,13 +2215,47 @@ impl Storage {
         Ok(count.max(0) as usize)
     }
 
-    /// Query archived chat messages with FTS5 full-text search, channel/sender/date/match filters,
-    /// and strict Streamer Mode privacy enforcement.
+    /// Legacy chat query API: when `streamer_mode` is true without an `active_match_id`,
+    /// masks all incognito/unknown non-self senders globally.
     pub fn query_chat_messages(
         &self,
         query: &ChatSearchQuery,
         streamer_mode: bool,
     ) -> Result<(usize, Vec<ChatMessageRecord>)> {
+        let mask = if streamer_mode {
+            ChatPrivacyMask::All
+        } else {
+            ChatPrivacyMask::None
+        };
+        self.query_chat_messages_with_mask(query, mask)
+    }
+
+    /// Query archived chat messages with Unicode search (`orb_fold`), cursor pagination
+    /// `(sent_at_ms, id, cid)`, active-match Streamer Mode privacy enforcement, and
+    /// player name hydration for messages archived without a sender name.
+    pub fn query_chat_messages_scoped(
+        &self,
+        query: &ChatSearchQuery,
+        streamer_mode: bool,
+        active_match_id: Option<&str>,
+    ) -> Result<(usize, Vec<ChatMessageRecord>)> {
+        let mask = match (
+            streamer_mode,
+            active_match_id.map(str::trim).filter(|s| !s.is_empty()),
+        ) {
+            (true, Some(mid)) => ChatPrivacyMask::ActiveMatch(mid),
+            _ => ChatPrivacyMask::None,
+        };
+        self.query_chat_messages_with_mask(query, mask)
+    }
+
+    fn query_chat_messages_with_mask(
+        &self,
+        query: &ChatSearchQuery,
+        mask: ChatPrivacyMask<'_>,
+    ) -> Result<(usize, Vec<ChatMessageRecord>)> {
+        // Keep counts, rows and hydrated names on the same WAL snapshot.
+        let _snapshot = self.conn.unchecked_transaction()?;
         let mut clauses: Vec<String> = Vec::new();
         let mut params: Vec<rusqlite::types::Value> = Vec::new();
 
@@ -1993,22 +2265,60 @@ impl Storage {
                 format!("?{}", params.len())
             };
 
-        let fts_q = sanitize_fts5_query(&query.text);
-        let use_fts = !fts_q.is_empty();
-        if use_fts {
-            let p = bind(&mut params, rusqlite::types::Value::Text(fts_q));
-            if streamer_mode {
-                // Under Streamer Mode, only match message bodies on FTS5 for incognito senders,
-                // never allowing sender_riot_id to leak a hidden identity.
-                clauses.push(format!(
-                    "c.rowid IN (SELECT rowid FROM chat_messages_fts WHERE chat_messages_fts MATCH {p}) \
-                     AND (c.is_self = 1 OR COALESCE(c.sender_incognito, 0) = 0 \
-                          OR c.rowid IN (SELECT rowid FROM chat_messages_fts WHERE body MATCH {p}))"
-                ));
+        let unmasked_sql: Option<String> = match mask {
+            ChatPrivacyMask::None => None,
+            ChatPrivacyMask::All => Some("(c.is_self = 1 OR c.sender_incognito = 0)".to_string()),
+            ChatPrivacyMask::ActiveMatch(mid) => {
+                let p_mid = bind(
+                    &mut params,
+                    rusqlite::types::Value::Text(mid.to_ascii_lowercase()),
+                );
+                Some(format!(
+                    "(c.is_self = 1 OR c.match_id IS NULL OR lower(c.match_id) != {p_mid} OR c.sender_incognito = 0)"
+                ))
+            }
+        };
+
+        // Use the prefix index to narrow ordinary searches. Keep candidates needing
+        // full case folding or late name resolution, then apply privacy per term.
+        let fts = sanitize_fts5_query(&query.text);
+        if !fts.is_empty()
+            && query
+                .text
+                .split_whitespace()
+                .all(|w| w.chars().all(char::is_alphanumeric))
+        {
+            let term = bind(&mut params, rusqlite::types::Value::Text(fts));
+            clauses.push(format!(
+                "c.rowid IN (
+                SELECT rowid FROM chat_messages_fts WHERE chat_messages_fts MATCH {term}
+                UNION ALL
+                SELECT rowid FROM chat_messages
+                WHERE sender_riot_id = '' OR body GLOB '*[^ -~]*' OR sender_riot_id GLOB '*[^ -~]*'
+            )"
+            ));
+        }
+        for word in query.text.split_whitespace() {
+            let folded = crate::fold_search(word);
+            if folded.is_empty() {
+                continue;
+            }
+            let pat = format!("%{}%", escape_like_pattern(&folded));
+            let p = bind(&mut params, rusqlite::types::Value::Text(pat));
+            let body_match = format!("orb_fold(c.body) LIKE {p} ESCAPE '\\'");
+            let sender_match = format!(
+                "(orb_fold(c.sender_riot_id) LIKE {p} ESCAPE '\\' \
+                  OR (c.sender_riot_id = '' AND c.sender_puuid != '' AND EXISTS ( \
+                      SELECT 1 FROM players p \
+                      WHERE (p.puuid = c.sender_puuid OR (p.puuid != lower(p.puuid) AND lower(p.puuid) = lower(c.sender_puuid))) \
+                        AND p.game_name != '' \
+                        AND orb_fold(CASE WHEN p.tag_line != '' THEN p.game_name || '#' || p.tag_line ELSE p.game_name END) LIKE {p} ESCAPE '\\' \
+                  )))"
+            );
+            if let Some(unmasked) = &unmasked_sql {
+                clauses.push(format!("({body_match} OR ({unmasked} AND {sender_match}))"));
             } else {
-                clauses.push(format!(
-                    "c.rowid IN (SELECT rowid FROM chat_messages_fts WHERE chat_messages_fts MATCH {p})"
-                ));
+                clauses.push(format!("({body_match} OR {sender_match})"));
             }
         }
 
@@ -2057,24 +2367,26 @@ impl Storage {
             clauses.push(format!("c.sent_at_ms <= {p}"));
         }
         if let Some(sender) = query.sender.as_deref().filter(|s| !s.trim().is_empty()) {
-            let pat = format!(
-                "%{}%",
-                sender
-                    .trim()
-                    .to_ascii_lowercase()
-                    .replace('\\', "\\\\")
-                    .replace('%', "\\%")
-                    .replace('_', "\\_")
-            );
-            let p = bind(&mut params, rusqlite::types::Value::Text(pat));
-            let privacy = if streamer_mode {
-                "AND (c.is_self = 1 OR COALESCE(c.sender_incognito, 0) = 0)"
-            } else {
-                ""
-            };
-            clauses.push(format!(
-                "(lower(c.sender_riot_id) LIKE {p} ESCAPE '\\' OR lower(c.sender_puuid) LIKE {p} ESCAPE '\\') {privacy}"
-            ));
+            let folded = crate::fold_search(sender.trim());
+            if !folded.is_empty() {
+                let pat = format!("%{}%", escape_like_pattern(&folded));
+                let p = bind(&mut params, rusqlite::types::Value::Text(pat));
+                let sender_match = format!(
+                    "(orb_fold(c.sender_riot_id) LIKE {p} ESCAPE '\\' \
+                      OR orb_fold(c.sender_puuid) LIKE {p} ESCAPE '\\' \
+                      OR (c.sender_riot_id = '' AND c.sender_puuid != '' AND EXISTS ( \
+                          SELECT 1 FROM players p \
+                          WHERE (p.puuid = c.sender_puuid OR (p.puuid != lower(p.puuid) AND lower(p.puuid) = lower(c.sender_puuid))) \
+                            AND p.game_name != '' \
+                            AND orb_fold(CASE WHEN p.tag_line != '' THEN p.game_name || '#' || p.tag_line ELSE p.game_name END) LIKE {p} ESCAPE '\\' \
+                      )))"
+                );
+                if let Some(unmasked) = &unmasked_sql {
+                    clauses.push(format!("({sender_match} AND {unmasked})"));
+                } else {
+                    clauses.push(sender_match);
+                }
+            }
         }
 
         let where_sql = if clauses.is_empty() {
@@ -2088,23 +2400,43 @@ impl Storage {
             .conn
             .query_row(&count_sql, params_from_iter(params.iter()), |r| r.get(0))?;
 
-        let limit_idx = params.len() + 1;
-        let offset_idx = params.len() + 2;
-        let order_by = match (query.sort, use_fts) {
-            (ChatSort::Oldest, _) => "c.sent_at_ms ASC, c.id ASC",
-            _ => "c.sent_at_ms DESC, c.id DESC",
+        let mut row_where = where_sql;
+        if let Some(cursor) = &query.cursor {
+            let p_ts = bind(
+                &mut params,
+                rusqlite::types::Value::Integer(cursor.sent_at_ms),
+            );
+            let p_id = bind(&mut params, rusqlite::types::Value::Text(cursor.id.clone()));
+            let p_cid = bind(
+                &mut params,
+                rusqlite::types::Value::Text(cursor.cid.clone()),
+            );
+            let cmp = match query.sort {
+                ChatSort::Oldest => ">",
+                ChatSort::Newest | ChatSort::Relevance => "<",
+            };
+            row_where = format!(
+                "({row_where}) AND (c.sent_at_ms, c.id, c.cid) {cmp} ({p_ts}, {p_id}, {p_cid})"
+            );
+        }
+
+        let order_by = match query.sort {
+            ChatSort::Oldest => "c.sent_at_ms ASC, c.id ASC, c.cid ASC",
+            ChatSort::Newest | ChatSort::Relevance => "c.sent_at_ms DESC, c.id DESC, c.cid DESC",
         };
+        let limit = bind(
+            &mut params,
+            rusqlite::types::Value::Integer(query.limit.max(1) as i64),
+        );
         let rows_sql = format!(
             "SELECT c.id, c.cid, c.channel, c.self_puuid, c.match_id, c.sender_puuid,
                     c.sender_game_name, c.sender_game_tag, c.body, c.sent_at_ms,
                     c.is_self, c.sender_incognito
              FROM chat_messages c
-             WHERE {where_sql}
+             WHERE {row_where}
              ORDER BY {order_by}
-             LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
+             LIMIT {limit}"
         );
-        params.push(rusqlite::types::Value::Integer(query.limit.max(1) as i64));
-        params.push(rusqlite::types::Value::Integer(query.offset as i64));
 
         let mut stmt = self.conn.prepare(&rows_sql)?;
         let rows = stmt.query_map(params_from_iter(params.iter()), |r| {
@@ -2128,7 +2460,49 @@ impl Storage {
         for row in rows {
             out.push(row?);
         }
+        self.fill_missing_chat_sender_names(&mut out)?;
         Ok((total.max(0) as usize, out))
+    }
+
+    /// Hydrate missing archived sender names from `players` by `puuid` in one batch query
+    /// without replacing names captured at archive time or altering privacy flags.
+    fn fill_missing_chat_sender_names(&self, msgs: &mut [ChatMessageRecord]) -> Result<()> {
+        let mut missing: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, msg) in msgs.iter().enumerate() {
+            if !msg.sender_puuid.trim().is_empty() && msg.sender_game_name.trim().is_empty() {
+                missing
+                    .entry(msg.sender_puuid.trim().to_ascii_lowercase())
+                    .or_default()
+                    .push(idx);
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let keys = serde_json::to_string(&missing.keys().collect::<Vec<_>>())?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT puuid, game_name, tag_line FROM players
+             WHERE puuid IN (SELECT value FROM json_each(?1))
+             UNION ALL
+             SELECT puuid, game_name, tag_line FROM players
+             WHERE puuid != lower(puuid) AND lower(puuid) IN (SELECT value FROM json_each(?1))",
+        )?;
+        let mut rows = stmt.query([keys])?;
+        while let Some(row) = rows.next()? {
+            let puuid: String = row.get(0)?;
+            let name: String = row.get(1)?;
+            let tag: String = row.get(2)?;
+            if name.trim().is_empty() {
+                continue;
+            }
+            if let Some(indices) = missing.remove(&puuid.to_ascii_lowercase()) {
+                for idx in indices {
+                    msgs[idx].sender_game_name = name.clone();
+                    msgs[idx].sender_game_tag = tag.clone();
+                }
+            }
+        }
+        Ok(())
     }
 
     // The UI's recent player directory is capped. Resolve older entries in one local query
@@ -3003,5 +3377,554 @@ mod tests {
             db.query_chat_messages(&incognito_q, false).unwrap().1.len(),
             1
         );
+    }
+
+    #[test]
+    fn open_read_only_enforces_query_only_and_installs_search_functions() {
+        let mem = Storage::open_in_memory().unwrap();
+        assert!(mem.open_read_only_handle().unwrap().is_none());
+
+        let unique = format!(
+            "orb_ro_test_{}_{}.db",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        );
+        let path = std::env::temp_dir().join(unique);
+        let _ = std::fs::remove_file(&path);
+
+        let mut writer = Storage::open(&path).unwrap();
+        writer
+            .observe_player("p-ro-1", "Café", "EUW", false, 100, true)
+            .unwrap();
+        let mut ro = writer.open_read_only_handle().unwrap().unwrap();
+
+        // Read-only connection can read and invoke installed search functions (`orb_fold`).
+        let folded: String = ro
+            .conn
+            .query_row("SELECT orb_fold('Café')", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(folded, crate::fold_search("Café"));
+        assert_eq!(
+            ro.get_player_record("p-ro-1").unwrap().unwrap().game_name,
+            "Café"
+        );
+
+        // Writes through the read-only connection are rejected by SQLite.
+        assert!(ro.set_dodge("p-ro-1", "blocked write", 200).is_err());
+
+        // Single writer writes remain visible to the dedicated read-only connection under WAL.
+        writer.set_dodge("p-ro-1", "writer ok", 200).unwrap();
+        assert_eq!(
+            ro.get_player_record("p-ro-1")
+                .unwrap()
+                .unwrap()
+                .dodge
+                .unwrap()
+                .note,
+            "writer ok"
+        );
+
+        drop(ro);
+        drop(writer);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn get_player_records_batch_matches_single_lookup_semantics() {
+        let mut db = Storage::open_in_memory().unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO players (puuid, game_name, tag_line, last_incognito, last_seen_at)
+                 VALUES (?1, ?2, ?3, 0, ?4)",
+                params!["Mixed-Case-1", "Current", "EUW", 300],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO players (puuid, game_name, tag_line, last_incognito, last_seen_at)
+                 VALUES (?1, ?2, ?3, 0, ?4)",
+                params!["mixed-case-1", "LowerShadow", "EUW", 100],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO riot_id_history (puuid, game_name, tag_line, first_seen_at, last_seen_at)
+                 VALUES (?1, 'OldOne', 'EUW', 10, 50), (?1, 'NewerAlias', 'EUW', 60, 200), (?1, 'Current', 'EUW', 250, 300)",
+                params!["Mixed-Case-1"],
+            )
+            .unwrap();
+        db.observe_player("p-2", "PlayerTwo", "NA1", true, 400, true)
+            .unwrap();
+        db.set_dodge("p-2", "toxic", 410).unwrap();
+
+        let batch = db
+            .get_player_records_batch(&["MIXED-CASE-1", "mixed-case-1", "P-2", "", "missing"])
+            .unwrap();
+        assert_eq!(batch.len(), 2);
+        assert_eq!(
+            batch.get("mixed-case-1"),
+            db.get_player_record("mixed-case-1").unwrap().as_ref()
+        );
+        assert_eq!(
+            batch.get("p-2"),
+            db.get_player_record("p-2").unwrap().as_ref()
+        );
+        let mixed = batch.get("mixed-case-1").unwrap();
+        assert_eq!(mixed.puuid, "Mixed-Case-1");
+        assert_eq!(mixed.previous_aliases.len(), 2);
+        assert_eq!(mixed.previous_aliases[0].game_name, "NewerAlias");
+        assert_eq!(mixed.previous_aliases[1].game_name, "OldOne");
+        assert!(db.get_player_records_batch(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn chat_missing_id_uses_stable_content_hash_without_length_collisions() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let m1 = ChatMessageRecord {
+            id: String::new(),
+            cid: "room-all@ares-coregame.eu1.pvp.net".into(),
+            channel: ChatChannel::All,
+            self_puuid: "p-self".into(),
+            match_id: Some("match-1".into()),
+            sender_puuid: "p-ash".into(),
+            sender_game_name: "Ash".into(),
+            sender_game_tag: "AIR".into(),
+            body: "gg".into(),
+            sent_at_ms: 1_700_000_000_000,
+            is_self: false,
+            sender_incognito: Some(false),
+        };
+        let mut m2 = m1.clone();
+        m2.body = "nt".into(); // Same length (2), same timestamp, same sender, same cid.
+
+        assert_eq!(
+            db.upsert_chat_messages(&[m1.clone(), m2.clone()]).unwrap(),
+            2
+        );
+        assert_eq!(db.chat_message_count().unwrap(), 2);
+        // Re-upserting identical messages without IDs is a stable no-op.
+        assert_eq!(db.upsert_chat_messages(&[m1, m2]).unwrap(), 0);
+
+        let (_, rows) = db
+            .query_chat_messages_scoped(
+                &ChatSearchQuery {
+                    limit: 10,
+                    ..Default::default()
+                },
+                false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0].id, rows[1].id);
+        assert!(rows.iter().all(|r| r.id.starts_with("gen-1700000000000-")));
+    }
+
+    #[test]
+    fn chat_cursor_pagination_handles_ties_and_live_inserts() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let make = |id: &str, cid: &str, ts: i64, body: &str| ChatMessageRecord {
+            id: id.into(),
+            cid: cid.into(),
+            channel: ChatChannel::All,
+            self_puuid: "p-self".into(),
+            match_id: Some("m-1".into()),
+            sender_puuid: "p-1".into(),
+            sender_game_name: "Ash".into(),
+            sender_game_tag: "EUW".into(),
+            body: body.into(),
+            sent_at_ms: ts,
+            is_self: false,
+            sender_incognito: Some(false),
+        };
+        let records = vec![
+            make("a", "cid-1", 1000, "msg-1"),
+            make("a", "cid-2", 1000, "msg-2"), // tied sent_at_ms AND tied id, distinct cid
+            make("b", "cid-1", 1000, "msg-3"), // tied sent_at_ms, distinct id
+            make("c", "cid-1", 2000, "msg-4"),
+            make("d", "cid-1", 3000, "msg-5"),
+        ];
+        assert_eq!(db.upsert_chat_messages(&records).unwrap(), 5);
+
+        // Newest-first cursor pagination: page 1 -> [d, c], then insert a newer message (ts=4000),
+        // page 2 must still continue strictly after `c` without duplicating `c`.
+        let (total1, p1) = db
+            .query_chat_messages_scoped(
+                &ChatSearchQuery {
+                    sort: ChatSort::Newest,
+                    limit: 2,
+                    ..Default::default()
+                },
+                false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(total1, 5);
+        assert_eq!(
+            p1.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(),
+            vec!["msg-5", "msg-4"]
+        );
+
+        // Live insert at top while user paginates.
+        assert_eq!(
+            db.upsert_chat_messages(&[make("e", "cid-1", 4000, "msg-6")])
+                .unwrap(),
+            1
+        );
+
+        let (total2, p2) = db
+            .query_chat_messages_scoped(
+                &ChatSearchQuery {
+                    sort: ChatSort::Newest,
+                    limit: 2,
+                    cursor: Some(ChatCursor::from_record(p1.last().unwrap())),
+                    ..Default::default()
+                },
+                false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(total2, 6);
+        assert_eq!(
+            p2.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(),
+            vec!["msg-3", "msg-2"]
+        );
+
+        let (_, p3) = db
+            .query_chat_messages_scoped(
+                &ChatSearchQuery {
+                    sort: ChatSort::Newest,
+                    limit: 2,
+                    cursor: Some(ChatCursor::from_record(p2.last().unwrap())),
+                    ..Default::default()
+                },
+                false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            p3.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(),
+            vec!["msg-1"]
+        );
+
+        // Oldest-first cursor pagination across tied (sent_at_ms, id, cid).
+        let (_, old1) = db
+            .query_chat_messages_scoped(
+                &ChatSearchQuery {
+                    sort: ChatSort::Oldest,
+                    limit: 2,
+                    ..Default::default()
+                },
+                false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            old1.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(),
+            vec!["msg-1", "msg-2"]
+        );
+        let (_, old2) = db
+            .query_chat_messages_scoped(
+                &ChatSearchQuery {
+                    sort: ChatSort::Oldest,
+                    limit: 2,
+                    cursor: Some(ChatCursor::from_record(old1.last().unwrap())),
+                    ..Default::default()
+                },
+                false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            old2.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(),
+            vec!["msg-3", "msg-4"]
+        );
+    }
+
+    #[test]
+    fn chat_batch_privacy_lookup_and_stale_privacy_updates() {
+        let mut db = Storage::open_in_memory().unwrap();
+        db.observe_player("p-incog", "HiddenOne", "EUW", true, 100, true)
+            .unwrap();
+        db.observe_player("p-open", "OpenOne", "EUW", false, 100, true)
+            .unwrap();
+
+        let map = db
+            .get_players_incognito_batch(&[
+                "P-INCOG".into(),
+                "p-open".into(),
+                "p-missing".into(),
+                "".into(),
+            ])
+            .unwrap();
+        assert_eq!(map.get("p-incog"), Some(&true));
+        assert_eq!(map.get("p-open"), Some(&false));
+        assert!(!map.contains_key("p-missing"));
+
+        let mut rec = ChatMessageRecord {
+            id: "m-stale".into(),
+            cid: "room-team@ares-coregame.eu1.pvp.net".into(),
+            channel: ChatChannel::Team,
+            self_puuid: "p-self".into(),
+            match_id: Some("match-live".into()),
+            sender_puuid: "p-incog".into(),
+            sender_game_name: "HiddenOne".into(),
+            sender_game_tag: "EUW".into(),
+            body: "pushing A".into(),
+            sent_at_ms: 1_700_000_500_000,
+            is_self: false,
+            sender_incognito: Some(false), // Initially stale
+        };
+        assert_eq!(db.upsert_chat_messages(&[rec.clone()]).unwrap(), 1);
+
+        // Correcting stale false -> true must update the row.
+        rec.sender_incognito = Some(true);
+        assert_eq!(db.upsert_chat_messages(&[rec.clone()]).unwrap(), 1);
+        // Same value again is a no-op.
+        assert_eq!(db.upsert_chat_messages(&[rec.clone()]).unwrap(), 0);
+        // Unknown (None) must not wipe an existing known privacy flag.
+        rec.sender_incognito = None;
+        assert_eq!(db.upsert_chat_messages(&[rec.clone()]).unwrap(), 0);
+
+        let (_, rows) = db
+            .query_chat_messages_scoped(
+                &ChatSearchQuery {
+                    limit: 10,
+                    ..Default::default()
+                },
+                false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(rows[0].sender_incognito, Some(true));
+
+        // Correcting true -> false must also update.
+        rec.sender_incognito = Some(false);
+        assert_eq!(db.upsert_chat_messages(&[rec]).unwrap(), 1);
+        let (_, rows) = db
+            .query_chat_messages_scoped(
+                &ChatSearchQuery {
+                    limit: 10,
+                    ..Default::default()
+                },
+                false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(rows[0].sender_incognito, Some(false));
+    }
+
+    #[test]
+    fn chat_scoped_streamer_mode_masks_only_active_match_and_reveals_historical() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let records = vec![
+            ChatMessageRecord {
+                id: "live-incog".into(),
+                cid: "live-team@ares-coregame.eu1.pvp.net".into(),
+                channel: ChatChannel::Team,
+                self_puuid: "p-self".into(),
+                match_id: Some("match-live".into()),
+                sender_puuid: "p-secret".into(),
+                sender_game_name: "SecretLive".into(),
+                sender_game_tag: "9999".into(),
+                body: "smoke heaven".into(),
+                sent_at_ms: 1000,
+                is_self: false,
+                sender_incognito: Some(true),
+            },
+            ChatMessageRecord {
+                id: "live-unknown".into(),
+                cid: "live-team@ares-coregame.eu1.pvp.net".into(),
+                channel: ChatChannel::Team,
+                self_puuid: "p-self".into(),
+                match_id: Some("match-live".into()),
+                sender_puuid: "p-unknown".into(),
+                sender_game_name: "UnknownLive".into(),
+                sender_game_tag: "1111".into(),
+                body: "flash mid".into(),
+                sent_at_ms: 1100,
+                is_self: false,
+                sender_incognito: None,
+            },
+            ChatMessageRecord {
+                id: "live-open".into(),
+                cid: "live-team@ares-coregame.eu1.pvp.net".into(),
+                channel: ChatChannel::Team,
+                self_puuid: "p-self".into(),
+                match_id: Some("match-live".into()),
+                sender_puuid: "p-open".into(),
+                sender_game_name: "OpenLive".into(),
+                sender_game_tag: "2222".into(),
+                body: "buying op".into(),
+                sent_at_ms: 1200,
+                is_self: false,
+                sender_incognito: Some(false),
+            },
+            ChatMessageRecord {
+                id: "old-incog".into(),
+                cid: "old-team@ares-coregame.eu1.pvp.net".into(),
+                channel: ChatChannel::Team,
+                self_puuid: "p-self".into(),
+                match_id: Some("match-old".into()),
+                sender_puuid: "p-old-secret".into(),
+                sender_game_name: "SecretOld".into(),
+                sender_game_tag: "7777".into(),
+                body: "gg yesterday".into(),
+                sent_at_ms: 500,
+                is_self: false,
+                sender_incognito: Some(true),
+            },
+        ];
+        db.upsert_chat_messages(&records).unwrap();
+
+        // Streamer Mode ON during active match "match-live":
+        // 1. Incognito & unknown senders in active match cannot be found by sender or text search.
+        for name in ["SecretLive", "UnknownLive"] {
+            let sender_q = ChatSearchQuery {
+                sender: Some(name.into()),
+                limit: 10,
+                ..Default::default()
+            };
+            assert!(
+                db.query_chat_messages_scoped(&sender_q, true, Some("match-live"))
+                    .unwrap()
+                    .1
+                    .is_empty(),
+                "active match sender {name} must be masked in sender search"
+            );
+            let text_q = ChatSearchQuery {
+                text: name.into(),
+                limit: 10,
+                ..Default::default()
+            };
+            assert!(
+                db.query_chat_messages_scoped(&text_q, true, Some("match-live"))
+                    .unwrap()
+                    .1
+                    .is_empty(),
+                "active match sender {name} must be masked in text search"
+            );
+        }
+        // 2. Body search still finds active-match incognito message by body.
+        let body_q = ChatSearchQuery {
+            text: "heaven".into(),
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(
+            db.query_chat_messages_scoped(&body_q, true, Some("match-live"))
+                .unwrap()
+                .1
+                .len(),
+            1
+        );
+        // 3. Non-incognito sender in active match and incognito sender in historical match ARE searchable.
+        for name in ["OpenLive", "SecretOld"] {
+            let q = ChatSearchQuery {
+                sender: Some(name.into()),
+                limit: 10,
+                ..Default::default()
+            };
+            assert_eq!(
+                db.query_chat_messages_scoped(&q, true, Some("match-live"))
+                    .unwrap()
+                    .1
+                    .len(),
+                1,
+                "expected {name} to be searchable"
+            );
+        }
+        // 4. Streamer Mode OFF during active match reveals immediately.
+        let q_live = ChatSearchQuery {
+            sender: Some("SecretLive".into()),
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(
+            db.query_chat_messages_scoped(&q_live, false, Some("match-live"))
+                .unwrap()
+                .1
+                .len(),
+            1
+        );
+        // 5. After match ends (active_match_id = None), Streamer Mode ON reveals historical chat.
+        assert_eq!(
+            db.query_chat_messages_scoped(&q_live, true, None)
+                .unwrap()
+                .1
+                .len(),
+            1
+        );
+        // 6. Legacy bool API masks unknown privacy (`None`) globally when streamer_mode = true.
+        let q_unknown = ChatSearchQuery {
+            sender: Some("UnknownLive".into()),
+            limit: 10,
+            ..Default::default()
+        };
+        assert!(
+            db.query_chat_messages(&q_unknown, true)
+                .unwrap()
+                .1
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn chat_unicode_search_uses_orb_fold_and_hydrates_missing_sender_names() {
+        let mut db = Storage::open_in_memory().unwrap();
+        db.observe_player("p-cafe", "Café", "EUW", true, 100, true)
+            .unwrap();
+        let records = vec![ChatMessageRecord {
+            id: "u-1".into(),
+            cid: "room-all@ares-coregame.eu1.pvp.net".into(),
+            channel: ChatChannel::All,
+            self_puuid: "p-self".into(),
+            match_id: Some("match-live".into()),
+            sender_puuid: "p-cafe".into(),
+            sender_game_name: String::new(), // Missing archived name -> hydrated from players
+            sender_game_tag: String::new(),
+            body: "Привет Straße!".into(),
+            sent_at_ms: 2000,
+            is_self: false,
+            sender_incognito: Some(true),
+        }];
+        db.upsert_chat_messages(&records).unwrap();
+
+        // Active match with Streamer Mode ON must not leak hydrated name via sender search.
+        let sender_q = ChatSearchQuery {
+            sender: Some("CAFÉ".into()),
+            limit: 10,
+            ..Default::default()
+        };
+        assert!(
+            db.query_chat_messages_scoped(&sender_q, true, Some("match-live"))
+                .unwrap()
+                .1
+                .is_empty()
+        );
+
+        // Once match ends (active_match_id = None), Unicode sender search finds & hydrates name.
+        let (total, hits) = db
+            .query_chat_messages_scoped(&sender_q, true, None)
+            .unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(hits[0].sender_game_name, "Café");
+        assert_eq!(hits[0].sender_game_tag, "EUW");
+        assert_eq!(hits[0].sender_riot_id(), "Café#EUW");
+
+        // Unicode body search via orb_fold matches Cyrillic case-folding and ß <-> ss.
+        let text_q = ChatSearchQuery {
+            text: "привет strasse".into(),
+            limit: 10,
+            ..Default::default()
+        };
+        let (total, hits) = db
+            .query_chat_messages_scoped(&text_q, true, Some("match-live"))
+            .unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(hits[0].id, "u-1");
+        assert_eq!(hits[0].sender_riot_id(), "Café#EUW");
     }
 }
