@@ -17,6 +17,42 @@ use crate::riot::static_data::StaticCatalog;
 use crate::riot::{LiveMatchSnapshot, RiotCommand, RiotEvent, RosterPlayer};
 use crate::storage::Storage;
 
+/// Use Rune's clock so late frames skip missed seconds and headless replays stay deterministic.
+#[derive(Clone, Copy)]
+pub struct RetryBanner {
+    pub seconds: u64,
+    deadline: Option<f64>,
+}
+
+impl RetryBanner {
+    fn new(seconds: u64) -> Self {
+        Self {
+            seconds,
+            deadline: None,
+        }
+    }
+
+    pub fn tick(&mut self, now: f64) -> Option<f64> {
+        let deadline = *self.deadline.get_or_insert(now + self.seconds as f64);
+        self.seconds = (deadline - now).ceil() as u64;
+        (self.seconds > 0).then(|| deadline - (self.seconds - 1) as f64)
+    }
+}
+
+#[test]
+fn retry_banner_tracks_deadline_and_skips_late_frames() {
+    let mut banner = RetryBanner::new(60);
+    assert_eq!(banner.tick(10.25), Some(11.25));
+    assert_eq!(banner.seconds, 60);
+    assert_eq!(banner.tick(11.25), Some(12.25));
+    assert_eq!(banner.seconds, 59);
+    assert_eq!(banner.tick(69.75), Some(70.25));
+    assert_eq!(banner.seconds, 1);
+    assert_eq!(banner.tick(70.25), None);
+    assert_eq!(banner.seconds, 0);
+    assert_eq!(RetryBanner::new(0).tick(1.0), None);
+}
+
 fn load_png_dir<K: Eq + std::hash::Hash>(
     cache: &ImageCache,
     dir: &std::path::Path,
@@ -357,7 +393,7 @@ pub struct AppState {
     pub toast_message: Option<String>,
     pub toast_shown_at: Option<f64>,
     pub undo_dodge: Option<DodgeEntry>,
-    pub rate_limit_banner: Option<u64>,
+    pub rate_limit_banner: Option<RetryBanner>,
     pub update_state: crate::updater::UpdateState,
     pub copy_feedback: crate::ui::theme::CopyFeedback,
     pub config_path_display: String,
@@ -3379,7 +3415,7 @@ impl AppState {
                     self.hydrate_visible_icons();
                 }
                 RiotEvent::RateLimitNotice(secs) => {
-                    self.rate_limit_banner = secs;
+                    self.rate_limit_banner = secs.map(RetryBanner::new);
                     if secs.is_none()
                         && let Some(ins) = &mut self.inspector
                     {
@@ -3950,6 +3986,15 @@ pub static SCENES: &[SceneEntry] = &[
     ("in_queue", scene_in_queue),
     ("pregame", scene_pregame),
     ("ingame", scene_ingame),
+    ("ingame_cooldown", |s| {
+        scene_ingame(s);
+        s.settings.streamer_mode = false;
+        s.rate_limit_banner = Some(RetryBanner::new(60));
+        let player = &mut s.live_match.as_mut().unwrap().players[1];
+        player.record = None;
+        let id = player.puuid.clone();
+        s.all_players.retain(|p| p.puuid != id);
+    }),
     ("ingame_names", |s| {
         scene_ingame(s);
         s.settings.streamer_mode = false;

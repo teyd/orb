@@ -106,6 +106,16 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if s.drain_riot_events() {
         changed = true;
     }
+    if let Some(banner) = &mut s.rate_limit_banner {
+        let previous = banner.seconds;
+        if let Some(next) = banner.tick(now) {
+            tx.wake_at(next);
+            changed |= previous != banner.seconds;
+        } else {
+            s.rate_limit_banner = None;
+            changed = true;
+        }
+    }
     changed |= s.copy_feedback.poll(now);
     // Schedule next penalty countdown tick only while penalties are visible and non-indefinite.
     if !s.account_penalties.is_empty()
@@ -388,7 +398,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(panel_header)
         .child(divider_h(k).key("orb-panel-divider"));
 
-    if let Some(secs) = s.rate_limit_banner {
+    if let Some(banner) = s.rate_limit_banner {
+        let secs = banner.seconds;
         panel = panel.child(
             row()
                 .key("rate-limit-banner")

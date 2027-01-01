@@ -1322,7 +1322,15 @@ fn roster_player_row(
     };
     let agent_cell = el().w(36.0).center_y().child(portrait);
 
-    let name_text = super::theme::projected_name_label(&proj, 4.0, k).clip_soft(0.0);
+    let name_text = if !proj.is_masked && !proj.can_copy_id {
+        text("Riot ID unavailable")
+            .font(ui_style(k, 12.0))
+            .color(k.c.text_muted)
+            .truncate()
+            .help("Orb has no Riot ID for this player. Missing names are checked again after the match.")
+    } else {
+        super::theme::projected_name_label(&proj, 4.0, k).clip_soft(0.0)
+    };
 
     let mut markers = row().gap(5.0).center_y();
     if p.is_self {

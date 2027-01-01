@@ -7,7 +7,8 @@
 ### fixes
 
 - Orb retries missing Riot IDs after a match and keeps known names when a lookup returns empty fields.
-- Missing Riot IDs no longer appear as hidden by Streamer Mode when the setting is off.
+- Live Match shows “Riot ID unavailable” when Riot returns no name and Streamer Mode is off.
+- The Riot rate limit banner counts down every second and disappears when the wait ends.
 
 ## Orb 0.9.9
 
