@@ -1,0 +1,62 @@
+name: CI (Windows)
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    name: Format, Lint & Test (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-test
+          shared-key: ci-test
+          cache-on-failure: true
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy across workspace
+        run: cargo clippy --locked --profile ci-test --workspace --all-targets -- -D warnings
+      - name: Run fast workspace tests
+        run: cargo test --locked --profile ci-test --workspace -- --skip sqlite_5k_matches_50k_players_scale_benchmark
+
+  warm-release-cache:
+    name: Warm Release Dependency Cache
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-win-x64
+          shared-key: release-win-x64
+          cache-on-failure: true
+      - name: Build release workspace binaries (seeds master cache for v* tags)
+        run: cargo build --release --locked -p orb --bin orb -p orb-setup --bin orb-setup -p orb-pack --bin orb-pack

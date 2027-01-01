@@ -29,9 +29,9 @@ jobs:
         with:
           key: ci-test
           shared-key: ci-test
-          cache-on-failure: true
-      - name: Test without optimizing dependencies
-        run: cargo test --profile ci-test --locked
+          save-if: "false"
+      - name: Test workspace without optimizing dependencies
+        run: cargo test --profile ci-test --workspace --locked
       - name: Run deterministic Tear session model
         shell: pwsh
         run: ./scripts/test-sessions.ps1 -Runs 200
@@ -89,7 +89,7 @@ jobs:
         with:
           key: release-win-x64
           shared-key: release-win-x64
-          cache-on-failure: true
+          save-if: "false"
       - name: Build and verify Windows packages
         run: ./scripts/release.ps1 -CI
 
