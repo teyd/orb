@@ -1373,6 +1373,7 @@ async fn run_service_loop(
     // Watch Riot Client lockfile folder so we react immediately on launch/close.
     let (fs_tx, mut fs_rx) = mpsc::unbounded_channel::<()>();
     let mut lockfile_watcher = start_lockfile_watcher(fs_tx.clone());
+    let mut shooter_log_watcher = start_shooter_log_watcher(fs_tx.clone());
 
     // Watch central `config.toml` so AI-agent or manual edits hot-reload immediately.
     let (cfg_tx, mut cfg_rx) = mpsc::unbounded_channel::<()>();
@@ -1399,6 +1400,8 @@ async fn run_service_loop(
     let mut auth_wait_logged = false;
     let mut active_auth: Option<RiotSessionAuth> = None;
     let mut seasons = SeasonMetadata::default();
+    let mut last_seasons_retry: Option<Instant> = None;
+    let mut last_shooter_log_fingerprint: Option<(u64, u128)> = None;
     let mut current_phase = GamePhase::WaitingForRiot;
     let mut valorant_active = false;
     let mut last_queue_id = String::new();
@@ -1471,6 +1474,7 @@ async fn run_service_loop(
             active_pregame_id = None;
             last_core_match_id = None;
             last_queue_id.clear();
+            last_shooter_log_fingerprint = None;
             disconnected_polls = 0;
             reset_session = false;
             info!("local session cleared");
@@ -1563,6 +1567,7 @@ async fn run_service_loop(
                     season_meta,
                     initial_phase,
                     valorant_active: initial_valorant_active,
+                    queue_id: initial_queue_id,
                 }) => {
                     let auth = *auth;
                     let is_reconnect = has_connected_before;
@@ -1602,13 +1607,29 @@ async fn run_service_loop(
                             catalog_sync_tx.clone(),
                         );
                     }
-                    seasons = season_meta;
+                    let _ = merge_seasons(&mut seasons, *season_meta);
+                    last_seasons_retry = if seasons.active_act_id.is_some() {
+                        None
+                    } else {
+                        Some(Instant::now())
+                    };
                     dev_capture.record_phase_transition(
                         current_phase.label(),
                         initial_phase.label(),
                         Some(&auth.self_puuid),
                     );
+                    apply_queue_clear_for_transition(
+                        &mut last_queue_id,
+                        &current_phase,
+                        &initial_phase,
+                    );
                     current_phase = initial_phase.clone();
+                    if matches!(initial_phase, GamePhase::PreGame | GamePhase::InGame)
+                        && let Some(queue_id) = initial_queue_id
+                        && !queue_id.trim().is_empty()
+                    {
+                        last_queue_id = queue_id;
+                    }
                     if let Ok(mut db) = storage.lock()
                         && let Some((name, tag)) =
                             self_riot_id.as_deref().and_then(|s| s.split_once('#'))
@@ -1773,6 +1794,7 @@ async fn run_service_loop(
                         Arc::clone(&remote),
                         Arc::clone(&storage),
                         finalize_auth,
+                        last_core_match_id.as_deref(),
                         rate_limiter.clone(),
                         dev_capture.clone(),
                         Arc::clone(&events),
@@ -3186,6 +3208,9 @@ async fn run_service_loop(
                 if lockfile_watcher.is_none() {
                     lockfile_watcher = start_lockfile_watcher(fs_tx.clone());
                 }
+                if shooter_log_watcher.is_none() {
+                    shooter_log_watcher = start_shooter_log_watcher(fs_tx.clone());
+                }
                 if active_auth.is_none() {
                     disconnected_polls = disconnected_polls.saturating_add(1);
                 } else {
@@ -3209,6 +3234,27 @@ async fn run_service_loop(
                     };
                     auth.access_token = ent.access_token;
                     auth.entitlements_jwt = ent.token;
+                    if !valorant_active
+                        && refresh_shooter_log_auth_if_changed(
+                            &mut last_shooter_log_fingerprint,
+                            auth,
+                            &mut seasons,
+                        )
+                    {
+                        last_seasons_retry = None;
+                    }
+                    if should_retry_seasons(
+                        seasons.active_act_id.as_deref(),
+                        last_seasons_retry,
+                        Instant::now(),
+                    ) {
+                        last_seasons_retry = Some(Instant::now());
+                        if let Ok(meta) = remote.get_seasons(auth).await
+                            && merge_seasons(&mut seasons, meta)
+                        {
+                            last_seasons_retry = None;
+                        }
+                    }
                     let session = remote.get_session(auth).await;
                     if let Ok(sess) = session {
                         if !valorant_active {
@@ -3223,6 +3269,11 @@ async fn run_service_loop(
                                             current_phase.label(),
                                             GamePhase::PreGame.label(),
                                             Some(&auth.self_puuid),
+                                        );
+                                        apply_queue_clear_for_transition(
+                                            &mut last_queue_id,
+                                            &current_phase,
+                                            &GamePhase::PreGame,
                                         );
                                     }
                                     current_phase = GamePhase::PreGame;
@@ -3275,6 +3326,11 @@ async fn run_service_loop(
                                             GamePhase::InGame.label(),
                                             Some(&auth.self_puuid),
                                         );
+                                        apply_queue_clear_for_transition(
+                                            &mut last_queue_id,
+                                            &current_phase,
+                                            &GamePhase::InGame,
+                                        );
                                     }
                                     current_phase = GamePhase::InGame;
                                     push_event(&events, &waker, RiotEvent::PhaseChanged {
@@ -3282,6 +3338,12 @@ async fn run_service_loop(
                                         self_puuid: Some(auth.self_puuid.clone()),
                                         self_riot_id: None,
                                     });
+                                    if last_queue_id.is_empty()
+                                        && let Some(queue_id) =
+                                            presence_queue_id(local, &auth.self_puuid).await
+                                    {
+                                        last_queue_id = queue_id;
+                                    }
                                     if let Ok(mid) = remote.get_coregame_match_id(auth).await {
                                         last_core_match_id = Some(mid.clone());
                                         let (cg_res, local_parties) = tokio::join!(
@@ -3289,6 +3351,11 @@ async fn run_service_loop(
                                             fetch_local_party_map(local),
                                         );
                                         if let Ok(cg) = cg_res {
+                                            if last_queue_id.is_empty()
+                                                && coregame_is_ffa(&cg, &last_queue_id)
+                                            {
+                                                last_queue_id = "deathmatch".to_string();
+                                            }
                                             let snap = build_coregame_snapshot(&cg, &auth.self_puuid, &last_queue_id, &mmr_cache, &storage, &local_parties);
                                             dispatch_live_snapshot(
                                                 snap,
@@ -3322,6 +3389,11 @@ async fn run_service_loop(
                                         GamePhase::PostGame.label(),
                                         Some(&auth.self_puuid),
                                     );
+                                    apply_queue_clear_for_transition(
+                                        &mut last_queue_id,
+                                        &current_phase,
+                                        &GamePhase::PostGame,
+                                    );
                                     current_phase = GamePhase::PostGame;
                                     push_event(&events, &waker, RiotEvent::PhaseChanged {
                                         phase: GamePhase::PostGame,
@@ -3329,41 +3401,19 @@ async fn run_service_loop(
                                         self_riot_id: None,
                                     });
                                     if let Some(last_mid) = last_core_match_id.take() {
-                                        let r = Arc::clone(&remote);
-                                        let s = Arc::clone(&storage);
-                                        let a = auth.clone();
-                                        let ev = Arc::clone(&events);
-                                        let wk = waker.clone();
-                                        let seas = seasons.clone();
-                                        let cache_c = mmr_cache.clone();
-                                        let rl_c = rate_limiter.clone();
-                                        let cap_c = dev_capture.clone();
-                                        session_tasks.spawn(async move {
-                                            tokio::time::sleep(Duration::from_secs(3)).await;
-                                            let finalized = finalize_match_with_retry(
-                                                &r, &s, &a, &last_mid, &rl_c, &cap_c, &ev, &wk,
-                                            )
-                                            .await;
-                                            if !finalized {
-                                                tokio::time::sleep(Duration::from_secs(10)).await;
-                                                let _ = finalize_match_with_retry(
-                                                    &r, &s, &a, &last_mid, &rl_c, &cap_c, &ev, &wk,
-                                                )
-                                                .await;
-                                            }
-                                            if let Ok(ranks) = r.get_player_ranks(&a, &a.self_puuid, &seas).await {
-                                                cache_c.insert(
-                                                    &a.self_puuid,
-                                                    ranks.current.clone(),
-                                                    ranks.peak.clone(),
-                                                );
-                                                push_event(&ev, &wk, RiotEvent::SelfRankUpdated {
-                                                    current: ranks.current,
-                                                    peak: ranks.peak,
-                                                    account_level: None,
-                                                });
-                                            }
-                                        });
+                                        spawn_post_match_finalization(
+                                            &mut session_tasks,
+                                            Arc::clone(&remote),
+                                            Arc::clone(&storage),
+                                            auth.clone(),
+                                            last_mid,
+                                            seasons.clone(),
+                                            mmr_cache.clone(),
+                                            rate_limiter.clone(),
+                                            dev_capture.clone(),
+                                            Arc::clone(&events),
+                                            waker.clone(),
+                                        );
                                     }
                                 } else {
                                     // Only the session poll may leave PostGame. A delayed stats task
@@ -3376,6 +3426,11 @@ async fn run_service_loop(
                                             detected.label(),
                                             Some(&auth.self_puuid),
                                         );
+                                        apply_queue_clear_for_transition(
+                                            &mut last_queue_id,
+                                            &current_phase,
+                                            &detected,
+                                        );
                                         current_phase = detected.clone();
                                         push_event(&events, &waker, RiotEvent::PhaseChanged {
                                             phase: detected,
@@ -3387,10 +3442,15 @@ async fn run_service_loop(
                             }
                         }
                     } else if valorant_active && matches!(session, Err(RiotApiError::NotFound)) {
-                        // Keep the Riot account connected. A pending match still needs finalization
-                        // when GLZ next confirms a menu session.
+                        // Keep the Riot account connected. Closing VALORANT mid-match still
+                        // finalizes over PD while the Riot Client remains open.
                         valorant_active = false;
                         active_pregame_id = None;
+                        apply_queue_clear_for_transition(
+                            &mut last_queue_id,
+                            &current_phase,
+                            &GamePhase::Menu,
+                        );
                         push_event(&events, &waker, RiotEvent::ValorantSessionChanged { active: false });
                         if current_phase != GamePhase::Menu {
                             dev_capture.record_phase_transition(
@@ -3404,6 +3464,21 @@ async fn run_service_loop(
                                 self_puuid: Some(auth.self_puuid.clone()),
                                 self_riot_id: None,
                             });
+                        }
+                        if let Some(last_mid) = last_core_match_id.take() {
+                            spawn_post_match_finalization(
+                                &mut session_tasks,
+                                Arc::clone(&remote),
+                                Arc::clone(&storage),
+                                auth.clone(),
+                                last_mid,
+                                seasons.clone(),
+                                mmr_cache.clone(),
+                                rate_limiter.clone(),
+                                dev_capture.clone(),
+                                Arc::clone(&events),
+                                waker.clone(),
+                            );
                         }
                     }
                 }
@@ -3438,10 +3513,159 @@ enum BootstrapResult {
     Connected {
         auth: Box<RiotSessionAuth>,
         self_riot_id: Option<String>,
-        season_meta: SeasonMetadata,
+        season_meta: Box<SeasonMetadata>,
         initial_phase: GamePhase,
         valorant_active: bool,
+        queue_id: Option<String>,
     },
+}
+
+fn glz_authoritative_phase(loop_state: &str) -> Option<GamePhase> {
+    match loop_state {
+        "PREGAME" => Some(GamePhase::PreGame),
+        "INGAME" => Some(GamePhase::InGame),
+        _ => None,
+    }
+}
+
+fn resolve_bootstrap_phase(
+    glz_loop_state: Option<&str>,
+    presence_phase: Option<GamePhase>,
+) -> GamePhase {
+    if let Some(phase) = glz_loop_state.and_then(glz_authoritative_phase) {
+        return phase;
+    }
+    match presence_phase {
+        Some(GamePhase::InQueue {
+            queue_id,
+            party_size,
+        }) => GamePhase::InQueue {
+            queue_id,
+            party_size,
+        },
+        _ => GamePhase::Menu,
+    }
+}
+
+fn self_valorant_presence(
+    presences: &[local::LocalPresence],
+    self_puuid: &str,
+) -> Option<local::ParsedPresence> {
+    presences.iter().find_map(|p| {
+        (p.puuid.eq_ignore_ascii_case(self_puuid)
+            && p.product.eq_ignore_ascii_case("valorant")
+            && !is_offline_presence(p))
+        .then_some(p.private.as_deref())
+        .flatten()
+        .and_then(parse_valorant_private_presence)
+    })
+}
+
+async fn presence_queue_id(local: &LocalRiotClient, self_puuid: &str) -> Option<String> {
+    let presences = local.fetch_presences().await.ok()?;
+    self_valorant_presence(&presences.presences, self_puuid)?
+        .queue_id
+        .filter(|queue_id| !queue_id.trim().is_empty())
+}
+
+fn apply_queue_clear_for_transition(
+    last_queue_id: &mut String,
+    from: &GamePhase,
+    to: &GamePhase,
+) {
+    let exits_live_match = matches!(from, GamePhase::PreGame | GamePhase::InGame)
+        && matches!(
+            to,
+            GamePhase::PostGame | GamePhase::Menu | GamePhase::InQueue { .. }
+        );
+    if exits_live_match {
+        last_queue_id.clear();
+    }
+}
+
+const SEASONS_RETRY_INTERVAL: Duration = Duration::from_secs(30);
+
+fn merge_seasons(current: &mut SeasonMetadata, candidate: SeasonMetadata) -> bool {
+    if candidate.active_act_id.is_some() {
+        *current = candidate;
+        true
+    } else {
+        false
+    }
+}
+
+fn should_retry_seasons(
+    active_act_id: Option<&str>,
+    last_attempt: Option<Instant>,
+    now: Instant,
+) -> bool {
+    active_act_id.is_none()
+        && last_attempt.is_none_or(|at| now.saturating_duration_since(at) >= SEASONS_RETRY_INTERVAL)
+}
+
+fn clean_log_field(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn apply_shooter_log_info(
+    info: &ShooterLogInfo,
+    auth: &mut RiotSessionAuth,
+    seasons: &mut SeasonMetadata,
+) -> bool {
+    let mut changed = false;
+    if let Some(region) = clean_log_field(info.region.as_deref())
+        && !region.eq_ignore_ascii_case(&auth.region)
+    {
+        auth.region = region.to_string();
+        changed = true;
+    }
+    if let Some(shard) = clean_log_field(info.shard.as_deref())
+        && !shard.eq_ignore_ascii_case(&auth.shard)
+    {
+        auth.shard = shard.to_string();
+        changed = true;
+    }
+    if let Some(version) = clean_log_field(info.client_version.as_deref())
+        && version != auth.client_version
+    {
+        auth.client_version = version.to_string();
+        changed = true;
+    }
+    if changed {
+        seasons.active_act_id = None;
+    }
+    changed
+}
+
+fn shooter_log_fingerprint() -> Option<(u64, u128)> {
+    let meta = std::fs::metadata(ShooterLogInfo::default_path()).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    Some((meta.len(), modified))
+}
+
+fn refresh_shooter_log_auth_if_changed(
+    last_fingerprint: &mut Option<(u64, u128)>,
+    auth: &mut RiotSessionAuth,
+    seasons: &mut SeasonMetadata,
+) -> bool {
+    let current = shooter_log_fingerprint();
+    if current.is_none() {
+        *last_fingerprint = None;
+        return false;
+    }
+    if current == *last_fingerprint {
+        return false;
+    }
+    let Ok(info) = ShooterLogInfo::read_default() else {
+        return false;
+    };
+    *last_fingerprint = current;
+    apply_shooter_log_info(&info, auth, seasons)
 }
 
 async fn bootstrap_session(
@@ -3498,37 +3722,26 @@ async fn bootstrap_session(
     );
     let season_meta = season_res.unwrap_or_default();
 
-    // Determine initial phase and whether VALORANT is actively running (vs Riot Client only).
-    let mut initial_phase = GamePhase::Menu;
-    let mut valorant_active = false;
-    if let Ok(sess) = session_res {
-        valorant_active = true;
-        initial_phase = match sess.loop_state.as_str() {
-            "PREGAME" => GamePhase::PreGame,
-            "INGAME" => GamePhase::InGame,
-            _ => GamePhase::Menu,
-        };
-    }
-    if let Ok(presences) = presences_res {
-        for p in presences.presences {
-            if p.puuid.eq_ignore_ascii_case(&auth.self_puuid)
-                && p.product.eq_ignore_ascii_case("valorant")
-                && !is_offline_presence(&p)
-                && let Some(priv_b64) = p.private.as_deref()
-                && let Some(parsed) = parse_valorant_private_presence(priv_b64)
-            {
-                valorant_active = true;
-                initial_phase = phase_from_parsed_presence(&parsed);
-            }
-        }
-    }
+    // GLZ owns live Pregame/Ingame state; local presence only distinguishes Menu vs InQueue.
+    let self_presence = presences_res
+        .ok()
+        .and_then(|presences| self_valorant_presence(&presences.presences, &auth.self_puuid));
+    let presence_phase = self_presence.as_ref().map(phase_from_parsed_presence);
+    let presence_queue_id = self_presence
+        .as_ref()
+        .and_then(|parsed| parsed.queue_id.clone())
+        .filter(|queue_id| !queue_id.trim().is_empty());
+    let glz_loop_state = session_res.as_ref().ok().map(|sess| sess.loop_state.as_str());
+    let initial_phase = resolve_bootstrap_phase(glz_loop_state, presence_phase);
+    let valorant_active = session_res.is_ok() || self_presence.is_some();
 
     Ok(BootstrapResult::Connected {
         auth: Box::new(auth),
         self_riot_id: alias,
-        season_meta,
+        season_meta: Box::new(season_meta),
         initial_phase,
         valorant_active,
+        queue_id: presence_queue_id,
     })
 }
 
@@ -3806,28 +4019,10 @@ async fn run_local_ws_listener(
                     }
                     if let Some(priv_b64) = p.get("private").and_then(|x| x.as_str())
                         && let Some(parsed) = parse_valorant_private_presence(priv_b64)
+                        && record_ws_presence_phase(&mut last_phase, &parsed)
                     {
-                        let phase = phase_from_parsed_presence(&parsed);
-                        if last_phase.as_ref() != Some(&phase) {
-                            if let Some(prev) = &last_phase {
-                                dev_capture.record_phase_transition(
-                                    prev.label(),
-                                    phase.label(),
-                                    Some(&auth.self_puuid),
-                                );
-                            }
-                            last_phase = Some(phase.clone());
-                            push_event(
-                                &events,
-                                &waker,
-                                RiotEvent::PhaseChanged {
-                                    phase,
-                                    self_puuid: Some(auth.self_puuid.clone()),
-                                    self_riot_id: None,
-                                },
-                            );
-                            phase_wake.notify_one();
-                        }
+                        // GLZ polling owns PhaseChanged; the WS only wakes the poll loop early.
+                        phase_wake.notify_one();
                     }
                 }
             }
@@ -3864,6 +4059,18 @@ async fn run_local_ws_listener(
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(Duration::from_secs(10));
     }
+}
+
+fn record_ws_presence_phase(
+    last_phase: &mut Option<GamePhase>,
+    parsed: &local::ParsedPresence,
+) -> bool {
+    let phase = phase_from_parsed_presence(parsed);
+    if last_phase.as_ref() == Some(&phase) {
+        return false;
+    }
+    *last_phase = Some(phase);
+    true
 }
 
 fn phase_from_parsed_presence(parsed: &local::ParsedPresence) -> GamePhase {
@@ -3986,6 +4193,29 @@ fn build_pregame_snapshot(
     }
 }
 
+fn coregame_is_ffa(cg: &api::CoreGameMatchResponse, queue_id: &str) -> bool {
+    // Detect FFA Deathmatch: queue/mode is deathmatch, OR TeamID != Blue/Red, OR all >5 players share one team.
+    let active_team_ids: Vec<&str> = cg
+        .players
+        .iter()
+        .filter(|p| !p.is_coach && p.is_associated)
+        .map(|p| p.team_id.as_str())
+        .collect();
+    let all_same_team = active_team_ids.len() > 5
+        && active_team_ids.first().is_some_and(|first| {
+            active_team_ids
+                .iter()
+                .all(|t| t.eq_ignore_ascii_case(first))
+        });
+    queue_id.eq_ignore_ascii_case("deathmatch")
+        || cg.mode_id.to_ascii_lowercase().contains("deathmatch")
+        || all_same_team
+        || (!active_team_ids.is_empty()
+            && active_team_ids
+                .iter()
+                .all(|t| !t.eq_ignore_ascii_case("Blue") && !t.eq_ignore_ascii_case("Red")))
+}
+
 fn build_coregame_snapshot(
     cg: &api::CoreGameMatchResponse,
     self_puuid: &str,
@@ -4001,27 +4231,7 @@ fn build_coregame_snapshot(
         .and_then(|s| s.get_player_records_batch(&puuids).ok())
         .unwrap_or_default();
     let is_custom = cg.provisioning_flow.eq_ignore_ascii_case("CustomGame");
-
-    // Detect FFA Deathmatch: queue/mode is deathmatch, OR TeamID != Blue/Red, OR all >5 players share one team.
-    let active_team_ids: Vec<&str> = cg
-        .players
-        .iter()
-        .filter(|p| !p.is_coach && p.is_associated)
-        .map(|p| p.team_id.as_str())
-        .collect();
-    let all_same_team = active_team_ids.len() > 5
-        && active_team_ids.first().is_some_and(|first| {
-            active_team_ids
-                .iter()
-                .all(|t| t.eq_ignore_ascii_case(first))
-        });
-    let is_ffa = queue_id.eq_ignore_ascii_case("deathmatch")
-        || cg.mode_id.to_ascii_lowercase().contains("deathmatch")
-        || all_same_team
-        || (!active_team_ids.is_empty()
-            && active_team_ids
-                .iter()
-                .all(|t| !t.eq_ignore_ascii_case("Blue") && !t.eq_ignore_ascii_case("Red")));
+    let is_ffa = coregame_is_ffa(cg, queue_id);
 
     let self_team = if is_ffa {
         TeamSide::Unknown
@@ -4868,6 +5078,12 @@ fn apply_finalized_details(rec: &mut RecordedMatch, raw_json: &[u8]) -> bool {
     if !details.season_id.is_empty() {
         rec.season_id = details.season_id;
     }
+    if rec.queue_id.is_empty() && !details.queue_id.is_empty() {
+        rec.queue_id = details.queue_id.clone();
+    }
+    if let Some(started_at) = details.started_at {
+        rec.started_at = started_at;
+    }
     let detail_by_puuid: HashMap<String, &api::FinalizedPlayerDetail> = details
         .players
         .iter()
@@ -5152,18 +5368,76 @@ pub async fn finalize_match_with_retry(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_finalize_pending_matches(
+fn spawn_post_match_finalization(
     session_tasks: &mut tokio::task::JoinSet<()>,
     remote: Arc<RemoteRiotClient>,
     storage: Arc<Mutex<Storage>>,
     auth: RiotSessionAuth,
+    match_id: String,
+    seasons: SeasonMetadata,
+    mmr_cache: MmrTtlCache,
     rate_limiter: SharedRateLimiter,
     dev_capture: DevCaptureSink,
     events: Arc<Mutex<Vec<RiotEvent>>>,
     waker: rune::Waker,
 ) {
     session_tasks.spawn(async move {
-        let now = Utc::now().timestamp();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let finalized = finalize_match_with_retry(
+            &remote, &storage, &auth, &match_id, &rate_limiter, &dev_capture, &events, &waker,
+        )
+        .await;
+        if !finalized {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let _ = finalize_match_with_retry(
+                &remote, &storage, &auth, &match_id, &rate_limiter, &dev_capture, &events, &waker,
+            )
+            .await;
+        }
+        if let Ok(ranks) = remote.get_player_ranks(&auth, &auth.self_puuid, &seasons).await {
+            mmr_cache.insert(
+                &auth.self_puuid,
+                ranks.current.clone(),
+                ranks.peak.clone(),
+            );
+            push_event(
+                &events,
+                &waker,
+                RiotEvent::SelfRankUpdated {
+                    current: ranks.current,
+                    peak: ranks.peak,
+                    account_level: None,
+                },
+            );
+        }
+    });
+}
+
+fn pending_match_needs_finalization(
+    record: &RecordedMatch,
+    self_puuid: &str,
+    active_match_id: Option<&str>,
+) -> bool {
+    !record.finalized
+        && record.self_puuid.eq_ignore_ascii_case(self_puuid)
+        && !active_match_id
+            .is_some_and(|active| record.match_id.eq_ignore_ascii_case(active))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_finalize_pending_matches(
+    session_tasks: &mut tokio::task::JoinSet<()>,
+    remote: Arc<RemoteRiotClient>,
+    storage: Arc<Mutex<Storage>>,
+    auth: RiotSessionAuth,
+    active_match_id: Option<&str>,
+    rate_limiter: SharedRateLimiter,
+    dev_capture: DevCaptureSink,
+    events: Arc<Mutex<Vec<RiotEvent>>>,
+    waker: rune::Waker,
+) {
+    let active_match_id = active_match_id.map(ToOwned::to_owned);
+    session_tasks.spawn(async move {
         let pending: Vec<RecordedMatch> = storage
             .lock()
             .ok()
@@ -5171,9 +5445,7 @@ fn spawn_finalize_pending_matches(
             .unwrap_or_default()
             .into_iter()
             .filter(|m| {
-                !m.finalized
-                    && m.self_puuid.eq_ignore_ascii_case(&auth.self_puuid)
-                    && now.saturating_sub(m.started_at) >= 120
+                pending_match_needs_finalization(m, &auth.self_puuid, active_match_id.as_deref())
             })
             .take(8)
             .collect();
@@ -5607,6 +5879,14 @@ fn start_config_watcher(tx: mpsc::UnboundedSender<()>) -> Option<platform::DirWa
 fn start_lockfile_watcher(tx: mpsc::UnboundedSender<()>) -> Option<platform::DirWatcher> {
     let lockfile_path = LockfileData::default_path();
     let dir = lockfile_path.parent()?.to_path_buf();
+    platform::DirWatcher::watch_dir(&dir, move || {
+        let _ = tx.send(());
+    })
+}
+
+fn start_shooter_log_watcher(tx: mpsc::UnboundedSender<()>) -> Option<platform::DirWatcher> {
+    let log_path = ShooterLogInfo::default_path();
+    let dir = log_path.parent()?.to_path_buf();
     platform::DirWatcher::watch_dir(&dir, move || {
         let _ = tx.send(());
     })
@@ -6920,5 +7200,250 @@ mod tests {
             hydrated[0].players[1].riot_id.as_deref(),
             Some("Existing#EUW")
         );
+    }
+
+    fn test_auth() -> RiotSessionAuth {
+        RiotSessionAuth {
+            access_token: "token".into(),
+            entitlements_jwt: "jwt".into(),
+            client_version: "09.09.00.1234567".into(),
+            client_platform: RiotSessionAuth::default_client_platform_b64(),
+            region: "eu".into(),
+            shard: "eu".into(),
+            self_puuid: "p-self".into(),
+            base_url_override: None,
+        }
+    }
+
+    #[test]
+    fn ws_presence_phase_changes_only_wake_once_per_transition() {
+        let mut last_phase = None;
+        let mut parsed = local::ParsedPresence {
+            session_loop_state: Some("MENUS".into()),
+            ..Default::default()
+        };
+        assert!(record_ws_presence_phase(&mut last_phase, &parsed));
+        assert_eq!(last_phase, Some(GamePhase::Menu));
+        assert!(!record_ws_presence_phase(&mut last_phase, &parsed));
+
+        parsed.session_loop_state = Some("INGAME".into());
+        assert!(record_ws_presence_phase(&mut last_phase, &parsed));
+        assert_eq!(last_phase, Some(GamePhase::InGame));
+        assert!(!record_ws_presence_phase(&mut last_phase, &parsed));
+    }
+
+    #[test]
+    fn queue_id_clears_when_leaving_live_match_for_lobby_phases() {
+        let in_queue = GamePhase::InQueue {
+            queue_id: "competitive".into(),
+            party_size: None,
+        };
+        for (from, to) in [
+            (GamePhase::PreGame, GamePhase::PostGame),
+            (GamePhase::InGame, GamePhase::Menu),
+            (GamePhase::InGame, in_queue.clone()),
+        ] {
+            let mut queue_id = "competitive".to_string();
+            apply_queue_clear_for_transition(&mut queue_id, &from, &to);
+            assert!(queue_id.is_empty(), "expected clear for {from:?} -> {to:?}");
+        }
+        for (from, to) in [
+            (GamePhase::PreGame, GamePhase::InGame),
+            (GamePhase::Menu, GamePhase::InQueue {
+                queue_id: "unrated".into(),
+                party_size: None,
+            }),
+            (GamePhase::InGame, GamePhase::PreGame),
+        ] {
+            let mut queue_id = "competitive".to_string();
+            apply_queue_clear_for_transition(&mut queue_id, &from, &to);
+            assert_eq!(queue_id, "competitive");
+        }
+    }
+
+    #[test]
+    fn bootstrap_phase_prefers_glz_live_state_and_uses_presence_only_for_queue() {
+        let in_queue = GamePhase::InQueue {
+            queue_id: "competitive".into(),
+            party_size: Some((2, 5)),
+        };
+        assert_eq!(
+            resolve_bootstrap_phase(Some("PREGAME"), Some(GamePhase::InGame)),
+            GamePhase::PreGame
+        );
+        assert_eq!(
+            resolve_bootstrap_phase(Some("INGAME"), Some(in_queue.clone())),
+            GamePhase::InGame
+        );
+        assert_eq!(
+            resolve_bootstrap_phase(Some("MENUS"), Some(in_queue.clone())),
+            in_queue
+        );
+        assert_eq!(
+            resolve_bootstrap_phase(None, Some(in_queue.clone())),
+            in_queue
+        );
+        assert_eq!(
+            resolve_bootstrap_phase(Some("MENUS"), Some(GamePhase::PreGame)),
+            GamePhase::Menu
+        );
+        assert_eq!(resolve_bootstrap_phase(None, None), GamePhase::Menu);
+    }
+
+    #[test]
+    fn self_valorant_presence_extracts_active_presence_only() {
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD
+            .encode(r#"{"sessionLoopState":"MENUS","partyState":"MATCHMAKING","queueId":"competitive"}"#);
+        let presences = vec![
+            presence("p-self", "valorant", "mobile", Some(&b64)),
+            presence("p-other", "valorant", "chat", Some(&b64)),
+            presence("p-self", "valorant", "chat", Some(&b64)),
+        ];
+        let parsed = self_valorant_presence(&presences, "P-SELF").unwrap();
+        assert_eq!(parsed.queue_id.as_deref(), Some("competitive"));
+        assert!(self_valorant_presence(&presences[..2], "p-self").is_none());
+    }
+
+    #[test]
+    fn season_merge_preserves_existing_metadata_when_refresh_is_incomplete() {
+        let mut seasons = SeasonMetadata {
+            active_act_id: Some("act-a".into()),
+            season_names: HashMap::from([("act-a".to_string(), "Act A".to_string())]),
+            ..Default::default()
+        };
+        let mut incomplete = SeasonMetadata::default();
+        incomplete
+            .season_names
+            .insert("stale".to_string(), "Stale".to_string());
+        assert!(!merge_seasons(&mut seasons, incomplete));
+        assert_eq!(seasons.active_act_id.as_deref(), Some("act-a"));
+        assert_eq!(seasons.season_names.len(), 1);
+
+        let complete = SeasonMetadata {
+            active_act_id: Some("act-b".into()),
+            ..Default::default()
+        };
+        assert!(merge_seasons(&mut seasons, complete));
+        assert_eq!(seasons.active_act_id.as_deref(), Some("act-b"));
+    }
+
+    #[test]
+    fn season_retry_is_throttled_to_thirty_seconds_until_active_act_exists() {
+        let now = Instant::now();
+        assert!(!should_retry_seasons(Some("act"), None, now));
+        assert!(should_retry_seasons(None, None, now));
+        assert!(!should_retry_seasons(None, Some(now), now));
+        assert!(!should_retry_seasons(
+            None,
+            Some(now),
+            now + Duration::from_secs(29)
+        ));
+        assert!(should_retry_seasons(
+            None,
+            Some(now),
+            now + Duration::from_secs(30)
+        ));
+    }
+
+    #[test]
+    fn shooter_log_info_updates_auth_fields_and_invalidates_seasons() {
+        let mut auth = test_auth();
+        let mut seasons = SeasonMetadata {
+            active_act_id: Some("act-old".into()),
+            ..Default::default()
+        };
+        let info = ShooterLogInfo {
+            region: Some("na".into()),
+            shard: Some("na".into()),
+            client_version: Some("10.01.00.9999999".into()),
+        };
+        assert!(apply_shooter_log_info(&info, &mut auth, &mut seasons));
+        assert_eq!(auth.region, "na");
+        assert_eq!(auth.shard, "na");
+        assert_eq!(auth.client_version, "10.01.00.9999999");
+        assert!(seasons.active_act_id.is_none());
+
+        seasons.active_act_id = Some("act-new".into());
+        assert!(!apply_shooter_log_info(&info, &mut auth, &mut seasons));
+        assert_eq!(seasons.active_act_id.as_deref(), Some("act-new"));
+
+        let empty = ShooterLogInfo::default();
+        assert!(!apply_shooter_log_info(&empty, &mut auth, &mut seasons));
+        assert_eq!(auth.region, "na");
+    }
+
+    #[test]
+    fn pending_match_finalization_skips_only_the_active_glz_match() {
+        let rec = RecordedMatch {
+            match_id: "match-active".into(),
+            self_puuid: "p-self".into(),
+            started_at: Utc::now().timestamp(),
+            ..Default::default()
+        };
+        assert!(pending_match_needs_finalization(&rec, "p-self", None));
+        assert!(pending_match_needs_finalization(
+            &rec,
+            "p-self",
+            Some("other-match")
+        ));
+        assert!(!pending_match_needs_finalization(
+            &rec,
+            "p-self",
+            Some("MATCH-ACTIVE")
+        ));
+        assert!(!pending_match_needs_finalization(&rec, "p-other", None));
+        let mut finalized = rec.clone();
+        finalized.finalized = true;
+        assert!(!pending_match_needs_finalization(
+            &finalized,
+            "p-self",
+            None
+        ));
+    }
+
+    #[test]
+    fn apply_finalized_details_backfills_queue_id_and_start_time() {
+        let raw = serde_json::json!({
+            "matchInfo": {
+                "matchId": "m-1",
+                "queueID": "competitive",
+                "gameStartMillis": 1_700_000_000_000_i64,
+                "completionState": "Completed"
+            },
+            "players": [{
+                "subject": "p-self",
+                "teamId": "Blue",
+                "characterId": "sova",
+                "stats": { "kills": 5, "deaths": 3, "assists": 2 }
+            }]
+        });
+        let mut rec = RecordedMatch {
+            match_id: "m-1".into(),
+            self_puuid: "p-self".into(),
+            started_at: 42,
+            ..Default::default()
+        };
+        assert!(apply_finalized_details(
+            &mut rec,
+            raw.to_string().as_bytes()
+        ));
+        assert_eq!(rec.queue_id, "competitive");
+        assert_eq!(rec.started_at, 1_700_000_000);
+        assert!(rec.finalized);
+
+        let mut existing = RecordedMatch {
+            match_id: "m-1".into(),
+            self_puuid: "p-self".into(),
+            queue_id: "custom".into(),
+            started_at: 1_700_000_000,
+            ..Default::default()
+        };
+        assert!(apply_finalized_details(
+            &mut existing,
+            raw.to_string().as_bytes()
+        ));
+        assert_eq!(existing.queue_id, "custom");
+        assert_eq!(existing.started_at, 1_700_000_000);
     }
 }

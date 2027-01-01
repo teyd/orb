@@ -2857,6 +2857,13 @@ impl AppState {
                         phase == GamePhase::PostGame && self.phase != GamePhase::PostGame;
                     let entered_menu = phase == GamePhase::Menu
                         && !matches!(self.phase, GamePhase::Menu | GamePhase::InQueue { .. });
+                    let entered_lobby_from_waiting = matches!(
+                        self.phase,
+                        GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. }
+                    ) && matches!(
+                        phase,
+                        GamePhase::Menu | GamePhase::InQueue { .. } | GamePhase::PostGame
+                    );
                     let account_changed = self_puuid.as_ref().is_some_and(|next| {
                         self.self_puuid
                             .as_ref()
@@ -2908,7 +2915,7 @@ impl AppState {
                     if let Some(id) = self_riot_id {
                         self.self_riot_id = Some(id);
                     }
-                    if entered_menu && !self.is_fixture_scene {
+                    if (entered_menu || entered_lobby_from_waiting) && !self.is_fixture_scene {
                         self.request_penalties();
                         self.request_party();
                     }
@@ -7217,5 +7224,57 @@ mod feature_settings_tests {
             s.recorded_matches[0].players[0].riot_id.as_deref(),
             Some("Shadow#EUW")
         );
+    }
+
+    #[test]
+    fn entering_lobby_phases_from_waiting_requests_party_and_penalties() {
+        let targets = [
+            GamePhase::Menu,
+            GamePhase::InQueue {
+                queue_id: "competitive".into(),
+                party_size: Some((1, 5)),
+            },
+            GamePhase::PostGame,
+        ];
+        let sources = [
+            GamePhase::WaitingForRiot,
+            GamePhase::WaitingForValorant { local_alias: None },
+        ];
+        for source in sources {
+            for target in &targets {
+                let mut s = AppState::from_settings(AppSettings::default(), String::new());
+                s.phase = source.clone();
+                s.valorant_active = true;
+                let (tx, mut rx) = mpsc::unbounded_channel();
+                s.cmd_tx = Some(tx);
+                let evs = Arc::new(Mutex::new(Vec::new()));
+                s.events = Some(Arc::clone(&evs));
+
+                evs.lock().unwrap().push(RiotEvent::PhaseChanged {
+                    phase: target.clone(),
+                    self_puuid: Some("self-1".into()),
+                    self_riot_id: Some("Nova#EUW".into()),
+                });
+                assert!(s.drain_riot_events());
+
+                let mut saw_party = false;
+                let mut saw_penalties = false;
+                while let Ok(cmd) = rx.try_recv() {
+                    match cmd {
+                        RiotCommand::LoadParty => saw_party = true,
+                        RiotCommand::LoadPenalties => saw_penalties = true,
+                        _ => {}
+                    }
+                }
+                assert!(
+                    saw_party,
+                    "expected LoadParty for {source:?} -> {target:?}"
+                );
+                assert!(
+                    saw_penalties,
+                    "expected LoadPenalties for {source:?} -> {target:?}"
+                );
+            }
+        }
     }
 }

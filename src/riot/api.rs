@@ -1759,6 +1759,8 @@ pub struct FinalizedMatchDetails {
     pub duration_secs: Option<u32>,
     pub surrendered: bool,
     pub season_id: String,
+    pub queue_id: String,
+    pub started_at: Option<i64>,
     pub players: Vec<FinalizedPlayerDetail>,
 }
 
@@ -1819,6 +1821,9 @@ pub fn parse_recorded_match_details(
         .completion_state
         .eq_ignore_ascii_case("Surrendered");
     let season_id = parsed.match_info.season_id.to_string();
+    let queue_id = parsed.match_info.queue_id.to_string();
+    let started_at = (parsed.match_info.game_start_millis > 0)
+        .then_some(parsed.match_info.game_start_millis / 1000);
 
     let players = parsed
         .players
@@ -1849,6 +1854,8 @@ pub fn parse_recorded_match_details(
         duration_secs,
         surrendered,
         season_id,
+        queue_id,
+        started_at,
         players,
     })
 }
@@ -1998,6 +2005,7 @@ mod tests {
         let raw = serde_json::json!({
             "matchInfo": {
                 "matchId": "m-party-1",
+                "queueID": "competitive",
                 "gameStartMillis": 1700000000000_i64,
                 "completionState": "Completed"
             },
@@ -2033,6 +2041,8 @@ mod tests {
         assert_eq!(details.outcome, MatchOutcome::Win);
         assert_eq!(details.ally_rounds, Some(13));
         assert_eq!(details.enemy_rounds, Some(10));
+        assert_eq!(details.queue_id, "competitive");
+        assert_eq!(details.started_at, Some(1_700_000_000));
         assert_eq!(details.players[0].party_id.as_deref(), Some("party-a"));
         assert_eq!(details.players[0].kills, Some(20));
 
@@ -2187,5 +2197,20 @@ mod tests {
         let srv_info = RiotApiError::Status(503).safe_diagnostic_info();
         assert_eq!(srv_info.category, "server_error");
         assert_eq!(srv_info.status_code, Some(503));
+    }
+
+    #[test]
+    fn recorded_match_details_leaves_missing_queue_and_start_time_empty() {
+        let raw = serde_json::json!({
+            "matchInfo": {
+                "matchId": "m-empty",
+                "gameStartMillis": 0_i64,
+                "completionState": "Completed"
+            },
+            "players": []
+        });
+        let details = parse_recorded_match_details(raw.to_string().as_bytes(), "p-1").unwrap();
+        assert!(details.queue_id.is_empty());
+        assert_eq!(details.started_at, None);
     }
 }
