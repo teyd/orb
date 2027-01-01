@@ -1748,6 +1748,7 @@ pub struct FinalizedPlayerDetail {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FinalizedMatchDetails {
     pub match_id: String,
+    pub map_id: String,
     pub outcome: MatchOutcome,
     pub ally_rounds: Option<u32>,
     pub enemy_rounds: Option<u32>,
@@ -1821,6 +1822,7 @@ pub fn parse_recorded_match_details(
         .completion_state
         .eq_ignore_ascii_case("Surrendered");
     let season_id = parsed.match_info.season_id.to_string();
+    let map_id = parsed.match_info.map_id.to_string();
     let queue_id = parsed.match_info.queue_id.to_string();
     let started_at = (parsed.match_info.game_start_millis > 0)
         .then_some(parsed.match_info.game_start_millis / 1000);
@@ -1843,6 +1845,7 @@ pub fn parse_recorded_match_details(
 
     Some(FinalizedMatchDetails {
         match_id: parsed.match_info.match_id.to_string(),
+        map_id,
         outcome,
         ally_rounds,
         enemy_rounds,
@@ -2005,6 +2008,7 @@ mod tests {
         let raw = serde_json::json!({
             "matchInfo": {
                 "matchId": "m-party-1",
+                "mapId": "/Game/Maps/Ascent/Ascent",
                 "queueID": "competitive",
                 "gameStartMillis": 1700000000000_i64,
                 "completionState": "Completed"
@@ -2041,6 +2045,7 @@ mod tests {
         assert_eq!(details.outcome, MatchOutcome::Win);
         assert_eq!(details.ally_rounds, Some(13));
         assert_eq!(details.enemy_rounds, Some(10));
+        assert_eq!(details.map_id, "/Game/Maps/Ascent/Ascent");
         assert_eq!(details.queue_id, "competitive");
         assert_eq!(details.started_at, Some(1_700_000_000));
         assert_eq!(details.players[0].party_id.as_deref(), Some("party-a"));

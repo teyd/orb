@@ -5127,12 +5127,31 @@ fn finalize_recorded_match_in_db(
     self_puuid: &str,
     raw_json: &[u8],
 ) -> Option<RecordedMatch> {
-    let Ok(mut matches) = db.list_recorded_matches(200) else {
-        return None;
+    let details = api::parse_recorded_match_details(raw_json, self_puuid)?;
+    let mut matches = db.list_recorded_matches(200).ok()?;
+    let existing = matches
+        .iter()
+        .position(|m| m.match_id == match_id && m.self_puuid.eq_ignore_ascii_case(self_puuid));
+    let rec = match existing {
+        Some(idx) => &mut matches[idx],
+        None => {
+            // The optimistic snapshot may not have reached SQLite yet (e.g. Orb launched
+            // right before match end); construct a minimal row so finalization is not lost.
+            matches.push(RecordedMatch {
+                match_id: if details.match_id.is_empty() {
+                    match_id.to_string()
+                } else {
+                    details.match_id.clone()
+                },
+                self_puuid: self_puuid.to_ascii_lowercase(),
+                map_id: details.map_id.clone(),
+                queue_id: details.queue_id.clone(),
+                started_at: details.started_at.unwrap_or_else(|| Utc::now().timestamp()),
+                ..Default::default()
+            });
+            matches.last_mut()?
+        }
     };
-    let rec = matches
-        .iter_mut()
-        .find(|m| m.match_id == match_id && m.self_puuid.eq_ignore_ascii_case(self_puuid))?;
     if !apply_finalized_details(rec, raw_json) {
         return None;
     }
@@ -7400,6 +7419,55 @@ mod tests {
             "p-self",
             None
         ));
+    }
+
+    #[test]
+    fn finalize_recorded_match_in_db_inserts_minimal_row_when_snapshot_missing() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let raw = serde_json::json!({
+            "matchInfo": {
+                "matchId": "m-late",
+                "mapId": "/Game/Maps/Ascent/Ascent",
+                "queueID": "competitive",
+                "gameStartMillis": 1_700_000_000_000_i64,
+                "completionState": "Completed"
+            },
+            "players": [{
+                "subject": "p-self",
+                "teamId": "Blue",
+                "characterId": "sova",
+                "stats": { "kills": 18, "deaths": 12, "assists": 7 }
+            }],
+            "teams": [
+                { "teamId": "Blue", "won": true, "roundsWon": 13 },
+                { "teamId": "Red", "won": false, "roundsWon": 9 }
+            ]
+        })
+        .to_string();
+
+        let rec = finalize_recorded_match_in_db(&mut db, "m-late", "p-self", raw.as_bytes())
+            .expect("missing snapshot should still finalize");
+        assert_eq!(rec.match_id, "m-late");
+        assert_eq!(rec.self_puuid, "p-self");
+        assert_eq!(rec.map_id, "/Game/Maps/Ascent/Ascent");
+        assert_eq!(rec.queue_id, "competitive");
+        assert_eq!(rec.started_at, 1_700_000_000);
+        assert!(rec.finalized);
+        assert_eq!(rec.outcome, crate::models::MatchOutcome::Win);
+        assert_eq!(rec.ally_rounds, Some(13));
+        assert_eq!(rec.enemy_rounds, Some(9));
+        assert_eq!(rec.self_kills, Some(18));
+        assert_eq!(rec.self_deaths, Some(12));
+        assert_eq!(rec.self_assists, Some(7));
+
+        let stored = db.list_recorded_matches(10).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].match_id, "m-late");
+        assert_eq!(stored[0].map_id, "/Game/Maps/Ascent/Ascent");
+        assert_eq!(stored[0].queue_id, "competitive");
+        assert_eq!(stored[0].started_at, 1_700_000_000);
+        assert!(stored[0].finalized);
+        assert_eq!(stored[0].outcome, crate::models::MatchOutcome::Win);
     }
 
     #[test]

@@ -458,6 +458,90 @@ impl Default for AppState {
     }
 }
 
+fn merge_pregame_snapshot(existing: &mut LiveMatchSnapshot, incoming: LiveMatchSnapshot) {
+    existing.map_id = incoming.map_id;
+    existing.queue_id = incoming.queue_id;
+    existing.mode_id = incoming.mode_id;
+    existing.server_label = incoming.server_label;
+    existing.self_team = incoming.self_team;
+    existing.enemy_lock_count = incoming.enemy_lock_count;
+
+    let mut previous: HashMap<String, RosterPlayer> = std::mem::take(&mut existing.players)
+        .into_iter()
+        .map(|p| (p.puuid.to_ascii_lowercase(), p))
+        .collect();
+    let mut players = Vec::with_capacity(incoming.players.len());
+    for incoming_player in incoming.players {
+        if let Some(mut player) = previous.remove(&incoming_player.puuid.to_ascii_lowercase()) {
+            player.character_id = incoming_player.character_id;
+            player.selection_state = incoming_player.selection_state;
+            player.account_level = incoming_player.account_level;
+            player.incognito = incoming_player.incognito;
+            player.hide_account_level = incoming_player.hide_account_level;
+            if player.party_id.is_none() {
+                player.party_id = incoming_player.party_id;
+            }
+            if player.record.is_none() {
+                player.record = incoming_player.record;
+            }
+            players.push(player);
+        } else {
+            players.push(incoming_player);
+        }
+    }
+    existing.players = players;
+}
+
+fn merge_recorded_matches_snapshot(
+    current: &[RecordedMatch],
+    mut incoming: Vec<RecordedMatch>,
+    active_match_id: Option<&str>,
+) -> Vec<RecordedMatch> {
+    let same_record = |a: &RecordedMatch, b: &RecordedMatch| {
+        a.match_id == b.match_id && a.self_puuid.eq_ignore_ascii_case(&b.self_puuid)
+    };
+    for cur in current {
+        if let Some(inc) = incoming.iter_mut().find(|m| same_record(m, cur)) {
+            if inc.finalized {
+                continue;
+            }
+            let is_active =
+                active_match_id.is_some_and(|id| !id.is_empty() && cur.match_id == id);
+            if cur.finalized || is_active {
+                *inc = cur.clone();
+                continue;
+            }
+            for player in &mut inc.players {
+                if let Some(cur_player) = cur
+                    .players
+                    .iter()
+                    .find(|p| p.puuid.eq_ignore_ascii_case(&player.puuid))
+                {
+                    if cur_player.recorded_tier.is_some() {
+                        player.recorded_tier = cur_player.recorded_tier;
+                    }
+                    if cur_player.recorded_rr.is_some() {
+                        player.recorded_rr = cur_player.recorded_rr;
+                    }
+                    if cur_player.party_id.is_some() {
+                        player.party_id = cur_player.party_id.clone();
+                    }
+                }
+            }
+        } else {
+            incoming.push(cur.clone());
+        }
+    }
+    incoming.sort_by(|a, b| {
+        b.started_at
+            .cmp(&a.started_at)
+            .then_with(|| a.match_id.cmp(&b.match_id))
+            .then_with(|| a.self_puuid.cmp(&b.self_puuid))
+    });
+    incoming.truncate(200);
+    incoming
+}
+
 #[derive(Debug, Clone)]
 pub struct RosterBlock {
     pub puuid: String,
@@ -3023,11 +3107,11 @@ impl AppState {
                     if !matches!(self.phase, GamePhase::PreGame | GamePhase::InGame) {
                         continue;
                     }
-                    if self
+                    let same_match = self
                         .live_match
                         .as_ref()
-                        .is_none_or(|old| old.match_id != snap.match_id)
-                    {
+                        .is_some_and(|old| old.match_id == snap.match_id);
+                    if !same_match {
                         self.cancel_roster_block();
                         self.request_blocklist();
                         self.twitch_checked_keys.clear();
@@ -3058,7 +3142,13 @@ impl AppState {
                             platform::send_dodge_match_toast(newly_flagged);
                         }
                     }
-                    self.live_match = Some(snap);
+                    if self.phase == GamePhase::PreGame && same_match {
+                        if let Some(existing) = &mut self.live_match {
+                            merge_pregame_snapshot(existing, snap);
+                        }
+                    } else {
+                        self.live_match = Some(snap);
+                    }
                     self.hydrate_visible_icons();
                     self.record_live_match_snapshot();
                     self.trigger_twitch_check_for_live_match();
@@ -3105,10 +3195,15 @@ impl AppState {
                         && !self.is_fixture_scene
                     {
                         for rec in &mut self.recorded_matches {
+                            if rec.finalized {
+                                continue;
+                            }
                             if let Some(ms) = matches.iter().find(|m| m.match_id == rec.match_id) {
-                                rec.outcome = ms.outcome;
-                                rec.ally_rounds = ms.ally_rounds;
-                                rec.enemy_rounds = ms.enemy_rounds;
+                                if !rec.is_ffa {
+                                    rec.outcome = ms.outcome;
+                                    rec.ally_rounds = ms.ally_rounds;
+                                    rec.enemy_rounds = ms.enemy_rounds;
+                                }
                                 rec.self_kills = Some(ms.kills);
                                 rec.self_deaths = Some(ms.deaths);
                                 rec.self_assists = Some(ms.assists);
@@ -3428,6 +3523,22 @@ impl AppState {
                     {
                         self.dodged_players = dodged_players;
                         self.all_players = all_players;
+                        let mut dodge_by_puuid: HashMap<String, Option<DodgeEntry>> =
+                            HashMap::new();
+                        for rec in self.all_players.iter().chain(self.dodged_players.iter()) {
+                            dodge_by_puuid
+                                .insert(rec.puuid.to_ascii_lowercase(), rec.dodge.clone());
+                        }
+                        if let Some(lm) = &mut self.live_match {
+                            for p in &mut lm.players {
+                                if let Some(rec) = &mut p.record {
+                                    rec.dodge = dodge_by_puuid
+                                        .get(&p.puuid.to_ascii_lowercase())
+                                        .cloned()
+                                        .flatten();
+                                }
+                            }
+                        }
                         if self.fill_missing_roster_names_from_players() {
                             super::match_history::invalidate_suggestions();
                             if self.history_filtered_matches.is_some()
@@ -3457,7 +3568,16 @@ impl AppState {
                 }
                 RiotEvent::RecordedMatchesUpdated(list) => {
                     if !self.is_fixture_scene {
-                        self.recorded_matches = list;
+                        let active_match_id = self
+                            .live_match
+                            .as_ref()
+                            .map(|m| m.match_id.clone())
+                            .filter(|id| !id.is_empty());
+                        self.recorded_matches = merge_recorded_matches_snapshot(
+                            &self.recorded_matches,
+                            list,
+                            active_match_id.as_deref(),
+                        );
                         self.refresh_self_recent_matches();
                         if self.history_filtered_matches.is_some()
                             || self.history_insights_tab
@@ -3958,6 +4078,448 @@ fn ui_db_events_drop_stale_generations_and_emit_typed_commands() {
         rx.try_recv().unwrap(),
         RiotCommand::ShrinkStorageMemory
     ));
+}
+
+#[test]
+fn pregame_snapshot_refresh_merges_mutable_fields_and_preserves_enriched_state() {
+    let mut state = AppState::from_settings(AppSettings::default(), String::new());
+    scene_pregame(&mut state);
+    state.is_fixture_scene = false;
+
+    let original_rank = state.live_match.as_ref().unwrap().players[0]
+        .current_rank
+        .clone();
+    let original_peak = state.live_match.as_ref().unwrap().players[0]
+        .peak_rank
+        .clone();
+    let original_record = state.live_match.as_ref().unwrap().players[0]
+        .record
+        .clone();
+    {
+        let self_player = &mut state.live_match.as_mut().unwrap().players[0];
+        self_player.party_id = Some("party-alpha".into());
+        self_player.mmr_loading = true;
+        self_player.record.as_mut().unwrap().dodge = Some(DodgeEntry {
+            puuid: "self-1".into(),
+            note: "keep".into(),
+            created_at: 1,
+            updated_at: 2,
+        });
+    }
+
+    let mut incoming_self = make_fixture_player(
+        "self-1",
+        "Ignored",
+        "XXX",
+        TeamSide::Red,
+        true,
+        "jett",
+        SelectionState::Choosing,
+        1,
+        None,
+        1,
+        1,
+        true,
+        true,
+        None,
+        None,
+    );
+    incoming_self.current_rank = None;
+    incoming_self.peak_rank = None;
+    incoming_self.mmr_loading = true;
+    incoming_self.record = None;
+    incoming_self.party_id = Some("incoming-party".into());
+
+    let mut incoming_p3 = make_fixture_player(
+        "p-3",
+        "Finn",
+        "ONE",
+        TeamSide::Red,
+        false,
+        "sage",
+        SelectionState::Locked,
+        18,
+        Some(29),
+        20,
+        102,
+        false,
+        false,
+        None,
+        None,
+    );
+    incoming_p3.party_id = Some("party-new".into());
+    incoming_p3.record = None;
+
+    let incoming_p6 = make_fixture_player(
+        "p-6",
+        "Newcomer",
+        "EUW",
+        TeamSide::Red,
+        false,
+        "raze",
+        SelectionState::Selected,
+        12,
+        Some(3),
+        15,
+        50,
+        false,
+        false,
+        None,
+        None,
+    );
+
+    state.events = Some(Arc::new(Mutex::new(vec![RiotEvent::MatchUpdated(
+        LiveMatchSnapshot {
+            match_id: "pg-1".into(),
+            map_id: "Haven".into(),
+            queue_id: "Unrated".into(),
+            mode_id: "Bomb".into(),
+            is_custom: false,
+            is_ffa: false,
+            server_label: "London".into(),
+            self_team: TeamSide::Red,
+            enemy_lock_count: Some((4, 5)),
+            players: vec![incoming_self, incoming_p3, incoming_p6],
+        },
+    )])));
+    assert!(state.drain_riot_events());
+
+    let lm = state.live_match.as_ref().unwrap();
+    assert_eq!(lm.map_id, "Haven");
+    assert_eq!(lm.queue_id, "Unrated");
+    assert_eq!(lm.mode_id, "Bomb");
+    assert_eq!(lm.server_label, "London");
+    assert_eq!(lm.self_team, TeamSide::Red);
+    assert_eq!(lm.enemy_lock_count, Some((4, 5)));
+    assert_eq!(lm.players.len(), 3);
+    assert!(!lm.players.iter().any(|p| p.puuid == "p-2" || p.puuid == "p-5"));
+    assert!(lm.players.iter().any(|p| p.puuid == "p-6"));
+
+    let self_player = &lm.players[0];
+    assert_eq!(self_player.puuid, "self-1");
+    assert_eq!(self_player.character_id, "jett");
+    assert_eq!(self_player.selection_state, SelectionState::Choosing);
+    assert_eq!(self_player.account_level, Some(1));
+    assert_eq!(self_player.incognito, Some(true));
+    assert_eq!(self_player.hide_account_level, Some(true));
+    assert_eq!(self_player.current_rank, original_rank);
+    assert_eq!(self_player.peak_rank, original_peak);
+    assert!(self_player.mmr_loading);
+    assert_eq!(self_player.party_id.as_deref(), Some("party-alpha"));
+    let rec = self_player.record.as_ref().unwrap();
+    assert_eq!(rec.game_name, original_record.as_ref().unwrap().game_name);
+    assert_eq!(
+        rec.dodge.as_ref().map(|d| d.note.as_str()),
+        Some("keep")
+    );
+
+    let p3 = lm.players.iter().find(|p| p.puuid == "p-3").unwrap();
+    assert_eq!(p3.party_id.as_deref(), Some("party-new"));
+    assert_eq!(
+        p3.record
+            .as_ref()
+            .and_then(|r| r.dodge.as_ref())
+            .map(|d| d.note.as_str()),
+        Some("Left early")
+    );
+}
+
+#[test]
+fn player_history_progress_skips_finalized_and_ffa_scores() {
+    let mut state = AppState::from_settings(AppSettings::default(), String::new());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    state.cmd_tx = Some(tx);
+    state.self_puuid = Some("self-1".into());
+    state.recorded_matches = vec![
+        RecordedMatch {
+            match_id: "m-final".into(),
+            self_puuid: "self-1".into(),
+            outcome: MatchOutcome::Loss,
+            ally_rounds: Some(1),
+            enemy_rounds: Some(2),
+            self_kills: Some(1),
+            self_deaths: Some(2),
+            self_assists: Some(3),
+            finalized: true,
+            ..Default::default()
+        },
+        RecordedMatch {
+            match_id: "m-open".into(),
+            self_puuid: "self-1".into(),
+            outcome: MatchOutcome::Unknown,
+            finalized: false,
+            ..Default::default()
+        },
+        RecordedMatch {
+            match_id: "m-ffa".into(),
+            self_puuid: "self-1".into(),
+            is_ffa: true,
+            outcome: MatchOutcome::Unknown,
+            finalized: false,
+            ..Default::default()
+        },
+    ];
+    let summary = |match_id: &str, outcome: MatchOutcome| MatchSummary {
+        match_id: match_id.into(),
+        map_id: "Ascent".into(),
+        queue_id: "competitive".into(),
+        agent_id: "sova".into(),
+        started_at: 1,
+        outcome,
+        surrendered: false,
+        ally_rounds: Some(13),
+        enemy_rounds: Some(5),
+        kills: 21,
+        deaths: 10,
+        assists: 4,
+        score: 5000,
+        rounds_played: 18,
+        damage: Some(3000),
+        headshots: Some(10),
+        bodyshots: Some(20),
+        legshots: Some(2),
+        combat: Default::default(),
+        rr_delta: None,
+    };
+    state.events = Some(Arc::new(Mutex::new(vec![
+        RiotEvent::PlayerHistoryProgress {
+            puuid: "self-1".into(),
+            generation: 1,
+            loaded: 1,
+            total: 1,
+            matches: vec![
+                summary("m-final", MatchOutcome::Win),
+                summary("m-open", MatchOutcome::Win),
+                summary("m-ffa", MatchOutcome::Loss),
+            ],
+            rate_limited_secs: None,
+        },
+    ])));
+    assert!(state.drain_riot_events());
+
+    let by_id = |id: &str| {
+        state
+            .recorded_matches
+            .iter()
+            .find(|m| m.match_id == id)
+            .unwrap()
+    };
+    let finalized = by_id("m-final");
+    assert_eq!(finalized.outcome, MatchOutcome::Loss);
+    assert_eq!(finalized.ally_rounds, Some(1));
+    assert_eq!(finalized.enemy_rounds, Some(2));
+    assert_eq!(finalized.self_kills, Some(1));
+
+    let open = by_id("m-open");
+    assert!(open.finalized);
+    assert_eq!(open.outcome, MatchOutcome::Win);
+    assert_eq!(open.ally_rounds, Some(13));
+    assert_eq!(open.enemy_rounds, Some(5));
+    assert_eq!(open.self_kills, Some(21));
+
+    let ffa = by_id("m-ffa");
+    assert!(ffa.finalized);
+    assert_eq!(ffa.outcome, MatchOutcome::Unknown);
+    assert_eq!(ffa.ally_rounds, None);
+    assert_eq!(ffa.enemy_rounds, None);
+    assert_eq!(ffa.self_kills, Some(21));
+
+    match rx.try_recv().unwrap() {
+        RiotCommand::FinalizeRecordedMatches { records, .. } => {
+            let ids: Vec<&str> = records.iter().map(|r| r.match_id.as_str()).collect();
+            assert_eq!(ids, vec!["m-open", "m-ffa"]);
+        }
+        other => panic!("expected FinalizeRecordedMatches, got {other:?}"),
+    }
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn recorded_matches_update_preserves_active_and_newer_optimistic_state() {
+    let mut state = AppState::from_settings(AppSettings::default(), String::new());
+    state.is_fixture_scene = false;
+    state.phase = GamePhase::InGame;
+    state.self_puuid = Some("self-1".into());
+    state.live_match = Some(LiveMatchSnapshot {
+        match_id: "m-live".into(),
+        ..Default::default()
+    });
+    let player = |puuid: &str, tier: Option<u32>, rr: Option<i32>, party: Option<&str>| {
+        RecordedMatchPlayer {
+            puuid: puuid.into(),
+            riot_id: None,
+            incognito: None,
+            hide_account_level: None,
+            account_level: None,
+            team: TeamSide::Blue,
+            role: ParticipantRole::Player,
+            is_self: false,
+            character_id: String::new(),
+            recorded_tier: tier,
+            recorded_rr: rr,
+            kills: None,
+            deaths: None,
+            assists: None,
+            party_id: party.map(ToOwned::to_owned),
+        }
+    };
+    state.recorded_matches = vec![
+        RecordedMatch {
+            match_id: "m-live".into(),
+            self_puuid: "self-1".into(),
+            started_at: 500,
+            finalized: false,
+            players: vec![player("p-live", Some(20), Some(77), Some("party-live"))],
+            ..Default::default()
+        },
+        RecordedMatch {
+            match_id: "m-open".into(),
+            self_puuid: "self-1".into(),
+            started_at: 400,
+            finalized: false,
+            players: vec![player("p-open", Some(18), Some(55), Some("party-open"))],
+            ..Default::default()
+        },
+        RecordedMatch {
+            match_id: "m-race".into(),
+            self_puuid: "self-1".into(),
+            started_at: 350,
+            finalized: true,
+            outcome: MatchOutcome::Win,
+            players: vec![player("p-race", Some(19), Some(40), None)],
+            ..Default::default()
+        },
+        RecordedMatch {
+            match_id: "m-now-final".into(),
+            self_puuid: "self-1".into(),
+            started_at: 300,
+            finalized: false,
+            outcome: MatchOutcome::Unknown,
+            players: vec![player("p-final", None, None, None)],
+            ..Default::default()
+        },
+    ];
+    state.events = Some(Arc::new(Mutex::new(vec![
+        RiotEvent::RecordedMatchesUpdated(vec![
+            RecordedMatch {
+                match_id: "m-open".into(),
+                self_puuid: "self-1".into(),
+                started_at: 400,
+                finalized: false,
+                players: vec![player("p-open", Some(10), Some(11), None)],
+                ..Default::default()
+            },
+            RecordedMatch {
+                match_id: "m-race".into(),
+                self_puuid: "self-1".into(),
+                started_at: 350,
+                finalized: false,
+                outcome: MatchOutcome::Unknown,
+                players: vec![player("p-race", None, None, None)],
+                ..Default::default()
+            },
+            RecordedMatch {
+                match_id: "m-now-final".into(),
+                self_puuid: "self-1".into(),
+                started_at: 300,
+                finalized: true,
+                outcome: MatchOutcome::Win,
+                players: vec![player("p-final", Some(21), Some(12), Some("party-f"))],
+                ..Default::default()
+            },
+        ]),
+    ])));
+    assert!(state.drain_riot_events());
+
+    let by_id = |id: &str| {
+        state
+            .recorded_matches
+            .iter()
+            .find(|m| m.match_id == id)
+            .unwrap()
+    };
+    let live = by_id("m-live");
+    assert!(!live.finalized);
+    assert_eq!(live.players[0].recorded_tier, Some(20));
+    assert_eq!(live.players[0].recorded_rr, Some(77));
+    assert_eq!(live.players[0].party_id.as_deref(), Some("party-live"));
+
+    let open = by_id("m-open");
+    assert_eq!(open.players[0].recorded_tier, Some(18));
+    assert_eq!(open.players[0].recorded_rr, Some(55));
+    assert_eq!(open.players[0].party_id.as_deref(), Some("party-open"));
+
+    let race = by_id("m-race");
+    assert!(race.finalized);
+    assert_eq!(race.outcome, MatchOutcome::Win);
+    assert_eq!(race.players[0].recorded_rr, Some(40));
+
+    let now_final = by_id("m-now-final");
+    assert!(now_final.finalized);
+    assert_eq!(now_final.outcome, MatchOutcome::Win);
+    assert_eq!(now_final.players[0].recorded_rr, Some(12));
+}
+
+#[test]
+fn directories_loaded_syncs_live_match_dodge_state() {
+    let mut state = AppState::from_settings(AppSettings::default(), String::new());
+    scene_ingame(&mut state);
+    state.is_fixture_scene = false;
+
+    let p2_dodge = {
+        let p2 = state.live_match.as_mut().unwrap().players[1]
+            .record
+            .as_mut()
+            .unwrap();
+        p2.dodge = Some(DodgeEntry {
+            puuid: "p-2".into(),
+            note: "optimistic".into(),
+            created_at: 1,
+            updated_at: 2,
+        });
+        p2.clone()
+    };
+    let mut p3_record = state.live_match.as_ref().unwrap().players[2]
+        .record
+        .clone()
+        .unwrap();
+    p3_record.dodge = Some(DodgeEntry {
+        puuid: "p-3".into(),
+        note: "authoritative".into(),
+        created_at: 3,
+        updated_at: 4,
+    });
+    let mut p2_authoritative = p2_dodge;
+    p2_authoritative.dodge = None;
+
+    state.events = Some(Arc::new(Mutex::new(vec![
+        RiotEvent::DirectoriesLoaded {
+            applied_mutation_gen: 0,
+            dodged_players: vec![p3_record.clone()],
+            all_players: vec![p2_authoritative, p3_record],
+        },
+    ])));
+    assert!(state.drain_riot_events());
+
+    let lm = state.live_match.as_ref().unwrap();
+    assert!(
+        lm.players[1]
+            .record
+            .as_ref()
+            .unwrap()
+            .dodge
+            .is_none()
+    );
+    assert_eq!(
+        lm.players[2]
+            .record
+            .as_ref()
+            .unwrap()
+            .dodge
+            .as_ref()
+            .map(|d| d.note.as_str()),
+        Some("authoritative")
+    );
 }
 
 pub type SceneEntry = (&'static str, fn(&mut AppState));
