@@ -65,7 +65,7 @@ All `glz`, `pd`, and `shared` endpoints require:
 ### Game Lifecycle (`https://glz-{region}-1.{shard}.a.pvp.net`)
 - `GET /session/v1/sessions/{puuid}` -> `{ loopState: "MENUS"|"PREGAME"|"INGAME", loopStateMetadata }` (`404` when `VALORANT.exe` is not running).
 - `GET /pregame/v1/players/{puuid}` -> `{ Subject, MatchID, Version }`
-- `GET /pregame/v1/matches/{preGameMatchId}` returns allied players and may return a null `EnemyTeam`. Team size and lock count do not establish that player identities are available. Orb Dev logs the returned slot count separately and discards opponent details.
+- `GET /pregame/v1/matches/{preGameMatchId}` returns allied players and may return a null `EnemyTeam`. Team size and lock count do not establish that player identities are available. Orb Dev logs request duration, slot count, nonempty Subject count and the number of nonzero UUID-shaped subjects. These counts do not verify identity or uniqueness. No opponent identifiers are logged by this diagnostic.
   - `CharacterID`, `QueueID`, `PreferredLevelBorderID`, and `SeasonalBadgeInfo.SeasonID` can be `""` (empty string) rather than valid UUIDs.
   - `PlayerIdentity`: `{ Subject, PlayerCardID, PlayerTitleID, AccountLevel, PreferredLevelBorderID, Incognito, HideAccountLevel }`.
 - `GET /core-game/v1/players/{puuid}` -> `{ Subject, MatchID, Version }`

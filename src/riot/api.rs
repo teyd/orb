@@ -225,11 +225,56 @@ pub struct PregameMatchResponse {
     pub ally_team: Option<PregameTeam>,
 }
 
-/// Count returned slots without collecting opponent identities during agent select.
+/// Only keep aggregate counts, never opponent identities.
 #[derive(Debug, Clone, Deserialize)]
 pub struct PregameTeamSummary {
-    #[serde(rename = "Players", default)]
-    pub players: Vec<serde::de::IgnoredAny>,
+    #[serde(rename = "Players", default, deserialize_with = "count_slots")]
+    slots: SlotCounts,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct SlotCounts {
+    total: usize,
+    populated: usize,
+    uuid_shaped: usize,
+}
+
+fn count_slots<'de, D: serde::Deserializer<'de>>(input: D) -> Result<SlotCounts, D::Error> {
+    if !cfg!(test) && !super::dev_sync_logging_enabled() {
+        serde::de::IgnoredAny::deserialize(input)?;
+        return Ok(SlotCounts::default());
+    }
+    struct Slots;
+    impl<'de> serde::de::Visitor<'de> for Slots {
+        type Value = SlotCounts;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a list of player slots")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<SlotCounts, A::Error> {
+            let mut counts = SlotCounts::default();
+            while let Some(slot) = seq.next_element::<serde_json::Value>()? {
+                counts.total += 1;
+                let Some(id) = slot.get("Subject").and_then(|v| v.as_str()).map(str::trim) else {
+                    continue;
+                };
+                counts.populated += usize::from(!id.is_empty());
+                if id.len() == 36
+                    && id != "00000000-0000-0000-0000-000000000000"
+                    && id.bytes().enumerate().all(|(i, b)| match i {
+                        8 | 13 | 18 | 23 => b == b'-',
+                        _ => b.is_ascii_hexdigit(),
+                    })
+                {
+                    counts.uuid_shaped += 1;
+                }
+            }
+            Ok(counts)
+        }
+    }
+    input.deserialize_seq(Slots)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -606,11 +651,24 @@ impl RemoteRiotClient {
         match_id: &str,
     ) -> Result<PregameMatchResponse, RiotApiError> {
         let url = format!("{}/pregame/v1/matches/{}", auth.glz_base(), match_id);
-        let pg: PregameMatchResponse = self.get_json(&url, auth).await?;
+        let started = std::time::Instant::now();
+        let result = self.get_json::<PregameMatchResponse>(&url, auth).await;
         if super::dev_sync_logging_enabled() {
-            tracing::debug!(team_size = pg.enemy_team_size, returned_slots = ?pg.enemy_team.as_ref().map(|t| t.players.len()), "pregame opponent availability");
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            if let Ok(pg) = &result {
+                let slots = pg.enemy_team.as_ref().map(|t| t.slots);
+                tracing::debug!(
+                    elapsed_ms, team_size = pg.enemy_team_size,
+                    returned_slots = ?slots.map(|s| s.total),
+                    populated_subjects = ?slots.map(|s| s.populated),
+                    uuid_shaped_subjects = ?slots.map(|s| s.uuid_shaped),
+                    "pregame opponent availability"
+                );
+            } else {
+                tracing::debug!(elapsed_ms, "pregame match request failed");
+            }
         }
-        Ok(pg)
+        result
     }
 
     pub async fn get_coregame_match_id(
@@ -2020,9 +2078,23 @@ mod tests {
                 "ID":"test", "EnemyTeamSize":5, "EnemyTeam":team
             }))
             .unwrap();
-            assert_eq!(pg.enemy_team.map(|t| t.players.len()), count);
+            assert_eq!(pg.enemy_team.map(|t| t.slots.total), count);
             assert_eq!(pg.enemy_team_size, 5);
         }
+    }
+
+    #[test]
+    fn pregame_counts_subject_shapes_without_retaining_values() {
+        let team: PregameTeamSummary = serde_json::from_value(serde_json::json!({"Players":[
+            null, {}, {"Subject":null}, {"Subject":42}, {"Subject":" "},
+            {"Subject":"redacted"}, {"Subject":"00000000-0000-0000-0000-000000000000"},
+            {"Subject":"12345678-9abc-4def-8123-aBcDeF123456"}
+        ]}))
+        .unwrap();
+        assert_eq!(team.slots.total, 8);
+        assert_eq!(team.slots.populated, 3);
+        assert_eq!(team.slots.uuid_shaped, 1);
+        assert!(!format!("{team:?}").contains("12345678"));
     }
 
     #[test]
