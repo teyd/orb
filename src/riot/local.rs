@@ -594,6 +594,9 @@ impl LocalRiotClient {
             .header("Authorization", self.lockfile.basic_auth_header())
             .send()
             .await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
         if !resp.status().is_success() {
             return Err(LocalError::Status(resp.status().as_u16()));
         }
