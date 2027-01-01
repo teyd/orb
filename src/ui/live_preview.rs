@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use rune::{Color, El, Key, KeyEvent, col, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
 use rune_theme_opencode::icons as oc_icons;
 
 use super::state::AppState;
@@ -65,15 +65,12 @@ pub fn understood_card(
         .child(chips_row)
 }
 
-/// Primary in-card action on Match History's live preview (commits inline rules to chips).
-pub fn apply_preview_button(k: &Kit) -> El {
-    Button::new("Apply")
-        .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
-        .help("Turn these filters into removable filter chips")
-        .on_press(|s: &mut AppState| s.commit_history_search_bar())
-        .build(k)
-        .key("history-live-apply")
+/// Subtle keyboard-only hint for pinning live preview rules as editable chips on `Enter`.
+pub fn enter_pin_hint(k: &Kit) -> El {
+    text("↵ Keep as chips")
+        .font(ui_style(k, 11.0))
+        .color(k.c.text_faint)
+        .key("history-live-pin-hint")
 }
 
 /// Compact `×` in the `Understood:` header that clears only the search box text.

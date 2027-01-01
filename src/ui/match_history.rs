@@ -16,7 +16,7 @@ use crate::models::{
     MatchOutcome, ParticipantRole, ProjectedIdentity, RecordedMatch, RecordedMatchPlayer, TeamSide,
     compute_party_groups,
 };
-use crate::ui::live_preview::{apply_preview_button, clear_box_button, live_chip, understood_card};
+use crate::ui::live_preview::{enter_pin_hint, live_chip, understood_card};
 use crate::ui::state::{AppState, HistoryFilterFacet, HistoryFilterStep, Route};
 use crate::ui::theme::{
     DensityMetrics, agent_portrait, blue_team, party_badge, rank_icon, red_team, selected_row_bg,
@@ -353,22 +353,14 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             let hint = if only_plain_text {
                 "Matched against player names, map, or server · click a chip to remove"
             } else {
-                "Live preview · click a chip to remove · Enter to apply"
+                "Click a chip to remove"
             };
-            Some(understood_card(
-                hint,
-                vec![
-                    apply_preview_button(k),
-                    clear_box_button(
-                        "history-live-clear",
-                        "Clear search text",
-                        AppState::clear_history_search_text,
-                        k,
-                    ),
-                ],
-                chips,
-                k,
-            ))
+            let right_actions = if only_plain_text {
+                Vec::new()
+            } else {
+                vec![enter_pin_hint(k)]
+            };
+            Some(understood_card(hint, right_actions, chips, k))
         } else {
             None
         }
