@@ -364,6 +364,8 @@ pub struct AppState {
     pub db_path_display: String,
     pub tray_handle: Option<crate::tray::TrayHandle>,
     pub notified_match_keys: HashSet<String>,
+    /// Bounded per-PUUID (lowercase) post-match name retry count for missing recorded-match names.
+    pub name_retry_attempts: HashMap<String, u8>,
     pub is_fixture_scene: bool,
 }
 
@@ -556,6 +558,7 @@ impl AppState {
             db_path_display,
             tray_handle: None,
             notified_match_keys: HashSet::new(),
+            name_retry_attempts: HashMap::new(),
             is_fixture_scene: false,
         }
     }
@@ -2011,25 +2014,51 @@ impl AppState {
         })
     }
 
-    pub fn resolve_missing_recorded_match_names(&self) {
+    pub fn resolve_missing_recorded_match_names(&mut self) {
+        const MAX_RECORDED_NAME_RETRIES: u8 = 2;
         let Some(tx) = &self.cmd_tx else { return };
+        let active_id = self.active_match_id().map(str::to_owned);
         let mut missing: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         for rec in self.recorded_matches.iter().take(10) {
-            if self.masks_record(&rec.match_id) {
+            if active_id.as_deref() == Some(rec.match_id.as_str()) {
                 continue;
             }
             for p in &rec.players {
-                if !p.puuid.is_empty()
-                    && self.player_name(&p.puuid, p.riot_id.clone()).is_none()
-                    && seen.insert(p.puuid.to_ascii_lowercase())
+                let trimmed = p.puuid.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let key = trimmed.to_ascii_lowercase();
+                if self.name_retry_attempts.get(&key).copied().unwrap_or(0)
+                    >= MAX_RECORDED_NAME_RETRIES
                 {
-                    missing.push(p.puuid.clone());
+                    continue;
+                }
+                if self.player_name(trimmed, p.riot_id.clone()).is_none() && seen.insert(key) {
+                    missing.push(trimmed.to_string());
                 }
             }
         }
         if !missing.is_empty() {
             missing.truncate(10);
+            for puuid in &missing {
+                let entry = self
+                    .name_retry_attempts
+                    .entry(puuid.to_ascii_lowercase())
+                    .or_insert(0);
+                *entry = entry.saturating_add(1);
+            }
+            if self.name_retry_attempts.len() > 256 {
+                let recent_keys: HashSet<String> = self
+                    .recorded_matches
+                    .iter()
+                    .take(10)
+                    .flat_map(|r| r.players.iter().map(|p| p.puuid.to_ascii_lowercase()))
+                    .collect();
+                self.name_retry_attempts
+                    .retain(|k, _| recent_keys.contains(k));
+            }
             let _ = tx.send(RiotCommand::ResolveNames(missing));
         }
     }
@@ -2056,7 +2085,11 @@ impl AppState {
             .iter()
             .map(|p| RecordedMatchPlayer {
                 puuid: p.puuid.clone(),
-                riot_id: p.record.as_ref().map(|r| r.riot_id()),
+                riot_id: p
+                    .record
+                    .as_ref()
+                    .filter(|r| !r.game_name.trim().is_empty())
+                    .map(PlayerRecord::riot_id),
                 incognito: p.incognito,
                 hide_account_level: p.hide_account_level,
                 account_level: p.account_level,
@@ -2799,6 +2832,8 @@ impl AppState {
                     self_puuid,
                     self_riot_id,
                 } => {
+                    let entered_postgame =
+                        phase == GamePhase::PostGame && self.phase != GamePhase::PostGame;
                     let entered_menu = phase == GamePhase::Menu
                         && !matches!(self.phase, GamePhase::Menu | GamePhase::InQueue { .. });
                     let account_changed = self_puuid.as_ref().is_some_and(|next| {
@@ -2835,6 +2870,7 @@ impl AppState {
                         self.rate_limit_banner = None;
                         self.live_match = None;
                         self.notified_match_keys.clear();
+                        self.name_retry_attempts.clear();
                     }
                     if !matches!(phase, GamePhase::PreGame | GamePhase::InGame) {
                         self.live_match = None;
@@ -2876,8 +2912,7 @@ impl AppState {
                         self.request_blocklist();
                     }
                     self.hydrate_visible_icons();
-                    // Wait for Menu to avoid duplicate lookups during PostGame.
-                    if entered_menu && !self.is_fixture_scene {
+                    if (entered_postgame || entered_menu) && !self.is_fixture_scene {
                         self.resolve_missing_recorded_match_names();
                     }
                 }
@@ -2897,13 +2932,60 @@ impl AppState {
                     }
                 }
                 RiotEvent::NamesResolved(records) => {
-                    if let Some(lm) = &mut self.live_match {
-                        for rec in records {
+                    for rec in &records {
+                        let has_name = !rec.game_name.trim().is_empty();
+                        if has_name {
+                            self.name_retry_attempts
+                                .remove(&rec.puuid.to_ascii_lowercase());
+                        }
+                        if let Some(lm) = &mut self.live_match {
                             for p in &mut lm.players {
                                 if p.puuid.eq_ignore_ascii_case(&rec.puuid) {
-                                    p.record = Some(rec.clone());
+                                    let keep_existing_name = !has_name
+                                        && p.record
+                                            .as_ref()
+                                            .is_some_and(|old| !old.game_name.trim().is_empty());
+                                    if !keep_existing_name {
+                                        p.record = Some(rec.clone());
+                                    }
                                 }
                             }
+                        }
+                        if let Some(existing) = self
+                            .all_players
+                            .iter_mut()
+                            .find(|r| r.puuid.eq_ignore_ascii_case(&rec.puuid))
+                        {
+                            if has_name || existing.game_name.trim().is_empty() {
+                                *existing = rec.clone();
+                            } else {
+                                existing.last_incognito = rec.last_incognito;
+                                existing.last_seen_at = existing.last_seen_at.max(rec.last_seen_at);
+                            }
+                        } else {
+                            self.all_players.push(rec.clone());
+                        }
+                        if let Some(existing) = self
+                            .dodged_players
+                            .iter_mut()
+                            .find(|r| r.puuid.eq_ignore_ascii_case(&rec.puuid))
+                        {
+                            if has_name || existing.game_name.trim().is_empty() {
+                                *existing = rec.clone();
+                            } else {
+                                existing.last_incognito = rec.last_incognito;
+                                existing.last_seen_at = existing.last_seen_at.max(rec.last_seen_at);
+                            }
+                        }
+                    }
+                    if self.fill_missing_roster_names_from_players() {
+                        super::match_history::invalidate_suggestions();
+                        if self.history_filtered_matches.is_some()
+                            || self.history_insights_tab
+                            || !self.history_rules.is_empty()
+                            || !self.history_search_edit.text.trim().is_empty()
+                        {
+                            self.trigger_history_query();
                         }
                     }
                     self.record_live_match_snapshot();
@@ -7017,5 +7099,146 @@ mod feature_settings_tests {
         assert_eq!(s.shop_status, ShopStatus::Idle);
         assert!(s.friends.is_empty());
         assert_eq!(s.friends_status, FriendsStatus::Idle);
+    }
+
+    fn sample_recorded_player(
+        puuid: &str,
+        riot_id: Option<&str>,
+        incognito: Option<bool>,
+    ) -> RecordedMatchPlayer {
+        RecordedMatchPlayer {
+            puuid: puuid.into(),
+            riot_id: riot_id.map(str::to_owned),
+            incognito,
+            hide_account_level: None,
+            account_level: None,
+            team: TeamSide::Blue,
+            role: ParticipantRole::Player,
+            is_self: false,
+            character_id: String::new(),
+            recorded_tier: None,
+            recorded_rr: None,
+            kills: None,
+            deaths: None,
+            assists: None,
+            party_id: None,
+        }
+    }
+
+    #[test]
+    fn postgame_retry_runs_with_streamer_mode_and_is_bounded() {
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        s.settings.streamer_mode = true;
+        s.phase = GamePhase::InGame;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        s.cmd_tx = Some(tx);
+        let evs = Arc::new(Mutex::new(Vec::new()));
+        s.events = Some(Arc::clone(&evs));
+        s.recorded_matches = vec![RecordedMatch {
+            match_id: "m-1".into(),
+            self_puuid: "p-self".into(),
+            players: vec![
+                sample_recorded_player("p-missing-1", None, Some(true)),
+                sample_recorded_player("p-known", Some("Known#EUW"), Some(false)),
+            ],
+            ..Default::default()
+        }];
+
+        // Transition InGame -> PostGame must trigger retry even with Streamer Mode enabled.
+        evs.lock().unwrap().push(RiotEvent::PhaseChanged {
+            phase: GamePhase::PostGame,
+            self_puuid: Some("p-self".into()),
+            self_riot_id: None,
+        });
+        assert!(s.drain_riot_events());
+        let mut resolve_batches = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            if let RiotCommand::ResolveNames(ids) = cmd {
+                resolve_batches.push(ids);
+            }
+        }
+        assert_eq!(resolve_batches, vec![vec!["p-missing-1".to_string()]]);
+
+        // Transition PostGame -> Menu gets at most 1 more retry (total 2), then stops.
+        evs.lock().unwrap().push(RiotEvent::PhaseChanged {
+            phase: GamePhase::Menu,
+            self_puuid: Some("p-self".into()),
+            self_riot_id: None,
+        });
+        assert!(s.drain_riot_events());
+        resolve_batches.clear();
+        while let Ok(cmd) = rx.try_recv() {
+            if let RiotCommand::ResolveNames(ids) = cmd {
+                resolve_batches.push(ids);
+            }
+        }
+        assert_eq!(resolve_batches, vec![vec!["p-missing-1".to_string()]]);
+
+        // Further Menu transitions must NOT loop on still-blank PUUIDs.
+        s.phase = GamePhase::PostGame;
+        evs.lock().unwrap().push(RiotEvent::PhaseChanged {
+            phase: GamePhase::Menu,
+            self_puuid: Some("p-self".into()),
+            self_riot_id: None,
+        });
+        assert!(s.drain_riot_events());
+        resolve_batches.clear();
+        while let Ok(cmd) = rx.try_recv() {
+            if let RiotCommand::ResolveNames(ids) = cmd {
+                resolve_batches.push(ids);
+            }
+        }
+        assert!(resolve_batches.is_empty());
+    }
+
+    #[test]
+    fn names_resolved_refreshes_ui_and_recorded_matches_across_streamer_toggles() {
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        s.settings.streamer_mode = true;
+        s.phase = GamePhase::PostGame;
+        let evs = Arc::new(Mutex::new(Vec::new()));
+        s.events = Some(Arc::clone(&evs));
+        s.recorded_matches = vec![RecordedMatch {
+            match_id: "m-2".into(),
+            self_puuid: "p-self".into(),
+            players: vec![sample_recorded_player("p-incog", None, Some(true))],
+            ..Default::default()
+        }];
+        s.name_retry_attempts.insert("p-incog".into(), 1);
+
+        evs.lock()
+            .unwrap()
+            .push(RiotEvent::NamesResolved(vec![PlayerRecord {
+                puuid: "p-incog".into(),
+                game_name: "Shadow".into(),
+                tag_line: "EUW".into(),
+                last_incognito: true,
+                last_seen_at: 200,
+                dodge: None,
+                previous_aliases: Vec::new(),
+            }]));
+        assert!(s.drain_riot_events());
+
+        assert_eq!(
+            s.recorded_matches[0].players[0].riot_id.as_deref(),
+            Some("Shadow#EUW")
+        );
+        assert_eq!(
+            s.player_name("p-incog", None).as_deref(),
+            Some("Shadow#EUW")
+        );
+        assert!(!s.name_retry_attempts.contains_key("p-incog"));
+
+        // Toggling streamer_mode off/on never loses the resolved name.
+        s.settings.streamer_mode = false;
+        assert_eq!(
+            s.recorded_matches[0].players[0].riot_id.as_deref(),
+            Some("Shadow#EUW")
+        );
+        s.settings.streamer_mode = true;
+        assert_eq!(
+            s.recorded_matches[0].players[0].riot_id.as_deref(),
+            Some("Shadow#EUW")
+        );
     }
 }

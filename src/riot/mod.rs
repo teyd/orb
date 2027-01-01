@@ -1766,6 +1766,7 @@ async fn run_service_loop(
                                             events: &events,
                                             waker: &waker,
                                             applied_dir_gen: &applied_dir_gen,
+                                            dev_capture: &dev_capture,
                                         },
                                     );
                                 }
@@ -1799,6 +1800,7 @@ async fn run_service_loop(
                                             events: &events,
                                             waker: &waker,
                                             applied_dir_gen: &applied_dir_gen,
+                                            dev_capture: &dev_capture,
                                         },
                                     );
                                 }
@@ -1991,22 +1993,32 @@ async fn run_service_loop(
                         let waker_c = waker.clone();
                         let tr = track_renames;
                         session_tasks.spawn(async move {
-                            rate_c.pace_request(PD_MIN_REQUEST_GAP_MS).await;
-                            let result = remote_c.batch_name_service(&auth, &puuids).await;
-                            if let Err(RiotApiError::RateLimited(secs)) = &result {
-                                rate_c.record_429(*secs);
-                                cap_c.record_http_outcome(
-                                    CaptureEndpoint::PdNameService,
-                                    429,
-                                    Some(*secs),
-                                );
+                            let unique_puuids = dedupe_puuids(puuids);
+                            if unique_puuids.is_empty() {
+                                return;
                             }
+                            let empty_privacy = HashMap::new();
+                            let result = run_pd_with_retry_result(
+                                &rate_c,
+                                &events_c,
+                                &waker_c,
+                                false,
+                                || remote_c.batch_name_service(&auth, &unique_puuids),
+                            )
+                            .await;
+                            record_name_service_diagnostics(
+                                "recorded_retry",
+                                &unique_puuids,
+                                &empty_privacy,
+                                &result,
+                                &cap_c,
+                            );
                             if let Ok(entries) = result {
                                 let (resolved, dirs_ev) = storage_c
                                     .lock()
                                     .map(|mut db| {
                                         let resolved =
-                                            save_names(&mut db, &entries, &HashMap::new(), tr);
+                                            save_names(&mut db, &entries, &empty_privacy, tr);
                                         let dirs_ev = (!resolved.is_empty()).then(|| {
                                             load_directories_event(
                                                 &db,
@@ -3507,6 +3519,7 @@ async fn run_service_loop(
                                                     events: &events,
                                                     waker: &waker,
                                                     applied_dir_gen: &applied_dir_gen,
+                                                    dev_capture: &dev_capture,
                                                 },
                                             );
                                         }
@@ -3549,6 +3562,7 @@ async fn run_service_loop(
                                                     events: &events,
                                                     waker: &waker,
                                                     applied_dir_gen: &applied_dir_gen,
+                                                    dev_capture: &dev_capture,
                                                 },
                                             );
                                         }
@@ -3816,6 +3830,7 @@ struct EnrichContext<'a> {
     events: &'a Arc<Mutex<Vec<RiotEvent>>>,
     waker: &'a rune::Waker,
     applied_dir_gen: &'a Arc<AtomicU64>,
+    dev_capture: &'a DevCaptureSink,
 }
 
 fn dispatch_live_snapshot(
@@ -3854,6 +3869,7 @@ fn dispatch_live_snapshot(
         Arc::clone(ctx.events),
         ctx.waker.clone(),
         Arc::clone(ctx.applied_dir_gen),
+        ctx.dev_capture.clone(),
     );
 }
 
@@ -3893,13 +3909,13 @@ fn spawn_party_mutation<F, Fut>(
     });
 }
 
-async fn run_pd_with_retry<T, F, Fut>(
+async fn run_pd_with_retry_result<T, F, Fut>(
     rate_limiter: &SharedRateLimiter,
     events: &Arc<Mutex<Vec<RiotEvent>>>,
     waker: &rune::Waker,
     check_initial_cooldown: bool,
     mut op: F,
-) -> Option<T>
+) -> Result<T, RiotApiError>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, RiotApiError>>,
@@ -3913,7 +3929,7 @@ where
         }
         rate_limiter.pace_request(PD_MIN_REQUEST_GAP_MS).await;
         match op().await {
-            Ok(val) => return Some(val),
+            Ok(val) => return Ok(val),
             Err(RiotApiError::RateLimited(secs)) if attempt < 2 => {
                 attempt += 1;
                 let wait = rate_limiter.record_429(secs);
@@ -3923,11 +3939,27 @@ where
             }
             Err(RiotApiError::RateLimited(secs)) => {
                 rate_limiter.record_429(secs);
-                return None;
+                return Err(RiotApiError::RateLimited(secs));
             }
-            Err(_) => return None,
+            Err(err) => return Err(err),
         }
     }
+}
+
+async fn run_pd_with_retry<T, F, Fut>(
+    rate_limiter: &SharedRateLimiter,
+    events: &Arc<Mutex<Vec<RiotEvent>>>,
+    waker: &rune::Waker,
+    check_initial_cooldown: bool,
+    op: F,
+) -> Option<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, RiotApiError>>,
+{
+    run_pd_with_retry_result(rate_limiter, events, waker, check_initial_cooldown, op)
+        .await
+        .ok()
 }
 
 async fn run_local_ws_listener(
@@ -4558,6 +4590,83 @@ fn map_whisper_messages(
     out
 }
 
+fn dedupe_puuids(puuids: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::with_capacity(puuids.len());
+    let mut unique = Vec::with_capacity(puuids.len());
+    for puuid in puuids {
+        let trimmed = puuid.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_ascii_lowercase()) {
+            unique.push(trimmed.to_string());
+        }
+    }
+    unique
+}
+
+fn record_name_service_diagnostics(
+    source: &'static str,
+    requested_puuids: &[String],
+    privacy: &HashMap<String, Option<bool>>,
+    result: &Result<Vec<api::NameServiceEntry>, RiotApiError>,
+    dev_capture: &DevCaptureSink,
+) -> api::NameServiceBatchReport {
+    match result {
+        Ok(_) => dev_capture.record_http_outcome(CaptureEndpoint::PdNameService, 200, None),
+        Err(RiotApiError::RateLimited(secs)) => {
+            dev_capture.record_http_outcome(CaptureEndpoint::PdNameService, 429, Some(*secs));
+        }
+        Err(RiotApiError::NotFound) => {
+            dev_capture.record_http_outcome(CaptureEndpoint::PdNameService, 404, None);
+        }
+        Err(RiotApiError::Unauthorized) => {
+            dev_capture.record_http_outcome(CaptureEndpoint::PdNameService, 401, None);
+        }
+        Err(RiotApiError::Status(code)) => {
+            dev_capture.record_http_outcome(CaptureEndpoint::PdNameService, *code, None);
+        }
+        Err(_) => {}
+    }
+
+    let report = api::summarize_name_service_outcome(requested_puuids, privacy, result);
+    if report.failed > 0 || report.blank > 0 || report.missing > 0 {
+        warn!(
+            target: "orb::riot",
+            source,
+            requested = report.requested,
+            returned = report.returned,
+            resolved = report.resolved,
+            blank = report.blank,
+            missing = report.missing,
+            failed = report.failed,
+            incognito_requested = report.incognito_requested,
+            incognito_resolved = report.incognito_resolved,
+            incognito_blank = report.incognito_blank,
+            incognito_missing = report.incognito_missing,
+            status_code = report.status_code,
+            failure_category = report.failure_category,
+            "name_service batch incomplete"
+        );
+    } else if report.requested > 0 {
+        info!(
+            target: "orb::riot",
+            source,
+            requested = report.requested,
+            returned = report.returned,
+            resolved = report.resolved,
+            blank = report.blank,
+            missing = report.missing,
+            failed = report.failed,
+            incognito_requested = report.incognito_requested,
+            incognito_resolved = report.incognito_resolved,
+            status_code = report.status_code,
+            "name_service batch resolved"
+        );
+    }
+    report
+}
+
 fn save_names(
     db: &mut Storage,
     entries: &[api::NameServiceEntry],
@@ -4567,23 +4676,18 @@ fn save_names(
     let now = Utc::now().timestamp();
     let mut batch = Vec::with_capacity(entries.len());
     for e in entries {
-        let (game_name, tag_line) = if e.game_name.is_empty() {
-            e.display_name
-                .split_once('#')
-                .unwrap_or((&e.display_name, ""))
-        } else {
-            (e.game_name.as_str(), e.tag_line.as_str())
-        };
+        let subject = e.subject.trim();
+        let (game_name, tag_line) = e.resolved_name_parts().unwrap_or(("", ""));
         let flag = privacy
-            .get(&e.subject.to_ascii_lowercase())
+            .get(&subject.to_ascii_lowercase())
             .copied()
             .flatten();
-        if e.subject.is_empty() || (game_name.is_empty() && flag.is_none()) {
+        if subject.is_empty() || (game_name.is_empty() && flag.is_none()) {
             continue;
         }
         // A historical name lookup contains no information about the player's privacy.
         batch.push(PlayerObservation {
-            puuid: &e.subject,
+            puuid: subject,
             game_name,
             tag_line,
             incognito: flag,
@@ -4640,15 +4744,20 @@ fn enrich_players(
     events: Arc<Mutex<Vec<RiotEvent>>>,
     waker: rune::Waker,
     applied_dir_gen: Arc<AtomicU64>,
+    dev_capture: DevCaptureSink,
 ) {
     session_tasks.spawn(async move {
         // Deduplicate PUUIDs case-insensitively while preserving roster order.
         let mut privacy = HashMap::with_capacity(roster.len());
         let mut unique_puuids = Vec::with_capacity(roster.len());
         for (puuid, flag) in roster {
-            let key = puuid.to_ascii_lowercase();
+            let trimmed = puuid.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let key = trimmed.to_ascii_lowercase();
             if !privacy.contains_key(&key) {
-                unique_puuids.push(puuid);
+                unique_puuids.push(trimmed.to_string());
             }
             privacy
                 .entry(key)
@@ -4666,12 +4775,24 @@ fn enrich_players(
             let events = Arc::clone(&events);
             let waker = waker.clone();
             let applied_dir_gen = Arc::clone(&applied_dir_gen);
+            let dev_capture = dev_capture.clone();
             async move {
-                let entries_opt = run_pd_with_retry(&rate_limiter, &events, &waker, false, || {
-                    remote.batch_name_service(&auth, &puuids)
-                })
-                .await;
-                if let Some(entries) = entries_opt {
+                if puuids.is_empty() {
+                    return;
+                }
+                let result =
+                    run_pd_with_retry_result(&rate_limiter, &events, &waker, false, || {
+                        remote.batch_name_service(&auth, &puuids)
+                    })
+                    .await;
+                record_name_service_diagnostics(
+                    "live_roster",
+                    &puuids,
+                    &privacy,
+                    &result,
+                    &dev_capture,
+                );
+                if let Ok(entries) = result {
                     let (resolved_records, dirs_ev) = storage
                         .lock()
                         .map(|mut db| {
@@ -5700,13 +5821,13 @@ async fn resolve_party_member_names(
         for member in &mut party.members {
             if let Some(entry) = resolved
                 .iter()
-                .find(|e| e.subject.eq_ignore_ascii_case(&member.puuid))
-                && !entry.game_name.trim().is_empty()
+                .find(|e| e.subject.trim().eq_ignore_ascii_case(&member.puuid))
+                && let Some((game_name, tag_line)) = entry.resolved_name_parts()
             {
-                member.riot_id = Some(if entry.tag_line.trim().is_empty() {
-                    entry.game_name.clone()
+                member.riot_id = Some(if tag_line.is_empty() {
+                    game_name.to_string()
                 } else {
-                    format!("{}#{}", entry.game_name, entry.tag_line)
+                    format!("{game_name}#{tag_line}")
                 });
             }
         }
@@ -6904,5 +7025,98 @@ mod tests {
         assert_eq!(rows[0].sender_incognito, Some(true));
         assert_eq!(rows[1].id, "cm-2");
         assert_eq!(rows[1].sender_incognito, Some(true));
+    }
+
+    #[test]
+    fn save_names_hydrates_recorded_matches_dynamically_from_players() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let rec = RecordedMatch {
+            match_id: "m-post".into(),
+            self_puuid: "p-self".into(),
+            self_riot_id: "Self#EUW".into(),
+            map_id: "Ascent".into(),
+            queue_id: "competitive".into(),
+            finalized: true,
+            started_at: 1_700_000_000,
+            players: vec![
+                crate::models::RecordedMatchPlayer {
+                    puuid: "p-incog".into(),
+                    riot_id: None,
+                    incognito: Some(true),
+                    hide_account_level: None,
+                    account_level: None,
+                    team: TeamSide::Blue,
+                    role: ParticipantRole::Player,
+                    is_self: false,
+                    character_id: String::new(),
+                    recorded_tier: None,
+                    recorded_rr: None,
+                    kills: None,
+                    deaths: None,
+                    assists: None,
+                    party_id: None,
+                },
+                crate::models::RecordedMatchPlayer {
+                    puuid: "p-known".into(),
+                    riot_id: Some("Existing#EUW".into()),
+                    incognito: Some(false),
+                    hide_account_level: None,
+                    account_level: None,
+                    team: TeamSide::Red,
+                    role: ParticipantRole::Player,
+                    is_self: false,
+                    character_id: String::new(),
+                    recorded_tier: None,
+                    recorded_rr: None,
+                    kills: None,
+                    deaths: None,
+                    assists: None,
+                    party_id: None,
+                },
+            ],
+            ..Default::default()
+        };
+        db.upsert_recorded_match(&rec).unwrap();
+
+        // Live match observes blank incognito entry first; retry later supplies DisplayName.
+        let blank_entries = [api::NameServiceEntry {
+            subject: "p-incog".into(),
+            display_name: "   ".into(),
+            game_name: String::new(),
+            tag_line: String::new(),
+        }];
+        let flags = HashMap::from([("p-incog".to_string(), Some(true))]);
+        let initial = save_names(&mut db, &blank_entries, &flags, true);
+        assert_eq!(initial.len(), 1);
+        assert!(initial[0].game_name.is_empty());
+        assert!(initial[0].last_incognito);
+        assert_eq!(
+            db.list_recorded_matches(10).unwrap()[0].players[0].riot_id,
+            None
+        );
+
+        let postgame_entries = [api::NameServiceEntry {
+            subject: "p-incog".into(),
+            display_name: "Resolved#NA1".into(),
+            game_name: "  ".into(),
+            tag_line: String::new(),
+        }];
+        let resolved = save_names(&mut db, &postgame_entries, &HashMap::new(), true);
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].riot_id(), "Resolved#NA1");
+        assert!(resolved[0].last_incognito);
+
+        // Storage::list_recorded_matches dynamically hydrates missing names from players
+        // while preserving already-recorded Riot IDs.
+        let hydrated = db.list_recorded_matches(10).unwrap();
+        assert_eq!(hydrated.len(), 1);
+        assert_eq!(
+            hydrated[0].players[0].riot_id.as_deref(),
+            Some("Resolved#NA1")
+        );
+        assert_eq!(
+            hydrated[0].players[1].riot_id.as_deref(),
+            Some("Existing#EUW")
+        );
     }
 }

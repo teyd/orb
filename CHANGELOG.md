@@ -6,6 +6,7 @@
 
 ### fixes
 
+- Orb retries missing Riot IDs after a match and keeps known names when a lookup returns empty fields.
 - Missing Riot IDs no longer appear as hidden by Streamer Mode when the setting is off.
 
 ## Orb 0.9.9

@@ -36,6 +36,59 @@ pub enum RiotApiError {
     Status(u16),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SafeApiErrorInfo {
+    pub category: &'static str,
+    pub status_code: Option<u16>,
+}
+
+impl RiotApiError {
+    /// Classify an API error into a safe static category and optional HTTP status code,
+    /// never exposing URLs, IDs, player names, response bodies, or secrets.
+    pub fn safe_diagnostic_info(&self) -> SafeApiErrorInfo {
+        match self {
+            Self::RateLimited(_) => SafeApiErrorInfo {
+                category: "rate_limited",
+                status_code: Some(429),
+            },
+            Self::NotFound => SafeApiErrorInfo {
+                category: "not_found",
+                status_code: Some(404),
+            },
+            Self::Unauthorized => SafeApiErrorInfo {
+                category: "unauthorized",
+                status_code: Some(401),
+            },
+            Self::Status(code) => SafeApiErrorInfo {
+                category: if (500..600).contains(code) {
+                    "server_error"
+                } else if (400..500).contains(code) {
+                    "client_error"
+                } else {
+                    "http_status"
+                },
+                status_code: Some(*code),
+            },
+            Self::Json(_) => SafeApiErrorInfo {
+                category: "parse_error",
+                status_code: None,
+            },
+            Self::Http(err) => SafeApiErrorInfo {
+                category: if err.is_timeout() {
+                    "timeout"
+                } else if err.is_connect() {
+                    "connect"
+                } else if err.is_body() || err.is_decode() {
+                    "body"
+                } else {
+                    "transport"
+                },
+                status_code: err.status().map(|s| s.as_u16()),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RiotSessionAuth {
     pub access_token: String,
@@ -207,16 +260,173 @@ pub struct CoreGameMatchResponse {
     pub players: Vec<CoreGamePlayer>,
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct NameServiceEntry {
+    #[serde(
+        default,
+        alias = "subject",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub subject: String,
-    #[serde(default)]
+    #[serde(
+        default,
+        alias = "displayName",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub display_name: String,
-    #[serde(default)]
+    #[serde(
+        default,
+        alias = "gameName",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub game_name: String,
-    #[serde(default)]
+    #[serde(
+        default,
+        alias = "tagLine",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub tag_line: String,
+}
+
+impl NameServiceEntry {
+    /// Extract trimmed `(game_name, tag_line)` from `GameName`/`TagLine`, falling back to
+    /// `DisplayName` when `GameName` is blank (or when `TagLine` is blank and `DisplayName`
+    /// carries `#Tag`). Returns `None` when no non-empty game name is present.
+    pub fn resolved_name_parts(&self) -> Option<(&str, &str)> {
+        let game = self.game_name.trim();
+        let tag = self.tag_line.trim();
+        let display = self.display_name.trim();
+        if !game.is_empty() {
+            let resolved_tag = if !tag.is_empty() {
+                tag
+            } else if let Some((_, d_tag)) = display.split_once('#') {
+                d_tag.trim()
+            } else {
+                ""
+            };
+            return Some((game, resolved_tag));
+        }
+        if !display.is_empty() {
+            let (d_game, d_tag) = display.split_once('#').unwrap_or((display, ""));
+            let d_game = d_game.trim();
+            if !d_game.is_empty() {
+                return Some((d_game, d_tag.trim()));
+            }
+        }
+        None
+    }
+}
+
+pub fn parse_name_service_entries(bytes: &[u8]) -> Result<Vec<NameServiceEntry>, RiotApiError> {
+    Ok(serde_json::from_slice(bytes)?)
+}
+
+/// Anonymous aggregate outcome of a `PUT /name-service/v2/players` batch.
+/// Contains only counts, a static failure category, and an optional HTTP status code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NameServiceBatchReport {
+    pub requested: usize,
+    pub returned: usize,
+    pub resolved: usize,
+    pub blank: usize,
+    pub missing: usize,
+    pub failed: usize,
+    pub incognito_requested: usize,
+    pub incognito_resolved: usize,
+    pub incognito_blank: usize,
+    pub incognito_missing: usize,
+    pub failure_category: Option<&'static str>,
+    pub status_code: Option<u16>,
+}
+
+/// Summarize a name-service batch outcome into anonymous aggregate counts without retaining
+/// any PUUIDs, Riot IDs, response bodies, or secrets.
+pub fn summarize_name_service_outcome(
+    requested_puuids: &[String],
+    privacy: &HashMap<String, Option<bool>>,
+    result: &Result<Vec<NameServiceEntry>, RiotApiError>,
+) -> NameServiceBatchReport {
+    let mut unique_keys: Vec<String> = Vec::with_capacity(requested_puuids.len());
+    let mut seen: HashSet<String> = HashSet::with_capacity(requested_puuids.len());
+    for puuid in requested_puuids {
+        let key = puuid.trim().to_ascii_lowercase();
+        if !key.is_empty() && seen.insert(key.clone()) {
+            unique_keys.push(key);
+        }
+    }
+
+    let mut report = NameServiceBatchReport {
+        requested: unique_keys.len(),
+        ..Default::default()
+    };
+
+    match result {
+        Ok(entries) => {
+            report.returned = entries.len();
+            report.status_code = Some(200);
+            let mut returned_has_name: HashMap<String, bool> =
+                HashMap::with_capacity(entries.len());
+            for entry in entries {
+                let key = entry.subject.trim().to_ascii_lowercase();
+                if key.is_empty() {
+                    continue;
+                }
+                let has_name = entry.resolved_name_parts().is_some();
+                returned_has_name
+                    .entry(key)
+                    .and_modify(|existing| *existing |= has_name)
+                    .or_insert(has_name);
+            }
+            for key in &unique_keys {
+                let is_incognito = privacy.get(key).copied().flatten() == Some(true);
+                if is_incognito {
+                    report.incognito_requested += 1;
+                }
+                match returned_has_name.get(key).copied() {
+                    Some(true) => {
+                        report.resolved += 1;
+                        if is_incognito {
+                            report.incognito_resolved += 1;
+                        }
+                    }
+                    Some(false) => {
+                        report.blank += 1;
+                        if is_incognito {
+                            report.incognito_blank += 1;
+                        }
+                    }
+                    None => {
+                        report.missing += 1;
+                        if is_incognito {
+                            report.incognito_missing += 1;
+                        }
+                    }
+                }
+            }
+        }
+        Err(err) => {
+            let info = err.safe_diagnostic_info();
+            report.failed = unique_keys.len();
+            report.failure_category = Some(info.category);
+            report.status_code = info.status_code;
+            for key in &unique_keys {
+                if privacy.get(key).copied().flatten() == Some(true) {
+                    report.incognito_requested += 1;
+                }
+            }
+        }
+    }
+
+    report
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -427,7 +637,7 @@ impl RemoteRiotClient {
         if puuids.len() <= 10 {
             let body = serde_json::to_string(puuids)?;
             let bytes = self.send_bytes(Method::PUT, &url, auth, Some(body)).await?;
-            return Ok(serde_json::from_slice(&bytes)?);
+            return parse_name_service_entries(&bytes);
         }
 
         let chunk_futs = puuids.chunks(10).map(|chunk| {
@@ -435,8 +645,7 @@ impl RemoteRiotClient {
             async move {
                 let body = serde_json::to_string(chunk)?;
                 let bytes = self.send_bytes(Method::PUT, url, auth, Some(body)).await?;
-                let entries: Vec<NameServiceEntry> = serde_json::from_slice(&bytes)?;
-                Ok::<Vec<NameServiceEntry>, RiotApiError>(entries)
+                parse_name_service_entries(&bytes)
             }
         });
         let chunk_results = try_join_all(chunk_futs).await?;
@@ -1764,5 +1973,97 @@ mod tests {
         assert_eq!(groups.get("p-1"), Some(&(1, 2)));
         assert_eq!(groups.get("p-2"), Some(&(1, 2)));
         assert_eq!(groups.get("p-3"), None);
+    }
+
+    #[test]
+    fn name_service_parsing_handles_nulls_camel_case_and_display_fallbacks() {
+        let raw = br#"[
+            {"Subject": "p-1", "DisplayName": "Alpha#EUW", "GameName": "Alpha", "TagLine": "EUW"},
+            {"subject": "p-2", "displayName": "Beta#NA1", "gameName": null, "tagLine": null},
+            {"Subject": "p-3", "DisplayName": "Gamma#KR", "GameName": "   ", "TagLine": ""},
+            {"Subject": "p-4", "DisplayName": "Delta#JP", "GameName": "Delta", "TagLine": ""},
+            {"Subject": "p-5", "DisplayName": null, "GameName": "", "TagLine": ""}
+        ]"#;
+        let entries = parse_name_service_entries(raw).unwrap();
+        assert_eq!(entries.len(), 5);
+        assert_eq!(entries[0].resolved_name_parts(), Some(("Alpha", "EUW")));
+        assert_eq!(entries[1].resolved_name_parts(), Some(("Beta", "NA1")));
+        assert_eq!(entries[2].resolved_name_parts(), Some(("Gamma", "KR")));
+        assert_eq!(entries[3].resolved_name_parts(), Some(("Delta", "JP")));
+        assert_eq!(entries[4].resolved_name_parts(), None);
+    }
+
+    #[test]
+    fn name_service_diagnostics_counts_success_blank_missing_and_failures() {
+        let requested = vec![
+            "P-1".to_string(),
+            "p-1".to_string(),
+            "p-2".to_string(),
+            "p-3".to_string(),
+            "p-4".to_string(),
+        ];
+        let privacy = HashMap::from([
+            ("p-1".to_string(), Some(false)),
+            ("p-2".to_string(), Some(true)),
+            ("p-3".to_string(), Some(true)),
+            ("p-4".to_string(), Some(false)),
+        ]);
+
+        let entries = vec![
+            NameServiceEntry {
+                subject: "p-1".into(),
+                display_name: "Alpha#EUW".into(),
+                game_name: "Alpha".into(),
+                tag_line: "EUW".into(),
+            },
+            NameServiceEntry {
+                subject: "p-2".into(),
+                display_name: String::new(),
+                game_name: String::new(),
+                tag_line: String::new(),
+            },
+            NameServiceEntry {
+                subject: "p-4".into(),
+                display_name: "   ".into(),
+                game_name: String::new(),
+                tag_line: String::new(),
+            },
+        ];
+        let ok_report = summarize_name_service_outcome(&requested, &privacy, &Ok(entries));
+        assert_eq!(ok_report.requested, 4);
+        assert_eq!(ok_report.returned, 3);
+        assert_eq!(ok_report.resolved, 1);
+        assert_eq!(ok_report.blank, 2);
+        assert_eq!(ok_report.missing, 1);
+        assert_eq!(ok_report.failed, 0);
+        assert_eq!(ok_report.incognito_requested, 2);
+        assert_eq!(ok_report.incognito_resolved, 0);
+        assert_eq!(ok_report.incognito_blank, 1);
+        assert_eq!(ok_report.incognito_missing, 1);
+        assert_eq!(ok_report.status_code, Some(200));
+        assert_eq!(ok_report.failure_category, None);
+
+        let err_report = summarize_name_service_outcome(
+            &requested,
+            &privacy,
+            &Err(RiotApiError::RateLimited(15)),
+        );
+        assert_eq!(err_report.requested, 4);
+        assert_eq!(err_report.failed, 4);
+        assert_eq!(err_report.resolved, 0);
+        assert_eq!(err_report.blank, 0);
+        assert_eq!(err_report.missing, 0);
+        assert_eq!(err_report.incognito_requested, 2);
+        assert_eq!(err_report.status_code, Some(429));
+        assert_eq!(err_report.failure_category, Some("rate_limited"));
+
+        let parse_err = serde_json::from_slice::<Vec<NameServiceEntry>>(b"not-json").unwrap_err();
+        let parse_info = RiotApiError::Json(parse_err).safe_diagnostic_info();
+        assert_eq!(parse_info.category, "parse_error");
+        assert_eq!(parse_info.status_code, None);
+
+        let srv_info = RiotApiError::Status(503).safe_diagnostic_info();
+        assert_eq!(srv_info.category, "server_error");
+        assert_eq!(srv_info.status_code, Some(503));
     }
 }
