@@ -70,6 +70,12 @@ try {
         $shots = New-Item -ItemType Directory -Force 'artifacts/dev'
         $capture = Join-Path $shots.FullName $Scene
     }
+    # Prune private OrbDev copies left behind by dead watcher sessions.
+    foreach ($stale in Get-ChildItem 'target/orb-dev' -Directory -ErrorAction SilentlyContinue) {
+        if ($stale.Name -match '^\d+$' -and [int]$stale.Name -ne $PID -and !(Get-Process -Id ([int]$stale.Name) -ErrorAction SilentlyContinue)) {
+            Remove-Item -LiteralPath $stale.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
     $dir = New-Item -ItemType Directory -Force "target/orb-dev/$PID"
     $exe = Join-Path $dir.FullName 'OrbDev.exe'
     do {

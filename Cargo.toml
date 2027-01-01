@@ -75,8 +75,9 @@ windows-sys = { version = "0.59", features = [
 tracing-appender = "0.2"
 
 # Anomaly Co dev memory & incremental discipline
+# debug = 0 keeps PDBs ~60 MB smaller per binary than line-tables-only; use `cargo build --config profile.dev.debug=1` when you need symbols.
 [profile.dev]
-debug = "line-tables-only"
+debug = 0
 codegen-units = 32
 
 [profile.dev.package."*"]
