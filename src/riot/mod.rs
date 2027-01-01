@@ -1183,14 +1183,7 @@ async fn run_service_loop(
     let (cfg_tx, mut cfg_rx) = mpsc::unbounded_channel::<()>();
     let _cfg_watcher = start_config_watcher(cfg_tx);
 
-    let mut inspection: Option<tokio::task::AbortHandle> = None;
-    let mut whisper_read: Option<tokio::task::AbortHandle> = None;
-    let mut friends_read: Option<tokio::task::AbortHandle> = None;
-    let mut friend_requests_read: Option<tokio::task::AbortHandle> = None;
-    let mut blocklist_read: Option<tokio::task::AbortHandle> = None;
-    let mut shop_read: Option<tokio::task::AbortHandle> = None;
-    let mut party_read: Option<tokio::task::AbortHandle> = None;
-    let mut penalties_read: Option<tokio::task::AbortHandle> = None;
+    let mut reads = SessionReadTasks::default();
     let mut session_tasks = tokio::task::JoinSet::<()>::new();
     let newest_history = Arc::new(AtomicU64::new(0));
     let newest_insights = Arc::new(AtomicU64::new(0));
@@ -1267,14 +1260,7 @@ async fn run_service_loop(
         if reset_session {
             session_gen = session_gen.wrapping_add(1);
             session_tasks.shutdown().await;
-            inspection = None;
-            whisper_read = None;
-            friends_read = None;
-            friend_requests_read = None;
-            blocklist_read = None;
-            shop_read = None;
-            party_read = None;
-            penalties_read = None;
+            reads.clear();
             shop_expiry_armed = false;
             active_local = None;
             active_auth = None;
@@ -1314,14 +1300,7 @@ async fn run_service_loop(
                     {
                         session_gen = session_gen.wrapping_add(1);
                         session_tasks.shutdown().await;
-                        inspection = None;
-                        whisper_read = None;
-                        friends_read = None;
-                        friend_requests_read = None;
-                        blocklist_read = None;
-                        shop_read = None;
-                        party_read = None;
-                        penalties_read = None;
+                        reads.clear();
                         shop_expiry_armed = false;
                         if dev_sync_logging_enabled() {
                             debug!(
@@ -1356,12 +1335,8 @@ async fn run_service_loop(
                     }
                     if !isolated
                         && account_manager_enabled
-                        && let Ok(raw) = platform::snapshot_riot_private_settings(Some(&puuid))
-                        && let Ok(blob) = platform::dpapi_protect(&raw)
+                        && refresh_saved_account_session(&storage, &puuid)
                         && let Ok(db) = storage.lock()
-                        && db
-                            .update_account_session_if_saved(&puuid, &blob, Utc::now().timestamp())
-                            .unwrap_or(false)
                         && let Ok(accts) = db.list_saved_accounts()
                     {
                         push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
@@ -1441,18 +1416,8 @@ async fn run_service_loop(
                         Some(&auth.self_puuid),
                     );
                     current_phase = initial_phase.clone();
-                    if !isolated
-                        && account_manager_enabled
-                        && let Ok(raw) =
-                            platform::snapshot_riot_private_settings(Some(&auth.self_puuid))
-                        && let Ok(blob) = platform::dpapi_protect(&raw)
-                        && let Ok(db) = storage.lock()
-                    {
-                        let _ = db.update_account_session_if_saved(
-                            &auth.self_puuid,
-                            &blob,
-                            Utc::now().timestamp(),
-                        );
+                    if !isolated && account_manager_enabled {
+                        refresh_saved_account_session(&storage, &auth.self_puuid);
                     }
                     if let Ok(mut db) = storage.lock()
                         && let Some((name, tag)) =
@@ -1554,35 +1519,21 @@ async fn run_service_loop(
                                         &storage,
                                         &local_parties,
                                     );
-                                    let match_id = snap.match_id.clone();
-                                    let roster = snap
-                                        .players
-                                        .iter()
-                                        .map(|p| (p.puuid.clone(), p.incognito))
-                                        .collect();
-                                    let team_roster: Vec<(String, TeamSide)> = snap
-                                        .players
-                                        .iter()
-                                        .map(|p| (p.puuid.clone(), p.team))
-                                        .collect();
-                                    let is_ffa = snap.is_ffa;
-                                    push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
-                                    enrich_players(
-                                        &mut session_tasks,
-                                        Arc::clone(&remote),
-                                        Arc::clone(&storage),
-                                        auth.clone(),
-                                        seasons.clone(),
-                                        match_id,
-                                        roster,
-                                        team_roster,
+                                    dispatch_live_snapshot(
+                                        snap,
                                         local_parties,
-                                        is_ffa,
-                                        track_renames,
-                                        mmr_cache.clone(),
-                                        rate_limiter.clone(),
-                                        Arc::clone(&events),
-                                        waker.clone(),
+                                        &mut session_tasks,
+                                        &EnrichContext {
+                                            remote: &remote,
+                                            storage: &storage,
+                                            auth: &auth,
+                                            seasons: &seasons,
+                                            track_renames,
+                                            mmr_cache: &mmr_cache,
+                                            rate_limiter: &rate_limiter,
+                                            events: &events,
+                                            waker: &waker,
+                                        },
                                     );
                                 }
                             }
@@ -1600,35 +1551,21 @@ async fn run_service_loop(
                                         &storage,
                                         &local_parties,
                                     );
-                                    let match_id = snap.match_id.clone();
-                                    let roster = snap
-                                        .players
-                                        .iter()
-                                        .map(|p| (p.puuid.clone(), p.incognito))
-                                        .collect();
-                                    let team_roster: Vec<(String, TeamSide)> = snap
-                                        .players
-                                        .iter()
-                                        .map(|p| (p.puuid.clone(), p.team))
-                                        .collect();
-                                    let is_ffa = snap.is_ffa;
-                                    push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
-                                    enrich_players(
-                                        &mut session_tasks,
-                                        Arc::clone(&remote),
-                                        Arc::clone(&storage),
-                                        auth.clone(),
-                                        seasons.clone(),
-                                        match_id,
-                                        roster,
-                                        team_roster,
+                                    dispatch_live_snapshot(
+                                        snap,
                                         local_parties,
-                                        is_ffa,
-                                        track_renames,
-                                        mmr_cache.clone(),
-                                        rate_limiter.clone(),
-                                        Arc::clone(&events),
-                                        waker.clone(),
+                                        &mut session_tasks,
+                                        &EnrichContext {
+                                            remote: &remote,
+                                            storage: &storage,
+                                            auth: &auth,
+                                            seasons: &seasons,
+                                            track_renames,
+                                            mmr_cache: &mmr_cache,
+                                            rate_limiter: &rate_limiter,
+                                            events: &events,
+                                            waker: &waker,
+                                        },
                                     );
                                 }
                             }
@@ -1663,21 +1600,11 @@ async fn run_service_loop(
                     let ws_lf = lockfile.clone();
                     let ws_events = Arc::clone(&events);
                     let ws_waker = waker.clone();
-                    let ws_remote = Arc::clone(&remote);
-                    let ws_seasons = seasons.clone();
                     let ws_storage = Arc::clone(&storage);
                     let ws_cap = dev_capture.clone();
                     session_tasks.spawn(async move {
                         run_local_ws_listener(
-                            ws_lf,
-                            ws_auth,
-                            ws_remote,
-                            ws_seasons,
-                            ws_storage,
-                            ws_cap,
-                            ws_events,
-                            ws_waker,
-                            track_renames,
+                            ws_lf, ws_auth, ws_storage, ws_cap, ws_events, ws_waker,
                         )
                         .await;
                     });
@@ -1884,7 +1811,7 @@ async fn run_service_loop(
                         );
                     }
                     RiotCommand::InspectPlayer { puuid, depth, start, generation } => {
-                        if let Some(task) = inspection.take() {
+                        if let Some(task) = reads.inspection.take() {
                             task.abort();
                         }
                         let Some(auth) = active_auth.clone() else {
@@ -1904,7 +1831,7 @@ async fn run_service_loop(
                         let waker_c = waker.clone();
                         let rate_limiter_c = rate_limiter.clone();
                         let match_deduper_c = match_deduper.clone();
-                        inspection = Some(session_tasks.spawn(async move {
+                        reads.inspection = Some(session_tasks.spawn(async move {
                             load_player_history_on_demand(
                                 remote_c,
                                 storage_c,
@@ -1921,7 +1848,7 @@ async fn run_service_loop(
                         }));
                     }
                     RiotCommand::CloseInspector => {
-                        if let Some(task) = inspection.take() {
+                        if let Some(task) = reads.inspection.take() {
                             task.abort();
                         }
                     }
@@ -1990,7 +1917,7 @@ async fn run_service_loop(
                                 }
                             }
                         });
-                        replace_task(&mut shop_read, handle, "shop");
+                        replace_task(&mut reads.shop, handle, "shop");
                     }
                     RiotCommand::LoadFriends => {
                         let cat_c = catalog.clone();
@@ -2046,7 +1973,7 @@ async fn run_service_loop(
                             }
                             push_event(&events_c, &waker_c, event);
                         });
-                        replace_task(&mut friends_read, handle, "friends");
+                        replace_task(&mut reads.friends, handle, "friends");
                     }
                     RiotCommand::LoadWhisper { cid } => {
                         let events_c = Arc::clone(&events);
@@ -2124,7 +2051,7 @@ async fn run_service_loop(
                             }
                             push_event(&events_c, &waker_c, event);
                         });
-                        replace_task(&mut whisper_read, handle, "whisper");
+                        replace_task(&mut reads.whisper, handle, "whisper");
                     }
                     RiotCommand::SendWhisper { cid, body } => {
                         let events_c = Arc::clone(&events);
@@ -2188,7 +2115,7 @@ async fn run_service_loop(
                             }
                             push_event(&events_c, &waker_c, event);
                         });
-                        replace_task(&mut blocklist_read, handle, "blocklist");
+                        replace_task(&mut reads.blocklist, handle, "blocklist");
                     }
                     RiotCommand::BlockPlayer { game_name, tag_line } => {
                         let cap = dev_capture.clone();
@@ -2408,7 +2335,7 @@ async fn run_service_loop(
                                 Err(_) => push_event(&ev, &wk, RiotEvent::PenaltiesFailed),
                             }
                         });
-                        replace_task(&mut penalties_read, handle, "penalties");
+                        replace_task(&mut reads.penalties, handle, "penalties");
                     }
                     RiotCommand::LoadFriendRequests => {
                         let ev = Arc::clone(&events);
@@ -2466,7 +2393,7 @@ async fn run_service_loop(
                                 }
                             }
                         });
-                        replace_task(&mut friend_requests_read, handle, "friend_requests");
+                        replace_task(&mut reads.friend_requests, handle, "friend_requests");
                     }
                     RiotCommand::SendFriendRequest {
                         game_name,
@@ -2613,7 +2540,7 @@ async fn run_service_loop(
                                 ),
                             }
                         });
-                        replace_task(&mut party_read, handle, "party");
+                        replace_task(&mut reads.party, handle, "party");
                     }
                     RiotCommand::SetPartyAccessibility {
                         party_id,
@@ -2621,89 +2548,49 @@ async fn run_service_loop(
                     } => {
                         let Some(auth) = active_auth.clone() else { continue };
                         let Some(remote) = get_remote(&mut remote_slot) else { continue };
-                        let ev = Arc::clone(&events);
-                        let wk = waker.clone();
-                        session_tasks.spawn(async move {
-                            match remote
-                                .set_party_accessibility(&auth, &party_id, accessibility)
-                                .await
-                            {
-                                Ok(mut party) => {
-                                    resolve_party_member_names(&remote, &auth, &mut party).await;
-                                    push_event(
-                                        &ev,
-                                        &wk,
-                                        RiotEvent::PartyLoaded {
-                                            puuid: auth.self_puuid,
-                                            party: Some(party),
-                                        },
-                                    );
-                                }
-                                Err(e) => push_event(
-                                    &ev,
-                                    &wk,
-                                    RiotEvent::PartyFailed {
-                                        error: format!("Couldn’t update party access ({e})"),
-                                    },
-                                ),
-                            }
-                        });
+                        spawn_party_mutation(
+                            &mut session_tasks,
+                            remote,
+                            auth,
+                            Arc::clone(&events),
+                            waker.clone(),
+                            "Couldn’t update party access",
+                            move |remote, auth| async move {
+                                remote
+                                    .set_party_accessibility(&auth, &party_id, accessibility)
+                                    .await
+                            },
+                        );
                     }
                     RiotCommand::GeneratePartyCode { party_id } => {
                         let Some(auth) = active_auth.clone() else { continue };
                         let Some(remote) = get_remote(&mut remote_slot) else { continue };
-                        let ev = Arc::clone(&events);
-                        let wk = waker.clone();
-                        session_tasks.spawn(async move {
-                            match remote.generate_party_code(&auth, &party_id).await {
-                                Ok(mut party) => {
-                                    resolve_party_member_names(&remote, &auth, &mut party).await;
-                                    push_event(
-                                        &ev,
-                                        &wk,
-                                        RiotEvent::PartyLoaded {
-                                            puuid: auth.self_puuid,
-                                            party: Some(party),
-                                        },
-                                    );
-                                }
-                                Err(e) => push_event(
-                                    &ev,
-                                    &wk,
-                                    RiotEvent::PartyFailed {
-                                        error: format!("Couldn’t generate party code ({e})"),
-                                    },
-                                ),
-                            }
-                        });
+                        spawn_party_mutation(
+                            &mut session_tasks,
+                            remote,
+                            auth,
+                            Arc::clone(&events),
+                            waker.clone(),
+                            "Couldn’t generate party code",
+                            move |remote, auth| async move {
+                                remote.generate_party_code(&auth, &party_id).await
+                            },
+                        );
                     }
                     RiotCommand::DisablePartyCode { party_id } => {
                         let Some(auth) = active_auth.clone() else { continue };
                         let Some(remote) = get_remote(&mut remote_slot) else { continue };
-                        let ev = Arc::clone(&events);
-                        let wk = waker.clone();
-                        session_tasks.spawn(async move {
-                            match remote.disable_party_code(&auth, &party_id).await {
-                                Ok(mut party) => {
-                                    resolve_party_member_names(&remote, &auth, &mut party).await;
-                                    push_event(
-                                        &ev,
-                                        &wk,
-                                        RiotEvent::PartyLoaded {
-                                            puuid: auth.self_puuid,
-                                            party: Some(party),
-                                        },
-                                    );
-                                }
-                                Err(e) => push_event(
-                                    &ev,
-                                    &wk,
-                                    RiotEvent::PartyFailed {
-                                        error: format!("Couldn’t disable party code ({e})"),
-                                    },
-                                ),
-                            }
-                        });
+                        spawn_party_mutation(
+                            &mut session_tasks,
+                            remote,
+                            auth,
+                            Arc::clone(&events),
+                            waker.clone(),
+                            "Couldn’t disable party code",
+                            move |remote, auth| async move {
+                                remote.disable_party_code(&auth, &party_id).await
+                            },
+                        );
                     }
                     RiotCommand::JoinPartyByCode { code } => {
                         let Some(auth) = active_auth.clone() else { continue };
@@ -2876,15 +2763,8 @@ async fn run_service_loop(
                         // Refresh the outgoing account's rotating refresh_token before overwriting YAML.
                         if let Some(outgoing) = last_active_puuid.as_deref()
                             && !outgoing.eq_ignore_ascii_case(&target_puuid)
-                            && let Ok(raw) = platform::snapshot_riot_private_settings(Some(outgoing))
-                            && let Ok(fresh_blob) = platform::dpapi_protect(&raw)
-                            && let Ok(db) = storage.lock()
                         {
-                            let _ = db.update_account_session_if_saved(
-                                outgoing,
-                                &fresh_blob,
-                                Utc::now().timestamp(),
-                            );
+                            refresh_saved_account_session(&storage, outgoing);
                         }
                         let blob_opt = storage
                             .lock()
@@ -2918,16 +2798,8 @@ async fn run_service_loop(
                     RiotCommand::AddAccount => {
                         // Refresh the current account's token before clearing the local YAML so
                         // the user never has to click Sign Out in Riot Client.
-                        if let Some(outgoing) = last_active_puuid.as_deref()
-                            && let Ok(raw) = platform::snapshot_riot_private_settings(Some(outgoing))
-                            && let Ok(fresh_blob) = platform::dpapi_protect(&raw)
-                            && let Ok(db) = storage.lock()
-                        {
-                            let _ = db.update_account_session_if_saved(
-                                outgoing,
-                                &fresh_blob,
-                                Utc::now().timestamp(),
-                            );
+                        if let Some(outgoing) = last_active_puuid.as_deref() {
+                            refresh_saved_account_session(&storage, outgoing);
                         }
                         last_active_puuid = None;
                         pending_switch = None;
@@ -3258,18 +3130,7 @@ async fn run_service_loop(
                     if !isolated && account_manager_enabled {
                         let fp = platform::riot_private_settings_fingerprint();
                         if fp.is_some() && fp != last_private_settings_fp {
-                            if let Ok(raw) =
-                                platform::snapshot_riot_private_settings(Some(&auth.self_puuid))
-                                && let Ok(blob) = platform::dpapi_protect(&raw)
-                                && let Ok(db) = storage.lock()
-                                && db
-                                    .update_account_session_if_saved(
-                                        &auth.self_puuid,
-                                        &blob,
-                                        Utc::now().timestamp(),
-                                    )
-                                    .unwrap_or(false)
-                            {
+                            if refresh_saved_account_session(&storage, &auth.self_puuid) {
                                 debug!("captured rotated Riot Client session token");
                             }
                             last_private_settings_fp = fp;
@@ -3305,27 +3166,21 @@ async fn run_service_loop(
                                             }
                                             let local_parties = fetch_local_party_map(local).await;
                                             let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &mmr_cache, &storage, &local_parties);
-                                            let match_id = snap.match_id.clone();
-                                            let roster = snap.players.iter().map(|p| (p.puuid.clone(), p.incognito)).collect();
-                                            let team_roster: Vec<(String, TeamSide)> = snap.players.iter().map(|p| (p.puuid.clone(), p.team)).collect();
-                                            let is_ffa = snap.is_ffa;
-                                            push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
-                                            enrich_players(
-                                                &mut session_tasks,
-                                                Arc::clone(&remote),
-                                                Arc::clone(&storage),
-                                                auth.clone(),
-                                                seasons.clone(),
-                                                match_id,
-                                                roster,
-                                                team_roster,
+                                            dispatch_live_snapshot(
+                                                snap,
                                                 local_parties,
-                                                is_ffa,
-                                                track_renames,
-                                                mmr_cache.clone(),
-                                                rate_limiter.clone(),
-                                                Arc::clone(&events),
-                                                waker.clone(),
+                                                &mut session_tasks,
+                                                &EnrichContext {
+                                                    remote: &remote,
+                                                    storage: &storage,
+                                                    auth,
+                                                    seasons: &seasons,
+                                                    track_renames,
+                                                    mmr_cache: &mmr_cache,
+                                                    rate_limiter: &rate_limiter,
+                                                    events: &events,
+                                                    waker: &waker,
+                                                },
                                             );
                                         }
                                     }
@@ -3352,27 +3207,21 @@ async fn run_service_loop(
                                         if let Ok(cg) = remote.get_coregame_match(auth, &mid).await {
                                             let local_parties = fetch_local_party_map(local).await;
                                             let snap = build_coregame_snapshot(&cg, &auth.self_puuid, &last_queue_id, &mmr_cache, &storage, &local_parties);
-                                            let match_id = snap.match_id.clone();
-                                            let roster = snap.players.iter().map(|p| (p.puuid.clone(), p.incognito)).collect();
-                                            let team_roster: Vec<(String, TeamSide)> = snap.players.iter().map(|p| (p.puuid.clone(), p.team)).collect();
-                                            let is_ffa = snap.is_ffa;
-                                            push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
-                                            enrich_players(
-                                                &mut session_tasks,
-                                                Arc::clone(&remote),
-                                                Arc::clone(&storage),
-                                                auth.clone(),
-                                                seasons.clone(),
-                                                match_id,
-                                                roster,
-                                                team_roster,
+                                            dispatch_live_snapshot(
+                                                snap,
                                                 local_parties,
-                                                is_ffa,
-                                                track_renames,
-                                                mmr_cache.clone(),
-                                                rate_limiter.clone(),
-                                                Arc::clone(&events),
-                                                waker.clone(),
+                                                &mut session_tasks,
+                                                &EnrichContext {
+                                                    remote: &remote,
+                                                    storage: &storage,
+                                                    auth,
+                                                    seasons: &seasons,
+                                                    track_renames,
+                                                    mmr_cache: &mmr_cache,
+                                                    rate_limiter: &rate_limiter,
+                                                    events: &events,
+                                                    waker: &waker,
+                                                },
                                             );
                                         }
                                     }
@@ -3596,17 +3445,168 @@ async fn bootstrap_session(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Default)]
+struct SessionReadTasks {
+    inspection: Option<tokio::task::AbortHandle>,
+    whisper: Option<tokio::task::AbortHandle>,
+    friends: Option<tokio::task::AbortHandle>,
+    friend_requests: Option<tokio::task::AbortHandle>,
+    blocklist: Option<tokio::task::AbortHandle>,
+    shop: Option<tokio::task::AbortHandle>,
+    party: Option<tokio::task::AbortHandle>,
+    penalties: Option<tokio::task::AbortHandle>,
+}
+
+impl SessionReadTasks {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+fn refresh_saved_account_session(storage: &Arc<Mutex<Storage>>, puuid: &str) -> bool {
+    platform::snapshot_riot_private_settings(Some(puuid))
+        .ok()
+        .and_then(|raw| platform::dpapi_protect(&raw).ok())
+        .and_then(|blob| {
+            storage
+                .lock()
+                .ok()?
+                .update_account_session_if_saved(puuid, &blob, Utc::now().timestamp())
+                .ok()
+        })
+        .unwrap_or(false)
+}
+
+struct EnrichContext<'a> {
+    remote: &'a Arc<RemoteRiotClient>,
+    storage: &'a Arc<Mutex<Storage>>,
+    auth: &'a RiotSessionAuth,
+    seasons: &'a SeasonMetadata,
+    track_renames: bool,
+    mmr_cache: &'a MmrTtlCache,
+    rate_limiter: &'a SharedRateLimiter,
+    events: &'a Arc<Mutex<Vec<RiotEvent>>>,
+    waker: &'a rune::Waker,
+}
+
+fn dispatch_live_snapshot(
+    snap: LiveMatchSnapshot,
+    local_parties: HashMap<String, String>,
+    session_tasks: &mut tokio::task::JoinSet<()>,
+    ctx: &EnrichContext<'_>,
+) {
+    let match_id = snap.match_id.clone();
+    let roster = snap
+        .players
+        .iter()
+        .map(|p| (p.puuid.clone(), p.incognito))
+        .collect();
+    let team_roster: Vec<(String, TeamSide)> = snap
+        .players
+        .iter()
+        .map(|p| (p.puuid.clone(), p.team))
+        .collect();
+    let is_ffa = snap.is_ffa;
+    push_event(ctx.events, ctx.waker, RiotEvent::MatchUpdated(snap));
+    enrich_players(
+        session_tasks,
+        Arc::clone(ctx.remote),
+        Arc::clone(ctx.storage),
+        ctx.auth.clone(),
+        ctx.seasons.clone(),
+        match_id,
+        roster,
+        team_roster,
+        local_parties,
+        is_ffa,
+        ctx.track_renames,
+        ctx.mmr_cache.clone(),
+        ctx.rate_limiter.clone(),
+        Arc::clone(ctx.events),
+        ctx.waker.clone(),
+    );
+}
+
+fn spawn_party_mutation<F, Fut>(
+    session_tasks: &mut tokio::task::JoinSet<()>,
+    remote: Arc<RemoteRiotClient>,
+    auth: RiotSessionAuth,
+    events: Arc<Mutex<Vec<RiotEvent>>>,
+    waker: rune::Waker,
+    err_prefix: &'static str,
+    op: F,
+) where
+    F: FnOnce(Arc<RemoteRiotClient>, RiotSessionAuth) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<crate::models::PartyState, RiotApiError>> + Send,
+{
+    session_tasks.spawn(async move {
+        match op(Arc::clone(&remote), auth.clone()).await {
+            Ok(mut party) => {
+                resolve_party_member_names(&remote, &auth, &mut party).await;
+                push_event(
+                    &events,
+                    &waker,
+                    RiotEvent::PartyLoaded {
+                        puuid: auth.self_puuid,
+                        party: Some(party),
+                    },
+                );
+            }
+            Err(e) => push_event(
+                &events,
+                &waker,
+                RiotEvent::PartyFailed {
+                    error: format!("{err_prefix} ({e})"),
+                },
+            ),
+        }
+    });
+}
+
+async fn run_pd_with_retry<T, F, Fut>(
+    rate_limiter: &SharedRateLimiter,
+    events: &Arc<Mutex<Vec<RiotEvent>>>,
+    waker: &rune::Waker,
+    check_initial_cooldown: bool,
+    mut op: F,
+) -> Option<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, RiotApiError>>,
+{
+    let mut attempt = 0_u32;
+    loop {
+        if check_initial_cooldown && let Some(wait) = rate_limiter.remaining_secs() {
+            push_event(events, waker, RiotEvent::RateLimitNotice(Some(wait)));
+            rate_limiter.wait_until_clear().await;
+            push_event(events, waker, RiotEvent::RateLimitNotice(None));
+        }
+        rate_limiter.pace_request(PD_MIN_REQUEST_GAP_MS).await;
+        match op().await {
+            Ok(val) => return Some(val),
+            Err(RiotApiError::RateLimited(secs)) if attempt < 2 => {
+                attempt += 1;
+                let wait = rate_limiter.record_429(secs);
+                push_event(events, waker, RiotEvent::RateLimitNotice(Some(wait)));
+                rate_limiter.wait_until_clear().await;
+                push_event(events, waker, RiotEvent::RateLimitNotice(None));
+            }
+            Err(RiotApiError::RateLimited(secs)) => {
+                rate_limiter.record_429(secs);
+                return None;
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
 async fn run_local_ws_listener(
     lockfile: LockfileData,
     auth: RiotSessionAuth,
-    remote: Arc<RemoteRiotClient>,
-    seasons: SeasonMetadata,
     storage: Arc<Mutex<Storage>>,
     dev_capture: DevCaptureSink,
     events: Arc<Mutex<Vec<RiotEvent>>>,
     waker: rune::Waker,
-    track_renames: bool,
 ) {
     let mut backoff = Duration::from_secs(2);
     let mut connected_once = false;
@@ -3752,7 +3752,6 @@ async fn run_local_ws_listener(
                     push_event(&events, &waker, RiotEvent::WhisperMessageReceived(mapped));
                 }
             }
-            let _ = (&remote, &seasons, track_renames);
         }
 
         dev_capture.record_disconnect(CaptureDisconnectReason::WebsocketClosed);
@@ -4323,25 +4322,10 @@ fn enrich_players(
             let events = Arc::clone(&events);
             let waker = waker.clone();
             async move {
-                let mut attempt = 0_u32;
-                let entries_opt = loop {
-                    rate_limiter.pace_request(PD_MIN_REQUEST_GAP_MS).await;
-                    match remote.batch_name_service(&auth, &puuids).await {
-                        Ok(entries) => break Some(entries),
-                        Err(RiotApiError::RateLimited(secs)) if attempt < 2 => {
-                            attempt += 1;
-                            let wait = rate_limiter.record_429(secs);
-                            push_event(&events, &waker, RiotEvent::RateLimitNotice(Some(wait)));
-                            rate_limiter.wait_until_clear().await;
-                            push_event(&events, &waker, RiotEvent::RateLimitNotice(None));
-                        }
-                        Err(RiotApiError::RateLimited(secs)) => {
-                            rate_limiter.record_429(secs);
-                            break None;
-                        }
-                        Err(_) => break None,
-                    }
-                };
+                let entries_opt = run_pd_with_retry(&rate_limiter, &events, &waker, false, || {
+                    remote.batch_name_service(&auth, &puuids)
+                })
+                .await;
                 if let Some(entries) = entries_opt {
                     let resolved_records = storage
                         .lock()
@@ -4396,70 +4380,35 @@ fn enrich_players(
                         let events = Arc::clone(&events);
                         let waker = waker.clone();
                         async move {
-                            let mut attempt = 0_u32;
-                            loop {
-                                if let Some(wait) = rate_limiter.remaining_secs() {
-                                    push_event(
-                                        &events,
-                                        &waker,
-                                        RiotEvent::RateLimitNotice(Some(wait)),
+                            let (current, peak) = match run_pd_with_retry(
+                                &rate_limiter,
+                                &events,
+                                &waker,
+                                true,
+                                || remote.get_player_ranks(&auth, &puuid, &seasons),
+                            )
+                            .await
+                            {
+                                Some(ranks) => {
+                                    mmr_cache.insert(
+                                        &puuid,
+                                        ranks.current.clone(),
+                                        ranks.peak.clone(),
                                     );
-                                    rate_limiter.wait_until_clear().await;
-                                    push_event(&events, &waker, RiotEvent::RateLimitNotice(None));
+                                    (ranks.current, ranks.peak)
                                 }
-                                rate_limiter.pace_request(PD_MIN_REQUEST_GAP_MS).await;
-                                match remote.get_player_ranks(&auth, &puuid, &seasons).await {
-                                    Ok(ranks) => {
-                                        mmr_cache.insert(
-                                            &puuid,
-                                            ranks.current.clone(),
-                                            ranks.peak.clone(),
-                                        );
-                                        push_event(
-                                            &events,
-                                            &waker,
-                                            RiotEvent::PlayerRankLoaded {
-                                                match_id: match_id.clone(),
-                                                puuid,
-                                                current: ranks.current,
-                                                peak: ranks.peak,
-                                            },
-                                        );
-                                        break;
-                                    }
-                                    Err(RiotApiError::RateLimited(secs)) if attempt < 2 => {
-                                        attempt += 1;
-                                        let wait = rate_limiter.record_429(secs);
-                                        push_event(
-                                            &events,
-                                            &waker,
-                                            RiotEvent::RateLimitNotice(Some(wait)),
-                                        );
-                                        rate_limiter.wait_until_clear().await;
-                                        push_event(
-                                            &events,
-                                            &waker,
-                                            RiotEvent::RateLimitNotice(None),
-                                        );
-                                    }
-                                    Err(err) => {
-                                        if let RiotApiError::RateLimited(secs) = err {
-                                            rate_limiter.record_429(secs);
-                                        }
-                                        push_event(
-                                            &events,
-                                            &waker,
-                                            RiotEvent::PlayerRankLoaded {
-                                                match_id: match_id.clone(),
-                                                puuid,
-                                                current: None,
-                                                peak: None,
-                                            },
-                                        );
-                                        break;
-                                    }
-                                }
-                            }
+                                None => (None, None),
+                            };
+                            push_event(
+                                &events,
+                                &waker,
+                                RiotEvent::PlayerRankLoaded {
+                                    match_id,
+                                    puuid,
+                                    current,
+                                    peak,
+                                },
+                            );
                         }
                     })
                     .buffer_unordered(HTTP2_CONCURRENCY_LIMIT);
@@ -5265,53 +5214,23 @@ async fn load_player_history_on_demand(
                             guard.complete(Some(Arc::clone(&arc)));
                             Some(arc)
                         } else {
-                            let mut attempts = 0_u32;
-                            let fetched = loop {
-                                if let Some(wait) = rate_limiter.remaining_secs() {
-                                    push_event(
-                                        &events,
-                                        &waker,
-                                        RiotEvent::RateLimitNotice(Some(wait)),
-                                    );
-                                    rate_limiter.wait_until_clear().await;
-                                    push_event(&events, &waker, RiotEvent::RateLimitNotice(None));
-                                }
-                                rate_limiter.pace_request(PD_MIN_REQUEST_GAP_MS).await;
-                                match remote.get_match_details_raw(&auth, &match_id).await {
-                                    Ok(bytes) => {
-                                        if let Ok(db) = storage.lock() {
-                                            let _ = db.put_match_payload(
-                                                &match_id,
-                                                &queue_id,
-                                                start_ms / 1000,
-                                                &bytes,
-                                                Utc::now().timestamp(),
-                                            );
-                                        }
-                                        break Some(Arc::new(bytes));
-                                    }
-                                    Err(RiotApiError::RateLimited(secs)) if attempts < 2 => {
-                                        attempts += 1;
-                                        let wait = rate_limiter.record_429(secs);
-                                        push_event(
-                                            &events,
-                                            &waker,
-                                            RiotEvent::RateLimitNotice(Some(wait)),
-                                        );
-                                        rate_limiter.wait_until_clear().await;
-                                        push_event(
-                                            &events,
-                                            &waker,
-                                            RiotEvent::RateLimitNotice(None),
+                            let fetched =
+                                run_pd_with_retry(&rate_limiter, &events, &waker, true, || {
+                                    remote.get_match_details_raw(&auth, &match_id)
+                                })
+                                .await
+                                .map(|bytes| {
+                                    if let Ok(db) = storage.lock() {
+                                        let _ = db.put_match_payload(
+                                            &match_id,
+                                            &queue_id,
+                                            start_ms / 1000,
+                                            &bytes,
+                                            Utc::now().timestamp(),
                                         );
                                     }
-                                    Err(RiotApiError::RateLimited(secs)) => {
-                                        rate_limiter.record_429(secs);
-                                        break None;
-                                    }
-                                    Err(_) => break None,
-                                }
-                            };
+                                    Arc::new(bytes)
+                                });
                             guard.complete(fetched.clone());
                             fetched
                         }
