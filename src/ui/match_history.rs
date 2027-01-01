@@ -16,6 +16,7 @@ use crate::models::{
     MatchOutcome, ParticipantRole, ProjectedIdentity, RecordedMatch, RecordedMatchPlayer, TeamSide,
     compute_party_groups,
 };
+use crate::ui::live_preview::{apply_preview_button, clear_box_button, live_chip, understood_card};
 use crate::ui::state::{AppState, HistoryFilterFacet, HistoryFilterStep, Route};
 use crate::ui::theme::{
     DensityMetrics, agent_portrait, blue_team, party_badge, rank_icon, red_team, selected_row_bg,
@@ -233,20 +234,31 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         srow = srow.child(text(heading).font(ui_style(k, 11.5)).color(k.c.text_faint));
         for (idx, sug) in suggestions.into_iter().enumerate() {
             let query_to_apply = sug.query.clone();
+            let query_on_key = query_to_apply.clone();
             srow = srow.child(
                 row()
                     .key(format!("history-sug-{idx}"))
-                    .h(24.0)
+                    .h(26.0)
                     .px(9.0)
                     .radius(k.radius.md)
                     .fill(k.c.layer_01)
-                    .border(0.5, k.c.border_muted)
+                    .border(0.5, k.c.border_base)
                     .center_y()
-                    .hover(k.c.hover)
+                    .focusable(true)
+                    .hover(k.c.layer_02)
                     .help(sug.category)
                     .on_press(move |s: &mut AppState| {
-                        s.history_search_edit = TextEdit::new(query_to_apply.clone());
+                        s.history_search_edit.replace_text(query_to_apply.clone());
                         s.commit_history_search_bar();
+                    })
+                    .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
+                        if ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " ") {
+                            s.history_search_edit.replace_text(query_on_key.clone());
+                            s.commit_history_search_bar();
+                            true
+                        } else {
+                            false
+                        }
                     })
                     .child(
                         text(sug.label)
@@ -258,14 +270,140 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         Some(srow)
     };
 
-    let chips_row = if s.history_rules.is_empty() {
+    let live_preview = if !s.history_search_edit.text.trim().is_empty() {
+        let (live_sort, remainder) = crate::filter::parse_history_sort(&s.history_search_edit.text);
+        let (live_rules, live_text) = crate::filter::parse_query_bar(&remainder, &s.catalog);
+        if live_sort.is_some() || !live_rules.is_empty() || !live_text.trim().is_empty() {
+            let only_plain_text = live_rules.is_empty() && live_sort.is_none();
+            let mut chips = Vec::new();
+            for (idx, rule) in live_rules.iter().enumerate() {
+                let summary = live_rule_summary(rule);
+                if crate::filter::strip_history_rule(&s.history_search_edit.text, idx, &s.catalog)
+                    .is_some()
+                {
+                    chips.push(live_chip(
+                        format!("history-live-rule-{idx}"),
+                        String::new(),
+                        summary,
+                        k.c.info.fg,
+                        k.c.info.fg,
+                        k.c.info.bg,
+                        k.c.info.border,
+                        "Remove this filter from the search bar",
+                        move |s: &mut AppState| s.remove_live_history_rule(idx),
+                        k,
+                    ));
+                } else {
+                    chips.push(
+                        row()
+                            .key(format!("history-live-static-{idx}"))
+                            .h(26.0)
+                            .px(9.0)
+                            .radius(k.radius.md)
+                            .fill(k.c.info.bg)
+                            .border(0.5, k.c.info.border)
+                            .center_y()
+                            .child(
+                                text(summary)
+                                    .font(ui_medium_style(k, 11.5))
+                                    .color(k.c.info.fg),
+                            ),
+                    );
+                }
+            }
+            if let Some(sort) = live_sort {
+                chips.push(live_chip(
+                    "history-live-sort".to_string(),
+                    "Sort: ".to_string(),
+                    sort.label().to_string(),
+                    k.c.text_accent,
+                    k.c.text_accent,
+                    k.c.layer_02,
+                    k.c.border_base,
+                    "Remove this sort phrase from the search bar",
+                    |s: &mut AppState| s.remove_live_history_sort(),
+                    k,
+                ));
+            }
+            if !live_text.trim().is_empty() {
+                let prefix = if only_plain_text {
+                    "Text search: "
+                } else {
+                    "Also matching text: "
+                };
+                let help = if only_plain_text {
+                    "Clear plain text search (matched against player names, map, and server)"
+                } else {
+                    "Ignore this unrecognized text and keep your structured filters"
+                };
+                chips.push(live_chip(
+                    "history-live-leftover".to_string(),
+                    prefix.to_string(),
+                    format!("\"{}\"", live_text.trim()),
+                    k.c.text_muted,
+                    k.c.text_base,
+                    k.c.layer_02,
+                    k.c.border_base,
+                    help,
+                    |s: &mut AppState| s.drop_history_quick_text(),
+                    k,
+                ));
+            }
+
+            let hint = if only_plain_text {
+                "Matched against player names, map, or server · click a chip to remove"
+            } else {
+                "Live preview · click a chip to remove · Enter to apply"
+            };
+            Some(understood_card(
+                hint,
+                vec![
+                    apply_preview_button(k),
+                    clear_box_button(
+                        "history-live-clear",
+                        "Clear search text",
+                        AppState::clear_history_search_text,
+                        k,
+                    ),
+                ],
+                chips,
+                k,
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let has_live_preview = live_preview.is_some();
+    let chips_row = if s.history_rules.is_empty() && live_preview.is_none() {
         None
     } else {
-        let mut wrap = row().flex_wrap().gap(6.0).center_y();
-        for (idx, rule) in s.history_rules.iter().enumerate() {
-            wrap = wrap.child(filter_chip(idx, rule, k));
+        let mut col_chips = col().gap(6.0);
+        if !s.history_rules.is_empty() {
+            let mut wrap = row()
+                .key("history-active-chips-row")
+                .flex_wrap()
+                .gap(6.0)
+                .center_y();
+            if has_live_preview {
+                wrap = wrap.child(
+                    text("Active filters:")
+                        .key("history-active-filters-label")
+                        .font(ui_style(k, 11.5))
+                        .color(k.c.text_faint),
+                );
+            }
+            for (idx, rule) in s.history_rules.iter().enumerate() {
+                wrap = wrap.child(filter_chip(idx, rule, k));
+            }
+            col_chips = col_chips.child(wrap);
         }
-        Some(wrap)
+        if let Some(preview) = live_preview {
+            col_chips = col_chips.child(preview);
+        }
+        Some(col_chips)
     };
 
     let list_body = if s.recorded_matches.is_empty() && filtered.is_empty() {
@@ -281,41 +419,73 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             )
     } else if filtered.is_empty() {
         let relax = s.history_relax.filter(|i| *i < s.history_rules.len());
+        let query = s.active_history_query();
+        let leftover = query.quick_text.trim().to_string();
+        let can_drop_leftover = !leftover.is_empty() && !query.rules.is_empty();
+
+        let message = if relax.is_some() {
+            "No matches meet all filters. Removing this condition restores results.".to_string()
+        } else if can_drop_leftover {
+            let base = format!("No matches for your filters with \"{leftover}\" added.");
+            if s.settings.streamer_mode {
+                format!("{base} Hidden player names are excluded.")
+            } else {
+                base
+            }
+        } else {
+            empty_reason(s)
+        };
+
+        let mut actions = row().gap(8.0).center_y();
+        if let Some(idx) = relax {
+            actions = actions.child(
+                Button::new(format!("Remove {}", s.history_rules[idx].field_label()))
+                    .variant(ButtonVariant::Outline)
+                    .on_press(move |s: &mut AppState| s.remove_history_rule(idx))
+                    .build(k)
+                    .key("history-empty-relax"),
+            );
+        }
+        actions = actions.child(
+            Button::new("Clear filters")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut AppState| s.clear_history_filters())
+                .build(k)
+                .key("history-empty-clear"),
+        );
+        if can_drop_leftover {
+            let short = if leftover.chars().count() > 22 {
+                format!("{}…", leftover.chars().take(20).collect::<String>())
+            } else {
+                leftover.clone()
+            };
+            actions = actions.child(
+                Button::new(format!("Ignore \"{short}\""))
+                    .variant(ButtonVariant::Neutral)
+                    .help("Drop the extra plain text and search with your structured filters only")
+                    .on_press(|s: &mut AppState| s.drop_history_quick_text())
+                    .build(k)
+                    .key("history-ignore-leftover"),
+            );
+        }
+
         row()
             .fill(k.c.layer_01)
             .border(0.5, k.c.border_muted)
             .radius(k.radius.lg)
             .padding(m.page_inset)
+            .gap(12.0)
             .justify_between()
             .center_y()
             .child(
-                text(if relax.is_some() {
-                    "No matches meet all filters. Removing this condition restores results.".into()
-                } else {
-                    empty_reason(s)
-                })
-                .wrap()
-                .min_w(0.)
-                .shrink()
-                .font(ui_style(k, 13.0))
-                .color(k.c.text_muted),
+                text(message)
+                    .wrap()
+                    .min_w(0.)
+                    .shrink()
+                    .font(ui_style(k, 13.0))
+                    .color(k.c.text_muted),
             )
-            .child(
-                Button::new(
-                    relax
-                        .map(|idx| format!("Remove {}", s.history_rules[idx].field_label()))
-                        .unwrap_or_else(|| "Clear filters".into()),
-                )
-                .variant(ButtonVariant::Ghost)
-                .on_press(move |s: &mut AppState| {
-                    if let Some(idx) = relax {
-                        s.remove_history_rule(idx)
-                    } else {
-                        s.clear_history_filters()
-                    }
-                })
-                .build(k),
-            )
+            .child(actions)
     } else {
         let now_ts = Utc::now().timestamp();
         let mut card = col()
@@ -1050,6 +1220,31 @@ fn empty_reason(s: &AppState) -> String {
     "No matches found.".into()
 }
 
+/// Compact, human-readable summary for a live natural-language filter chip.
+fn live_rule_summary(rule: &FilterRule) -> String {
+    let field = rule.field_label();
+    let op = rule.op_label();
+    let val = rule.value_summary();
+    if matches!(rule, FilterRule::DecidedTeamOnly) {
+        return val;
+    }
+    if matches!(rule, FilterRule::Overtime(_)) {
+        return if matches!(rule, FilterRule::Overtime(true)) {
+            "Overtime games".to_string()
+        } else {
+            "No overtime games".to_string()
+        };
+    }
+    if matches!(rule, FilterRule::Date(_)) {
+        return format!("{field}: {val}");
+    }
+    if op == "is" {
+        format!("{field}: {val}")
+    } else {
+        format!("{field} {op} {val}")
+    }
+}
+
 fn rule_facet(rule: &FilterRule) -> Option<HistoryFilterFacet> {
     use HistoryFilterFacet as F;
     Some(match rule {
@@ -1075,6 +1270,12 @@ fn rule_facet(rule: &FilterRule) -> Option<HistoryFilterFacet> {
             NumericMetric::Assists => F::Assists,
             NumericMetric::Rr => F::Rr,
             NumericMetric::ScoreDiff => F::ScoreDiff,
+            NumericMetric::Acs
+            | NumericMetric::HsPct
+            | NumericMetric::Adr
+            | NumericMetric::FirstBloods
+            | NumericMetric::Aces
+            | NumericMetric::DurationMins => return None,
         },
         FilterRule::Overtime(_) => F::Overtime,
         FilterRule::DecidedTeamOnly => return None,
@@ -1084,7 +1285,7 @@ fn rule_facet(rule: &FilterRule) -> Option<HistoryFilterFacet> {
 fn filter_chip(idx: usize, rule: &FilterRule, k: &Kit) -> El {
     let facet = rule_facet(rule);
     let mut value = el()
-        .px(8.)
+        .px(8.0)
         .h_full()
         .center_y()
         .key(format!("history-value-{idx}"));
@@ -1115,16 +1316,16 @@ fn filter_chip(idx: usize, rule: &FilterRule, k: &Kit) -> El {
         .clip_rounded(k.radius.md)
         .center_y()
         .child(
-            el().px(8.0).h_full().center_y().child(
+            el().px(9.0).h_full().center_y().child(
                 text(rule.field_label())
-                    .font(ui_style(k, 12.0))
+                    .font(ui_style(k, 11.0))
                     .color(k.c.text_muted),
             ),
         )
         .child(el().w(0.5).h_full().fill(k.c.border_muted))
         .child(
             row()
-                .px(6.0)
+                .px(5.0)
                 .h_full()
                 .center_y()
                 .hover(k.c.hover)
@@ -1132,7 +1333,7 @@ fn filter_chip(idx: usize, rule: &FilterRule, k: &Kit) -> El {
                 .on_press(move |s: &mut AppState| s.toggle_history_rule_op(idx))
                 .child(
                     text(rule.op_label())
-                        .font(ui_style(k, 12.0))
+                        .font(ui_style(k, 11.5))
                         .color(k.c.text_accent),
                 ),
         )
@@ -1142,7 +1343,7 @@ fn filter_chip(idx: usize, rule: &FilterRule, k: &Kit) -> El {
                 text(rule.value_summary())
                     .max_w(200.0)
                     .truncate()
-                    .font(ui_medium_style(k, 12.0))
+                    .font(ui_medium_style(k, 11.5))
                     .color(k.c.text_base),
             ),
         )

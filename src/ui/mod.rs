@@ -1,10 +1,12 @@
 pub mod accounts;
 pub mod blocklist;
+pub mod chat;
 pub mod directories;
 mod external_links;
 pub mod friends;
 pub mod inspector;
 pub mod live_match;
+mod live_preview;
 pub mod match_history;
 pub mod settings;
 pub mod shop;
@@ -22,6 +24,7 @@ use rune_theme_opencode::icons as oc_icons;
 use crate::models::{GamePhase, MatchOutcome, WindowMaterial};
 use crate::ui::accounts::view_accounts;
 use crate::ui::blocklist::view_blocklist;
+use crate::ui::chat::view_chat_archive;
 use crate::ui::directories::{view_dodge_list, view_players_history};
 use crate::ui::friends::{view_friends, view_whisper_panel};
 use crate::ui::inspector::view_inspector;
@@ -266,6 +269,7 @@ fn handle_ctrl_f(s: &mut AppState, tx: &mut Tx) -> bool {
             }
             "search-blocklist"
         }
+        Route::Chat => "search-chat",
         _ => return false,
     };
     tx.focus_in_and_reveal(key, "input", true);
@@ -355,6 +359,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         Route::Shop => view_shop(s, k, m),
         Route::Friends => view_friends(s, k, m),
         Route::Blocklist => view_blocklist(s, k, m),
+        Route::Chat if s.settings.chat_enabled => view_chat_archive(s, k, m),
+        Route::Chat => view_live_match(s, k, m),
         Route::Accounts if s.settings.account_manager_enabled => view_accounts(s, k, m),
         Route::Accounts => view_live_match(s, k, m),
         Route::Settings => view_settings(s, k, m),
@@ -608,6 +614,7 @@ fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
         Route::Shop => "Shop",
         Route::Friends => "Friends",
         Route::Blocklist => "Blocklist",
+        Route::Chat => "Chat Archive",
         Route::Accounts => "Accounts",
         Route::Settings => "Settings",
     };
@@ -737,6 +744,7 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             val_offline.then_some("Requires VALORANT"),
         ),
         (Route::Friends, "Friends", &ICON_FRIENDS, requires_riot),
+        (Route::Chat, "Chat", &oc_icons::BUBBLE_5, None),
         (Route::Blocklist, "Blocklist", &ICON_BLOCK, requires_riot),
         (Route::Accounts, "Accounts", &ICON_ACCOUNTS, None),
     ] {
@@ -767,6 +775,7 @@ fn route_enabled(s: &AppState, target: Route) -> bool {
         Route::PlayersHistory => s.settings.players_enabled,
         Route::Friends => s.settings.friends_enabled,
         Route::Blocklist => s.settings.blocklist_enabled,
+        Route::Chat => s.settings.chat_enabled,
         Route::Shop => s.settings.shop_enabled,
         Route::Accounts => s.settings.account_manager_enabled,
         Route::DodgeList => s.settings.dodge_list_enabled,
@@ -809,6 +818,9 @@ fn navigate_to(s: &mut AppState, target: Route) {
         }
         Route::Blocklist => {
             s.request_blocklist();
+        }
+        Route::Chat => {
+            s.trigger_chat_query();
         }
         Route::Accounts => {
             s.valorant_running = crate::platform::is_valorant_running();

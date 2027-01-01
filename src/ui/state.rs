@@ -26,6 +26,7 @@ pub enum Route {
     PlayersHistory,
     Shop,
     Friends,
+    Chat,
     Blocklist,
     Accounts,
     Settings,
@@ -234,6 +235,16 @@ pub struct AppState {
     pub optimistic_friend_requests: HashMap<String, (usize, crate::models::FriendRequest)>,
     pub optimistic_party_accessibility: Option<crate::models::PartyAccessibility>,
     pub block_search: TextEdit,
+    pub chat_messages: Vec<crate::models::ChatMessageRecord>,
+    /// Full unfiltered pool backing fixture scenes so search/filter toggles behave realistically.
+    pub chat_fixture_pool: Vec<crate::models::ChatMessageRecord>,
+    pub chat_total_count: usize,
+    pub chat_search_edit: TextEdit,
+    pub chat_channel_filter: Vec<crate::models::ChatChannel>,
+    pub chat_only_self: bool,
+    pub chat_sort: crate::storage::ChatSort,
+    pub chat_query_gen: u64,
+    pub chat_query_failed: bool,
     pub saved_accounts: Vec<SavedAccount>,
     pub valorant_running: bool,
 
@@ -424,6 +435,15 @@ impl AppState {
             optimistic_friend_requests: HashMap::new(),
             optimistic_party_accessibility: None,
             block_search: TextEdit::default(),
+            chat_messages: Vec::new(),
+            chat_fixture_pool: Vec::new(),
+            chat_total_count: 0,
+            chat_search_edit: TextEdit::default(),
+            chat_channel_filter: Vec::new(),
+            chat_only_self: false,
+            chat_sort: crate::storage::ChatSort::Newest,
+            chat_query_gen: 0,
+            chat_query_failed: false,
             saved_accounts: Vec::new(),
             valorant_running: false,
             settings,
@@ -878,7 +898,8 @@ impl AppState {
         let query = self.active_history_query();
         self.history_sort = query.sort;
         self.history_rules = query.rules;
-        self.history_search_edit = TextEdit::new(query.quick_text);
+        // Replace in place so the focused search input keeps its identity and caret focus.
+        self.history_search_edit.replace_text(query.quick_text);
         self.trigger_history_query();
     }
 
@@ -1438,16 +1459,188 @@ impl AppState {
         self.trigger_history_query();
     }
 
+    pub fn active_chat_query(&self) -> crate::storage::ChatSearchQuery {
+        let mut q = crate::filter::parse_chat_query_bar(&self.chat_search_edit.text);
+        for &ch in &self.chat_channel_filter {
+            if !q.channels.contains(&ch) {
+                q.channels.push(ch);
+            }
+        }
+        if self.chat_only_self {
+            q.only_self = true;
+        }
+        if q.sort == crate::storage::ChatSort::Newest
+            && self.chat_sort != crate::storage::ChatSort::Newest
+        {
+            q.sort = self.chat_sort;
+        }
+        q.limit = 200;
+        q
+    }
+
+    pub fn toggle_chat_channel_pill(&mut self, ch: crate::models::ChatChannel) {
+        if self.active_chat_query().channels.contains(&ch) {
+            self.remove_chat_filter_part(crate::filter::ChatFilterPart::Channel(ch));
+        } else {
+            self.chat_channel_filter.push(ch);
+            self.trigger_chat_query();
+        }
+    }
+
+    pub fn toggle_chat_only_self_pill(&mut self) {
+        if self.active_chat_query().only_self {
+            self.remove_chat_filter_part(crate::filter::ChatFilterPart::OnlySelf);
+        } else {
+            self.chat_only_self = true;
+            self.trigger_chat_query();
+        }
+    }
+
+    pub fn remove_chat_filter_part(&mut self, part: crate::filter::ChatFilterPart) {
+        match part {
+            crate::filter::ChatFilterPart::Channel(ch) => {
+                self.chat_channel_filter.retain(|c| *c != ch);
+            }
+            crate::filter::ChatFilterPart::OnlySelf => {
+                self.chat_only_self = false;
+            }
+            _ => {}
+        }
+        let stripped = crate::filter::strip_chat_filter_part(&self.chat_search_edit.text, part);
+        self.chat_search_edit.replace_text(stripped);
+        self.trigger_chat_query();
+    }
+
+    pub fn apply_chat_example(&mut self, example: &str) {
+        self.chat_channel_filter.clear();
+        self.chat_only_self = false;
+        self.chat_search_edit.replace_text(example);
+        self.trigger_chat_query();
+    }
+
+    pub fn clear_chat_search_text(&mut self) {
+        self.chat_search_edit.clear();
+        self.trigger_chat_query();
+    }
+
+    pub fn trigger_chat_query(&mut self) {
+        self.chat_query_gen = self.chat_query_gen.wrapping_add(1);
+        let generation = self.chat_query_gen;
+        let query = self.active_chat_query();
+        if self.is_fixture_scene {
+            if !self.chat_fixture_pool.is_empty() {
+                let mut matched: Vec<crate::models::ChatMessageRecord> = self
+                    .chat_fixture_pool
+                    .iter()
+                    .filter(|m| {
+                        if !query.channels.is_empty() && !query.channels.contains(&m.channel) {
+                            return false;
+                        }
+                        if query.excluded_channels.contains(&m.channel) {
+                            return false;
+                        }
+                        if query.only_self && !m.is_self {
+                            return false;
+                        }
+                        if query.after_ms.is_some_and(|after| m.sent_at_ms < after) {
+                            return false;
+                        }
+                        if query.before_ms.is_some_and(|before| m.sent_at_ms > before) {
+                            return false;
+                        }
+                        if let Some(sender) = query
+                            .sender
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let needle = sender.to_ascii_lowercase();
+                            if !m.sender_riot_id().to_ascii_lowercase().contains(&needle) {
+                                return false;
+                            }
+                        }
+                        let body_low = m.body.to_ascii_lowercase();
+                        query
+                            .text
+                            .split_whitespace()
+                            .all(|w| body_low.contains(&w.to_ascii_lowercase()))
+                    })
+                    .cloned()
+                    .collect();
+                match query.sort {
+                    crate::storage::ChatSort::Newest => {
+                        matched.sort_by_key(|m| std::cmp::Reverse(m.sent_at_ms));
+                    }
+                    crate::storage::ChatSort::Oldest => {
+                        matched.sort_by_key(|m| m.sent_at_ms);
+                    }
+                    crate::storage::ChatSort::Relevance => {}
+                }
+                matched.truncate(query.limit);
+                self.chat_total_count = matched.len();
+                self.chat_messages = matched;
+            }
+            return;
+        }
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(RiotCommand::QueryChatMessages {
+                generation,
+                query,
+                streamer_mode: self.settings.streamer_mode,
+            });
+        }
+    }
+
+    pub fn clear_chat_filters(&mut self) {
+        self.chat_search_edit.clear();
+        self.chat_channel_filter.clear();
+        self.chat_only_self = false;
+        self.chat_sort = crate::storage::ChatSort::Newest;
+        self.trigger_chat_query();
+    }
+
     pub fn clear_history_filters(&mut self) {
         self.history_sort = Default::default();
         self.history_rules.clear();
-        self.history_search_edit = TextEdit::default();
+        self.history_search_edit.clear();
         self.history_account_filter = None;
         self.history_queue_filter = None;
         self.history_popover = None;
         self.history_popover_search = TextEdit::default();
         self.history_filtered_matches = None;
         self.history_stats = None;
+        self.trigger_history_query();
+    }
+
+    pub fn clear_history_search_text(&mut self) {
+        self.history_search_edit.clear();
+        self.trigger_history_query();
+    }
+
+    /// Drop only the unrecognized plain-text portion of the live search bar, keeping all
+    /// structured natural-language filters, committed filter chips, and sort directives.
+    pub fn drop_history_quick_text(&mut self) {
+        let stripped =
+            crate::filter::strip_history_quick_text(&self.history_search_edit.text, &self.catalog);
+        self.history_search_edit.replace_text(stripped);
+        self.trigger_history_query();
+    }
+
+    /// Remove one live-parsed structured rule chip from the search bar text.
+    pub fn remove_live_history_rule(&mut self, live_idx: usize) {
+        if let Some(stripped) = crate::filter::strip_history_rule(
+            &self.history_search_edit.text,
+            live_idx,
+            &self.catalog,
+        ) {
+            self.history_search_edit.replace_text(stripped);
+            self.trigger_history_query();
+        }
+    }
+
+    pub fn remove_live_history_sort(&mut self) {
+        let (_, remainder) = crate::filter::parse_history_sort(&self.history_search_edit.text);
+        self.history_search_edit.replace_text(remainder);
         self.trigger_history_query();
     }
 
@@ -2126,6 +2319,7 @@ impl AppState {
             started_at: Utc::now().timestamp(),
             finalized: false,
             players,
+            ..Default::default()
         };
         let mut refreshed = false;
         if let Some(st) = &self.storage
@@ -3397,6 +3591,27 @@ impl AppState {
                         self.history_insights_failed = true;
                     }
                 }
+                RiotEvent::ChatMessagesArchived => {
+                    if self.settings.chat_enabled && self.route == Route::Chat {
+                        self.trigger_chat_query();
+                    }
+                }
+                RiotEvent::ChatMessagesQueried {
+                    generation,
+                    total,
+                    messages,
+                } => {
+                    if generation == self.chat_query_gen {
+                        self.chat_total_count = total;
+                        self.chat_messages = messages;
+                        self.chat_query_failed = false;
+                    }
+                }
+                RiotEvent::ChatMessagesFailed { generation } => {
+                    if generation == self.chat_query_gen {
+                        self.chat_query_failed = true;
+                    }
+                }
                 RiotEvent::PenaltiesLoaded { puuid, penalties } => {
                     if self
                         .self_puuid
@@ -3693,7 +3908,9 @@ pub static SCENES: &[SceneEntry] = &[
         scene_ingame(s);
         s.inspector.as_mut().unwrap().breakdown = Breakdown::Maps;
     }),
-    ("match_history", scene_match_history),
+    ("match_history", scene_match_history_search),
+    ("match_history_suggestions", scene_match_history_suggestions),
+    ("match_history_leftover", scene_match_history_leftover),
     ("match_history_detail", scene_match_history_detail),
     ("insights", scene_insights),
     ("menu_party", scene_menu_party),
@@ -3719,6 +3936,9 @@ pub static SCENES: &[SceneEntry] = &[
         s.shop_status = ShopStatus::Failed;
     }),
     ("friends", scene_friends),
+    ("chat", scene_chat),
+    ("chat_no_query", scene_chat_no_query),
+    ("chat_no_results", scene_chat_no_results),
     ("friends_products", |s| {
         scene_friends(s);
         s.friends_offline_open = true;
@@ -4843,6 +5063,143 @@ fn scene_shop(s: &mut AppState) {
     });
 }
 
+fn scene_chat(s: &mut AppState) {
+    scene_menu(s);
+    s.route = Route::Chat;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let match_a = "00000000-0000-4000-8000-000000000001";
+    let match_b = "00000000-0000-4000-8000-000000000002";
+    let pool = vec![
+        crate::models::ChatMessageRecord {
+            id: "chat-1".into(),
+            cid: format!("{match_a}-all@ares-coregame.eu1.pvp.net"),
+            channel: crate::models::ChatChannel::All,
+            self_puuid: "self-1".into(),
+            match_id: Some(match_a.into()),
+            sender_puuid: "e-1".into(),
+            sender_game_name: "Ash".into(),
+            sender_game_tag: "AIR".into(),
+            body: "gg wp nice clutch on B site".into(),
+            sent_at_ms: now_ms - 180_000,
+            is_self: false,
+            sender_incognito: Some(false),
+        },
+        crate::models::ChatMessageRecord {
+            id: "chat-2".into(),
+            cid: format!("{match_a}-all@ares-coregame.eu1.pvp.net"),
+            channel: crate::models::ChatChannel::All,
+            self_puuid: "self-1".into(),
+            match_id: Some(match_a.into()),
+            sender_puuid: "a-2".into(),
+            sender_game_name: "HiddenPlayer".into(),
+            sender_game_tag: "0001".into(),
+            body: "gg close one".into(),
+            sent_at_ms: now_ms - 300_000,
+            is_self: false,
+            sender_incognito: Some(true),
+        },
+        crate::models::ChatMessageRecord {
+            id: "chat-3".into(),
+            cid: format!("{match_a}-all@ares-coregame.eu1.pvp.net"),
+            channel: crate::models::ChatChannel::All,
+            self_puuid: "self-1".into(),
+            match_id: Some(match_a.into()),
+            sender_puuid: "self-1".into(),
+            sender_game_name: "Nova".into(),
+            sender_game_tag: "EUW".into(),
+            body: "gg team, great holds".into(),
+            sent_at_ms: now_ms - 480_000,
+            is_self: true,
+            sender_incognito: Some(false),
+        },
+        crate::models::ChatMessageRecord {
+            id: "chat-4".into(),
+            cid: format!("{match_a}-red@ares-coregame.eu1.pvp.net"),
+            channel: crate::models::ChatChannel::Team,
+            self_puuid: "self-1".into(),
+            match_id: Some(match_a.into()),
+            sender_puuid: "self-1".into(),
+            sender_game_name: "Nova".into(),
+            sender_game_tag: "EUW".into(),
+            body: "eco this round, play together mid".into(),
+            sent_at_ms: now_ms - 720_000,
+            is_self: true,
+            sender_incognito: Some(false),
+        },
+        crate::models::ChatMessageRecord {
+            id: "chat-5".into(),
+            cid: "f-1@eu1.pvp.net".into(),
+            channel: crate::models::ChatChannel::Whisper,
+            self_puuid: "self-1".into(),
+            match_id: None,
+            sender_puuid: "f-1".into(),
+            sender_game_name: "Moss".into(),
+            sender_game_tag: "FOX".into(),
+            body: "gg last game, down for duo after this?".into(),
+            sent_at_ms: now_ms - 1_320_000,
+            is_self: false,
+            sender_incognito: Some(false),
+        },
+        crate::models::ChatMessageRecord {
+            id: "chat-6".into(),
+            cid: format!("{match_b}-pregame@ares-coregame.eu1.pvp.net"),
+            channel: crate::models::ChatChannel::PreGame,
+            self_puuid: "self-1".into(),
+            match_id: Some(match_b.into()),
+            sender_puuid: "p-6".into(),
+            sender_game_name: "Rin".into(),
+            sender_game_tag: "JP".into(),
+            body: "i can flex omen or kj, who else".into(),
+            sent_at_ms: now_ms - 2_100_000,
+            is_self: false,
+            sender_incognito: Some(false),
+        },
+        crate::models::ChatMessageRecord {
+            id: "chat-7".into(),
+            cid: "party-1@ares-coregame.eu1.pvp.net".into(),
+            channel: crate::models::ChatChannel::Party,
+            self_puuid: "self-1".into(),
+            match_id: None,
+            sender_puuid: "self-1".into(),
+            sender_game_name: "Nova".into(),
+            sender_game_tag: "EUW".into(),
+            body: "inviting sky in a sec".into(),
+            sent_at_ms: now_ms - 3_600_000,
+            is_self: true,
+            sender_incognito: Some(false),
+        },
+        crate::models::ChatMessageRecord {
+            id: "chat-8".into(),
+            cid: format!("{match_a}-all@ares-coregame.eu1.pvp.net"),
+            channel: crate::models::ChatChannel::All,
+            self_puuid: "self-1".into(),
+            match_id: Some(match_a.into()),
+            sender_puuid: "e-9".into(),
+            sender_game_name: "Kite".into(),
+            sender_game_tag: "NA".into(),
+            body: "nt everyone".into(),
+            sent_at_ms: now_ms - 4_800_000,
+            is_self: false,
+            sender_incognito: Some(false),
+        },
+    ];
+    s.chat_fixture_pool = pool;
+    s.chat_search_edit = TextEdit::new("all chat gg");
+    s.trigger_chat_query();
+}
+
+fn scene_chat_no_query(s: &mut AppState) {
+    scene_chat(s);
+    s.chat_search_edit = TextEdit::default();
+    s.trigger_chat_query();
+}
+
+fn scene_chat_no_results(s: &mut AppState) {
+    scene_chat(s);
+    s.chat_search_edit = TextEdit::new("all chat zzznotfound");
+    s.trigger_chat_query();
+}
+
 fn scene_friends(s: &mut AppState) {
     scene_menu(s);
     s.route = Route::Friends;
@@ -5159,6 +5516,7 @@ fn synthetic_recorded_matches() -> Vec<RecordedMatch> {
             started_at: now - 1_800,
             finalized: true,
             players: roster_ascent.clone(),
+            ..Default::default()
         },
         RecordedMatch {
             match_id: "rec-2".into(),
@@ -5180,6 +5538,7 @@ fn synthetic_recorded_matches() -> Vec<RecordedMatch> {
             started_at: now - 5_400,
             finalized: true,
             players: roster_ascent.clone(),
+            ..Default::default()
         },
         RecordedMatch {
             match_id: "rec-3".into(),
@@ -5201,6 +5560,7 @@ fn synthetic_recorded_matches() -> Vec<RecordedMatch> {
             started_at: now - 14_400,
             finalized: true,
             players: roster_ascent.clone(),
+            ..Default::default()
         },
         RecordedMatch {
             match_id: "rec-4".into(),
@@ -5222,6 +5582,7 @@ fn synthetic_recorded_matches() -> Vec<RecordedMatch> {
             started_at: now - 86_400,
             finalized: true,
             players: roster_ascent,
+            ..Default::default()
         },
     ]
 }
@@ -5231,6 +5592,23 @@ fn scene_match_history(s: &mut AppState) {
     s.route = Route::MatchHistory;
     s.recorded_matches = synthetic_recorded_matches();
     s.selected_recorded_match = None;
+}
+
+fn scene_match_history_search(s: &mut AppState) {
+    scene_match_history(s);
+    s.history_search_edit = TextEdit::new("ranked wins on ascent with 15+ kills best kd");
+    s.trigger_history_query();
+}
+
+fn scene_match_history_suggestions(s: &mut AppState) {
+    scene_match_history(s);
+    s.trigger_history_query();
+}
+
+fn scene_match_history_leftover(s: &mut AppState) {
+    scene_match_history(s);
+    s.history_search_edit = TextEdit::new("ranked wins on ascent with 15+ kills clutch");
+    s.trigger_history_query();
 }
 
 fn scene_match_history_detail(s: &mut AppState) {
@@ -5769,6 +6147,125 @@ mod whisper_tests {
         s.remove_history_rule(index);
         assert!(!s.history_filtered_matches.as_ref().unwrap().is_empty());
         assert_eq!(s.history_relax, None);
+    }
+
+    #[test]
+    fn match_history_live_chips_and_leftover_drop_keep_structured_rules() {
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        scene_match_history(&mut s);
+        s.history_search_edit =
+            TextEdit::new("ranked wins on ascent with 15+ kills clutch best kd");
+        s.trigger_history_query();
+        assert!(s.history_filtered_matches.as_ref().unwrap().is_empty());
+
+        s.drop_history_quick_text();
+        assert_eq!(
+            s.history_search_edit.text,
+            "ranked wins on ascent with 15+ kills best kd"
+        );
+        assert!(!s.history_filtered_matches.as_ref().unwrap().is_empty());
+        assert_eq!(
+            s.history_filtered_matches.as_ref().unwrap()[0].map_id,
+            "Ascent"
+        );
+
+        s.history_search_edit = TextEdit::new("ranked wins on ascent with 15+ kills clutch");
+        s.trigger_history_query();
+        s.remove_live_history_rule(3);
+        assert_eq!(s.history_search_edit.text, "ranked wins on ascent clutch");
+        assert!(
+            s.active_history_query()
+                .rules
+                .iter()
+                .all(|r| !matches!(r, crate::filter::FilterRule::Numeric { .. }))
+        );
+
+        s.history_search_edit = TextEdit::new("ranked wins on ascent clutch");
+        s.trigger_history_query();
+        s.remove_live_history_rule(0);
+        assert_eq!(s.history_search_edit.text, "wins on ascent clutch");
+        s.remove_live_history_sort();
+
+        s.history_search_edit = TextEdit::new("ranked wins on ascent best kd clutch");
+        s.remove_live_history_sort();
+        assert_eq!(s.history_search_edit.text, "ranked wins on ascent clutch");
+    }
+
+    #[test]
+    fn search_bar_edits_preserve_input_identity_and_focus() {
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        scene_match_history(&mut s);
+        s.history_search_edit = TextEdit::new("ranked wins on ascent best kd");
+        s.history_search_edit.focused = true;
+        let original = s.history_search_edit.clone();
+
+        s.commit_history_search_bar();
+        assert_eq!(s.history_search_edit.text, "");
+        assert!(s.history_search_edit.focused);
+        assert!(s.history_search_edit.same_model(&original));
+        assert_eq!(s.history_rules.len(), 3);
+
+        // Simulate further typing into the still-focused field after Enter commits chips.
+        s.history_search_edit.replace_text("haven");
+        s.trigger_history_query();
+        assert_eq!(s.history_search_edit.text, "haven");
+        assert!(s.history_search_edit.focused);
+
+        // Chip removals and reset also update text in place without dropping focus/identity.
+        let original = s.history_search_edit.clone();
+        s.drop_history_quick_text();
+        s.clear_history_search_text();
+        assert!(s.history_search_edit.same_model(&original));
+        assert!(s.history_search_edit.focused);
+
+        s.chat_search_edit = TextEdit::new("all chat gg");
+        s.chat_search_edit.focused = true;
+        let chat_model = s.chat_search_edit.clone();
+        s.remove_chat_filter_part(crate::filter::ChatFilterPart::Text);
+        assert_eq!(s.chat_search_edit.text, "all chat");
+        assert!(s.chat_search_edit.same_model(&chat_model));
+        assert!(s.chat_search_edit.focused);
+    }
+
+    #[test]
+    fn chat_archive_pills_and_removable_chips_stay_in_sync() {
+        use crate::filter::ChatFilterPart;
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        scene_chat(&mut s);
+        assert_eq!(s.chat_messages.len(), 3);
+        assert!(
+            s.chat_messages
+                .iter()
+                .all(|m| m.channel == crate::models::ChatChannel::All)
+        );
+
+        s.remove_chat_filter_part(ChatFilterPart::Channel(crate::models::ChatChannel::All));
+        assert_eq!(s.chat_search_edit.text, "gg");
+        assert!(s.active_chat_query().channels.is_empty());
+        // Removing the channel filter widens results to the Whisper that also contains "gg".
+        assert_eq!(s.chat_messages.len(), 4);
+
+        s.remove_chat_filter_part(ChatFilterPart::Text);
+        assert_eq!(s.chat_search_edit.text, "");
+        assert_eq!(s.chat_messages.len(), 8);
+
+        s.toggle_chat_channel_pill(crate::models::ChatChannel::Team);
+        assert_eq!(s.chat_messages.len(), 1);
+        assert!(
+            s.active_chat_query()
+                .channels
+                .contains(&crate::models::ChatChannel::Team)
+        );
+
+        s.toggle_chat_only_self_pill();
+        assert!(s.active_chat_query().only_self);
+        assert_eq!(s.chat_messages.len(), 1);
+
+        s.toggle_chat_only_self_pill();
+        assert!(!s.active_chat_query().only_self);
+        s.toggle_chat_channel_pill(crate::models::ChatChannel::Team);
+        assert!(s.chat_channel_filter.is_empty());
+        assert_eq!(s.chat_messages.len(), 8);
     }
 
     #[test]

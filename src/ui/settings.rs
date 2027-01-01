@@ -475,6 +475,17 @@ fn view_features(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 },
                 k,
             ),
+            setting_toggle_row(
+                "Chat Archive",
+                "Save Team, All, Agent Select, Party, and Whisper chats on this PC so you can search them in Chat. Never uploaded.",
+                s.settings.chat_enabled,
+                |s| {
+                    s.settings.chat_enabled = !s.settings.chat_enabled;
+                    s.apply_feature_settings();
+                    s.persist_settings();
+                },
+                k,
+            ),
             accounts,
             setting_toggle_row(
                 "Dodge List",

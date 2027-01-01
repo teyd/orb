@@ -1,5 +1,16 @@
 ## Unreleased
 
+### new
+
+- **Chat Archive with FTS5 full-text search:** Automatically archives Team, All, Agent Select, Party, and Whisper messages locally in SQLite (Schema v4) with instant full-text search, channel filter pills, `My messages` toggle, highlighted search matches, `View match` links, Streamer Mode sender protection, and a **Settings → Features → Chat Archive** toggle.
+- **Extended match metrics in SQLite:** Persist and query ACS, HS%, ADR, First Bloods, Aces, match duration, surrender flag, season/act ID, and player rank/level snapshots directly from Riot match details.
+- **Orb Dev mock data seeder (`-SeedMock`):** Seed 100 realistic matches, 60 players (with rename history and Dodge List notes), 180 chat messages, and live-merged mock friends/whispers alongside real Riot data inside the isolated Orb Dev profile.
+
+### improvements
+
+- **Human-Language Search v3 & unified `Understood:` live preview:** Support symbolic operators (`>30% hs`, `>=25 kills`, `<10 deaths`), ranges (`15-25 kills`, `positive/negative rr`), calendar-aware dates (`today`, `yesterday`, `this week`, `last weekend`, `this month`), `OR` coalescing (`Ascent or Bind`), worst-metric sorts (`worst kd`, `lowest rr`), conversational filler stripping, removable live chips, and 1-click zero-result recovery (`Ignore "..."` / `Drop "..."`) across Match History and Chat Archive.
+- **Search bar keyboard & focus polish:** Preserve text input focus when pressing `Enter` or `Apply`, support `Space`/`Enter` on suggestion chips, and align committed filter chips with live preview chips.
+
 ## Orb 0.9.6
 
 ### improvements
