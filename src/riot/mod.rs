@@ -1399,7 +1399,9 @@ async fn run_service_loop(
     // Watch Riot Client lockfile folder so we react immediately on launch/close.
     let (fs_tx, mut fs_rx) = mpsc::unbounded_channel::<()>();
     let mut lockfile_watcher = start_lockfile_watcher(fs_tx.clone());
-    let mut shooter_log_watcher = start_shooter_log_watcher(fs_tx.clone());
+    // Separate channel for ShooterGame.log so frequent in-game log writes never starve `reconnect_sleep`.
+    let (log_fs_tx, mut log_fs_rx) = mpsc::unbounded_channel::<()>();
+    let mut shooter_log_watcher = start_shooter_log_watcher(log_fs_tx.clone());
 
     // Watch central `config.toml` so AI-agent or manual edits hot-reload immediately.
     let (cfg_tx, mut cfg_rx) = mpsc::unbounded_channel::<()>();
@@ -3176,6 +3178,12 @@ async fn run_service_loop(
                     lock.as_ref() != Some(local.lockfile())
                 }) || (lock.is_none() && current_phase != GamePhase::WaitingForRiot);
             }
+            Some(()) = log_fs_rx.recv(), if active_auth.is_none() || !valorant_active => {
+                // VALORANT created or updated ShooterGame.log while inactive; wake shortly to detect launch/shard change.
+                while log_fs_rx.try_recv().is_ok() {}
+                disconnected_polls = 0;
+                reconnect_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(250));
+            }
             () = &mut pregame_sleep, if active_pregame_id.is_some() => {
                 pregame_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(1800));
                 if let (Some(auth), Some(match_id)) = (&active_auth, &active_pregame_id)
@@ -3206,7 +3214,7 @@ async fn run_service_loop(
                     lockfile_watcher = start_lockfile_watcher(fs_tx.clone());
                 }
                 if shooter_log_watcher.is_none() {
-                    shooter_log_watcher = start_shooter_log_watcher(fs_tx.clone());
+                    shooter_log_watcher = start_shooter_log_watcher(log_fs_tx.clone());
                 }
                 if active_auth.is_none() {
                     disconnected_polls = disconnected_polls.saturating_add(1);

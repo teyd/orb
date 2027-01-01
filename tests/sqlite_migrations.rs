@@ -417,61 +417,9 @@ fn assert_v1_seed_intact(conn: &Connection) {
             && settings.players_enabled
     );
 
-    type AccountRow = (
-        String,
-        String,
-        String,
-        String,
-        i64,
-        i64,
-        i64,
-        i64,
-        Vec<u8>,
-        i64,
-        i64,
-        i64,
-    );
-    let account: AccountRow = conn
-        .query_row(
-            "SELECT game_name, tag_line, region, shard, account_level, current_tier,
-                    current_rr, peak_tier, session_blob_dpapi, session_saved_at,
-                    rank_updated_at, last_used_at
-             FROM accounts WHERE puuid = ?1",
-            params![PLAYER_2],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
-                    row.get(9)?,
-                    row.get(10)?,
-                    row.get(11)?,
-                ))
-            },
-        )
-        .expect("query account");
     assert_eq!(
-        account,
-        (
-            "LegacyTwo".into(),
-            "NA1".into(),
-            "eu".into(),
-            "eu-west".into(),
-            123,
-            15,
-            77,
-            18,
-            b"dpapi".to_vec(),
-            1111,
-            2222,
-            3333
-        )
+        object_exists(conn, "table", "accounts"),
+        user_version(conn) < 6
     );
 
     let recorded: (
@@ -537,7 +485,7 @@ fn fresh_install_creates_v2_schema_indexes_and_reopens() {
     drop(db);
 
     let conn = Connection::open(tmp.path()).expect("raw open");
-    assert_eq!(user_version(&conn), 5);
+    assert_eq!(user_version(&conn), 6);
     assert_integrity(&conn);
     for table in [
         "players",
@@ -546,7 +494,6 @@ fn fresh_install_creates_v2_schema_indexes_and_reopens() {
         "match_cache",
         "static_cache",
         "settings",
-        "accounts",
         "recorded_matches",
         "recorded_match_players",
     ] {
@@ -638,7 +585,7 @@ fn fresh_install_creates_v2_schema_indexes_and_reopens() {
     drop(db);
 
     let conn = Connection::open(tmp.path()).expect("raw reopen");
-    assert_eq!(user_version(&conn), 5);
+    assert_eq!(user_version(&conn), 6);
     assert_eq!(index_names(&conn).len(), 18);
     assert_integrity(&conn);
 }
@@ -680,7 +627,7 @@ fn upgrades_v1_to_v2_preserving_all_data_and_reopens_idempotently() {
     drop(db);
 
     let conn = Connection::open(tmp.path()).expect("inspect upgraded db");
-    assert_eq!(user_version(&conn), 5);
+    assert_eq!(user_version(&conn), 6);
     assert_integrity(&conn);
     assert_v1_seed_intact(&conn);
     assert_eq!(
@@ -717,7 +664,7 @@ fn upgrades_v1_to_v2_preserving_all_data_and_reopens_idempotently() {
     drop(db);
 
     let conn = Connection::open(tmp.path()).expect("inspect reopened db");
-    assert_eq!(user_version(&conn), 5);
+    assert_eq!(user_version(&conn), 6);
     assert_integrity(&conn);
     assert_v1_seed_intact(&conn);
     assert_eq!(index_names(&conn).len(), 18);
@@ -760,7 +707,7 @@ fn upgrades_unversioned_v0_legacy_database_to_v2() {
     drop(db);
 
     let conn = Connection::open(tmp.path()).expect("inspect v0 upgrade");
-    assert_eq!(user_version(&conn), 5);
+    assert_eq!(user_version(&conn), 6);
     assert_integrity(&conn);
     for table in [
         "players",
@@ -769,7 +716,6 @@ fn upgrades_unversioned_v0_legacy_database_to_v2() {
         "match_cache",
         "static_cache",
         "settings",
-        "accounts",
         "recorded_matches",
         "recorded_match_players",
     ] {
@@ -816,7 +762,7 @@ fn rejects_newer_schema_version_without_modifying_database() {
             "
             CREATE TABLE future_only (id INTEGER PRIMARY KEY, note TEXT NOT NULL);
             INSERT INTO future_only (id, note) VALUES (1, 'keep me');
-            PRAGMA user_version = 6;
+            PRAGMA user_version = 7;
             ",
         )
         .expect("future schema");
@@ -831,8 +777,8 @@ fn rejects_newer_schema_version_without_modifying_database() {
         matches!(
             err,
             StorageError::UnsupportedSchema {
-                found: 6,
-                supported: 5
+                found: 7,
+                supported: 6
             }
         ),
         "unexpected error: {err:?}"
@@ -843,7 +789,7 @@ fn rejects_newer_schema_version_without_modifying_database() {
     assert!(!PathBuf::from(format!("{}-shm", tmp.path().display())).exists());
 
     let conn = Connection::open(tmp.path()).expect("inspect future db");
-    assert_eq!(user_version(&conn), 6);
+    assert_eq!(user_version(&conn), 7);
     let note: String = conn
         .query_row("SELECT note FROM future_only WHERE id = 1", [], |row| {
             row.get(0)
@@ -982,7 +928,7 @@ fn foreign_keys_are_enforced_and_cascade_after_migration() {
     drop(db);
 
     let conn = Connection::open(tmp.path()).expect("inspect foreign keys");
-    assert_eq!(user_version(&conn), 5);
+    assert_eq!(user_version(&conn), 6);
     assert_integrity(&conn);
 
     let cascade_players: i64 = conn
@@ -1181,7 +1127,7 @@ fn strict_tables_and_check_constraints_enforced_after_v5() {
     let conn = Connection::open(tmp.path()).expect("raw open");
     conn.execute_batch("PRAGMA foreign_keys = ON;")
         .expect("fk on");
-    assert_eq!(user_version(&conn), 5);
+    assert_eq!(user_version(&conn), 6);
     assert_integrity(&conn);
 
     // Restrict the rebuild to identity, match and chat tables.
@@ -1484,7 +1430,7 @@ fn upgrades_v092_missing_rr_delta_column_and_preserves_fts() {
     drop(db);
 
     let conn = Connection::open(tmp.path()).expect("inspect upgraded v092");
-    assert_eq!(user_version(&conn), 5);
+    assert_eq!(user_version(&conn), 6);
     assert_integrity(&conn);
     assert_v1_seed_intact(&conn);
     assert_eq!(index_names(&conn).len(), 18);
@@ -1611,7 +1557,7 @@ fn v5_migration_repairs_old_recorded_match_players_drift_and_preserves_sparse_ro
     drop(db);
 
     let conn = Connection::open(tmp.path()).expect("inspect repaired v5");
-    assert_eq!(user_version(&conn), 5);
+    assert_eq!(user_version(&conn), 6);
     assert_integrity(&conn);
     assert_eq!(
         rmp_puuids(&conn, "m-drift", self_puuid),
