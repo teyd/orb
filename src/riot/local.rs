@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use reqwest::Client;
+use reqwest::{Client, Method, RequestBuilder};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use thiserror::Error;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{
@@ -328,22 +329,6 @@ fn messages_response_requires_an_explicit_list() {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct ConversationsResponse {
-    #[serde(default)]
-    pub conversations: Vec<LocalConversation>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct LocalConversation {
-    #[serde(default)]
-    pub cid: String,
-    #[serde(default)]
-    pub mid: String,
-    #[serde(rename = "type", default)]
-    pub conv_type: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub struct LocalChatMessage {
     #[serde(default)]
     pub id: String,
@@ -541,6 +526,8 @@ pub fn parse_valorant_private_presence(b64: &str) -> Option<ParsedPresence> {
 pub struct LocalRiotClient {
     http: Client,
     lockfile: LockfileData,
+    base_url: String,
+    auth_header: String,
 }
 
 impl LocalRiotClient {
@@ -550,109 +537,70 @@ impl LocalRiotClient {
             .no_proxy()
             .timeout(std::time::Duration::from_secs(5))
             .build()?;
-        Ok(Self { http, lockfile })
+        let base_url = lockfile.http_base_url();
+        let auth_header = lockfile.basic_auth_header();
+        Ok(Self {
+            http,
+            lockfile,
+            base_url,
+            auth_header,
+        })
     }
 
     pub fn lockfile(&self) -> &LockfileData {
         &self.lockfile
     }
 
-    pub async fn fetch_entitlements(&self) -> Result<LocalEntitlements, LocalError> {
-        let url = format!("{}/entitlements/v1/token", self.lockfile.http_base_url());
-        let resp = self
-            .http
-            .get(url)
-            .header("Authorization", self.lockfile.basic_auth_header())
-            .send()
-            .await?;
+    fn req(&self, method: Method, path: &str) -> RequestBuilder {
+        self.http
+            .request(method, format!("{}{path}", self.base_url))
+            .header("Authorization", &self.auth_header)
+    }
+
+    async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, LocalError> {
+        let resp = self.req(Method::GET, path).send().await?;
         if !resp.status().is_success() {
             return Err(LocalError::Status(resp.status().as_u16()));
         }
         Ok(resp.json().await?)
+    }
+
+    async fn send_json_ok(
+        &self,
+        method: Method,
+        path: &str,
+        payload: &serde_json::Value,
+    ) -> Result<(), LocalError> {
+        let resp = self.req(method, path).json(payload).send().await?;
+        if !resp.status().is_success() {
+            return Err(LocalError::Status(resp.status().as_u16()));
+        }
+        Ok(())
+    }
+
+    pub async fn fetch_entitlements(&self) -> Result<LocalEntitlements, LocalError> {
+        self.get_json("/entitlements/v1/token").await
     }
 
     pub async fn fetch_active_alias(&self) -> Result<LocalAlias, LocalError> {
-        let url = format!(
-            "{}/player-account/aliases/v1/active",
-            self.lockfile.http_base_url()
-        );
-        let resp = self
-            .http
-            .get(url)
-            .header("Authorization", self.lockfile.basic_auth_header())
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            return Err(LocalError::Status(resp.status().as_u16()));
-        }
-        Ok(resp.json().await?)
+        self.get_json("/player-account/aliases/v1/active").await
     }
 
     pub async fn fetch_presences(&self) -> Result<PresencesResponse, LocalError> {
-        let url = format!("{}/chat/v4/presences", self.lockfile.http_base_url());
-        let resp = self
-            .http
-            .get(url)
-            .header("Authorization", self.lockfile.basic_auth_header())
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            return Err(LocalError::Status(resp.status().as_u16()));
-        }
-        Ok(resp.json().await?)
+        self.get_json("/chat/v4/presences").await
     }
 
     pub async fn fetch_friends(&self) -> Result<FriendsResponse, LocalError> {
-        let url = format!("{}/chat/v4/friends", self.lockfile.http_base_url());
-        let resp = self
-            .http
-            .get(url)
-            .header("Authorization", self.lockfile.basic_auth_header())
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            return Err(LocalError::Status(resp.status().as_u16()));
-        }
-        Ok(resp.json().await?)
-    }
-
-    pub async fn fetch_conversations(
-        &self,
-        scope: Option<&str>,
-    ) -> Result<Vec<LocalConversation>, LocalError> {
-        let url = match scope {
-            Some(s) => format!(
-                "{}/chat/v6/conversations/{s}",
-                self.lockfile.http_base_url()
-            ),
-            None => format!("{}/chat/v6/conversations", self.lockfile.http_base_url()),
-        };
-        let resp = self
-            .http
-            .get(url)
-            .header("Authorization", self.lockfile.basic_auth_header())
-            .send()
-            .await?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(Vec::new());
-        }
-        if !resp.status().is_success() {
-            return Err(LocalError::Status(resp.status().as_u16()));
-        }
-        let parsed: ConversationsResponse = resp.json().await?;
-        Ok(parsed.conversations)
+        self.get_json("/chat/v4/friends").await
     }
 
     pub async fn fetch_whisper_messages(
         &self,
         cid: &str,
     ) -> Result<Vec<LocalChatMessage>, LocalError> {
-        let url = format!("{}/chat/v6/messages", self.lockfile.http_base_url());
         let resp = self
-            .http
-            .get(url)
+            .req(Method::GET, "/chat/v6/messages")
             .query(&[("cid", cid)])
-            .header("Authorization", self.lockfile.basic_auth_header())
             .send()
             .await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
@@ -666,33 +614,16 @@ impl LocalRiotClient {
     }
 
     pub async fn send_whisper_message(&self, cid: &str, body: &str) -> Result<(), LocalError> {
-        let url = format!("{}/chat/v6/messages", self.lockfile.http_base_url());
-        let payload = serde_json::json!({
-            "cid": cid,
-            "message": body,
-            "type": "chat",
-        });
-        let resp = self
-            .http
-            .post(url)
-            .header("Authorization", self.lockfile.basic_auth_header())
-            .json(&payload)
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            return Err(LocalError::Status(resp.status().as_u16()));
-        }
-        Ok(())
+        self.send_json_ok(
+            Method::POST,
+            "/chat/v6/messages",
+            &serde_json::json!({ "cid": cid, "message": body, "type": "chat" }),
+        )
+        .await
     }
 
     pub async fn fetch_blocked_players(&self) -> Result<Vec<LocalBlockedPlayer>, LocalError> {
-        let url = format!("{}/chat/v4/blocked", self.lockfile.http_base_url());
-        let resp = self
-            .http
-            .get(url)
-            .header("Authorization", self.lockfile.basic_auth_header())
-            .send()
-            .await?;
+        let resp = self.req(Method::GET, "/chat/v4/blocked").send().await?;
         if !resp.status().is_success() {
             return Err(LocalError::Status(resp.status().as_u16()));
         }
@@ -721,15 +652,9 @@ impl LocalRiotClient {
             return Err(BlockPlayerError::LookupNotFound);
         }
 
-        let url = format!(
-            "{}/player-account/aliases/v1/lookup",
-            self.lockfile.http_base_url()
-        );
         let resp = self
-            .http
-            .get(url)
+            .req(Method::GET, "/player-account/aliases/v1/lookup")
             .query(&[("gameName", game_name), ("tagLine", tag_line)])
-            .header("Authorization", self.lockfile.basic_auth_header())
             .send()
             .await
             .map_err(|_| BlockPlayerError::LookupTransport)?;
@@ -751,11 +676,8 @@ impl LocalRiotClient {
         if puuid.is_empty() {
             return Err(BlockPlayerError::LookupMissingPuuid);
         }
-        let url = format!("{}/chat/v4/blocked", self.lockfile.http_base_url());
         let resp = self
-            .http
-            .post(url)
-            .header("Authorization", self.lockfile.basic_auth_header())
+            .req(Method::POST, "/chat/v4/blocked")
             .json(&serde_json::json!({ "puuid": puuid }))
             .send()
             .await
@@ -785,38 +707,22 @@ impl LocalRiotClient {
     }
 
     pub async fn unblock_player(&self, puuid: &str, pid: &str) -> Result<(), LocalError> {
-        let url = format!("{}/chat/v4/blocked", self.lockfile.http_base_url());
-        let payload = serde_json::json!({
-            "puuid": puuid,
-            "pid": pid,
-        });
-        let resp = self
-            .http
-            .delete(&url)
-            .header("Authorization", self.lockfile.basic_auth_header())
-            .json(&payload)
-            .send()
-            .await?;
-        if resp.status().is_success() {
-            return Ok(());
-        }
-        if puuid.trim().is_empty() {
-            return Err(LocalError::Status(resp.status().as_u16()));
-        }
-        // Fallback path variant used on some Riot Client builds.
-        let fallback_url = format!(
-            "{}/chat/v4/blocked/{}",
-            self.lockfile.http_base_url(),
-            puuid
-        );
-        let resp2 = self
-            .http
-            .delete(fallback_url)
-            .header("Authorization", self.lockfile.basic_auth_header())
-            .send()
-            .await?;
-        if !resp2.status().is_success() {
-            return Err(LocalError::Status(resp2.status().as_u16()));
+        let payload = serde_json::json!({ "puuid": puuid, "pid": pid });
+        if let Err(err) = self
+            .send_json_ok(Method::DELETE, "/chat/v4/blocked", &payload)
+            .await
+        {
+            if puuid.trim().is_empty() || !matches!(err, LocalError::Status(_)) {
+                return Err(err);
+            }
+            // Fallback path variant used on some Riot Client builds.
+            let resp2 = self
+                .req(Method::DELETE, &format!("/chat/v4/blocked/{puuid}"))
+                .send()
+                .await?;
+            if !resp2.status().is_success() {
+                return Err(LocalError::Status(resp2.status().as_u16()));
+            }
         }
         Ok(())
     }
@@ -843,17 +749,7 @@ impl LocalRiotClient {
             #[serde(default)]
             requests: Vec<RawFriendRequest>,
         }
-        let url = format!("{}/chat/v4/friendrequests", self.lockfile.http_base_url());
-        let resp = self
-            .http
-            .get(url)
-            .header("Authorization", self.lockfile.basic_auth_header())
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            return Err(LocalError::Status(resp.status().as_u16()));
-        }
-        let parsed: Resp = resp.json().await?;
+        let parsed: Resp = self.get_json("/chat/v4/friendrequests").await?;
         Ok(parsed
             .requests
             .into_iter()
@@ -881,39 +777,22 @@ impl LocalRiotClient {
         game_name: &str,
         tag_line: &str,
     ) -> Result<(), LocalError> {
-        let url = format!("{}/chat/v4/friendrequests", self.lockfile.http_base_url());
-        let payload = serde_json::json!({
-            "game_name": game_name,
-            "game_tag": tag_line,
-        });
-        let resp = self
-            .http
-            .post(url)
-            .header("Authorization", self.lockfile.basic_auth_header())
-            .json(&payload)
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            return Err(LocalError::Status(resp.status().as_u16()));
-        }
-        Ok(())
+        self.send_json_ok(
+            Method::POST,
+            "/chat/v4/friendrequests",
+            &serde_json::json!({ "game_name": game_name, "game_tag": tag_line }),
+        )
+        .await
     }
 
     /// Decline an incoming or cancel an outgoing friend request (`DELETE /chat/v4/friendrequests`).
     pub async fn delete_friend_request(&self, pid: &str) -> Result<(), LocalError> {
-        let url = format!("{}/chat/v4/friendrequests", self.lockfile.http_base_url());
-        let payload = serde_json::json!({ "pid": pid });
-        let resp = self
-            .http
-            .delete(url)
-            .header("Authorization", self.lockfile.basic_auth_header())
-            .json(&payload)
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            return Err(LocalError::Status(resp.status().as_u16()));
-        }
-        Ok(())
+        self.send_json_ok(
+            Method::DELETE,
+            "/chat/v4/friendrequests",
+            &serde_json::json!({ "pid": pid }),
+        )
+        .await
     }
 }
 

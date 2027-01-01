@@ -6,6 +6,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use futures_util::future::try_join_all;
 use reqwest::{Client, Method, StatusCode};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use thiserror::Error;
 
 use crate::models::{
@@ -54,25 +55,23 @@ impl RiotSessionAuth {
         BASE64.encode(PLATFORM_JSON)
     }
 
+    fn resolve_base(&self, default: impl FnOnce() -> String) -> String {
+        self.base_url_override
+            .as_deref()
+            .map(|ov| ov.trim_end_matches('/').to_string())
+            .unwrap_or_else(default)
+    }
+
     pub fn glz_base(&self) -> String {
-        if let Some(ov) = &self.base_url_override {
-            return ov.trim_end_matches('/').to_string();
-        }
-        format!("https://glz-{}-1.{}.a.pvp.net", self.region, self.shard)
+        self.resolve_base(|| format!("https://glz-{}-1.{}.a.pvp.net", self.region, self.shard))
     }
 
     pub fn pd_base(&self) -> String {
-        if let Some(ov) = &self.base_url_override {
-            return ov.trim_end_matches('/').to_string();
-        }
-        format!("https://pd.{}.a.pvp.net", self.shard)
+        self.resolve_base(|| format!("https://pd.{}.a.pvp.net", self.shard))
     }
 
     pub fn shared_base(&self) -> String {
-        if let Some(ov) = &self.base_url_override {
-            return ov.trim_end_matches('/').to_string();
-        }
-        format!("https://shared.{}.a.pvp.net", self.shard)
+        self.resolve_base(|| format!("https://shared.{}.a.pvp.net", self.shard))
     }
 }
 
@@ -110,8 +109,6 @@ struct RawSeason {
 pub struct SessionStateResponse {
     #[serde(default)]
     pub loop_state: String,
-    #[serde(default)]
-    pub loop_state_metadata: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -124,10 +121,6 @@ pub struct MatchIdResponse {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct RawPlayerIdentity {
-    #[serde(default)]
-    pub subject: String,
-    #[serde(rename = "PlayerCardID", default)]
-    pub player_card_id: String,
     #[serde(default)]
     pub account_level: u32,
     #[serde(default)]
@@ -144,8 +137,6 @@ pub struct PregamePlayer {
     pub character_id: String,
     #[serde(default)]
     pub character_selection_state: String,
-    #[serde(default)]
-    pub competitive_tier: u32,
     pub player_identity: RawPlayerIdentity,
 }
 
@@ -330,13 +321,21 @@ impl RemoteRiotClient {
         Ok(resp.bytes().await?.to_vec())
     }
 
+    async fn get_json<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        auth: &RiotSessionAuth,
+    ) -> Result<T, RiotApiError> {
+        let bytes = self.send_bytes(Method::GET, url, auth, None).await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
     pub async fn get_seasons(
         &self,
         auth: &RiotSessionAuth,
     ) -> Result<SeasonMetadata, RiotApiError> {
         let url = format!("{}/content-service/v3/content", auth.shared_base());
-        let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
-        let parsed: ContentResponse = serde_json::from_slice(&bytes)?;
+        let parsed: ContentResponse = self.get_json(&url, auth).await?;
 
         let mut meta = SeasonMetadata::default();
         let ep5_start = parsed
@@ -371,8 +370,7 @@ impl RemoteRiotClient {
             auth.glz_base(),
             auth.self_puuid
         );
-        let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
-        Ok(serde_json::from_slice(&bytes)?)
+        self.get_json(&url, auth).await
     }
 
     pub async fn get_pregame_match_id(
@@ -380,8 +378,7 @@ impl RemoteRiotClient {
         auth: &RiotSessionAuth,
     ) -> Result<String, RiotApiError> {
         let url = format!("{}/pregame/v1/players/{}", auth.glz_base(), auth.self_puuid);
-        let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
-        let parsed: MatchIdResponse = serde_json::from_slice(&bytes)?;
+        let parsed: MatchIdResponse = self.get_json(&url, auth).await?;
         Ok(parsed.match_id)
     }
 
@@ -391,8 +388,7 @@ impl RemoteRiotClient {
         match_id: &str,
     ) -> Result<PregameMatchResponse, RiotApiError> {
         let url = format!("{}/pregame/v1/matches/{}", auth.glz_base(), match_id);
-        let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
-        Ok(serde_json::from_slice(&bytes)?)
+        self.get_json(&url, auth).await
     }
 
     pub async fn get_coregame_match_id(
@@ -404,8 +400,7 @@ impl RemoteRiotClient {
             auth.glz_base(),
             auth.self_puuid
         );
-        let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
-        let parsed: MatchIdResponse = serde_json::from_slice(&bytes)?;
+        let parsed: MatchIdResponse = self.get_json(&url, auth).await?;
         Ok(parsed.match_id)
     }
 
@@ -415,8 +410,7 @@ impl RemoteRiotClient {
         match_id: &str,
     ) -> Result<CoreGameMatchResponse, RiotApiError> {
         let url = format!("{}/core-game/v1/matches/{}", auth.glz_base(), match_id);
-        let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
-        Ok(serde_json::from_slice(&bytes)?)
+        self.get_json(&url, auth).await
     }
 
     /// Resolve Riot IDs in safe chunks of 10 (Riot's name-service can drop entries above ~10).
@@ -455,12 +449,6 @@ impl RemoteRiotClient {
 
     /// Fetch the local player's account level (`GET /account-xp/v1/players/{puuid}`).
     pub async fn get_account_level(&self, auth: &RiotSessionAuth) -> Result<u32, RiotApiError> {
-        let url = format!(
-            "{}/account-xp/v1/players/{}",
-            auth.pd_base(),
-            auth.self_puuid
-        );
-        let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
         #[derive(Deserialize)]
         #[serde(rename_all = "PascalCase")]
         struct AccountXpResp {
@@ -472,7 +460,12 @@ impl RemoteRiotClient {
             #[serde(default)]
             level: u32,
         }
-        let parsed: AccountXpResp = serde_json::from_slice(&bytes)?;
+        let url = format!(
+            "{}/account-xp/v1/players/{}",
+            auth.pd_base(),
+            auth.self_puuid
+        );
+        let parsed: AccountXpResp = self.get_json(&url, auth).await?;
         Ok(parsed.progress.map(|p| p.level).unwrap_or(0))
     }
 
@@ -483,8 +476,7 @@ impl RemoteRiotClient {
         seasons: &SeasonMetadata,
     ) -> Result<ExtractedRanks, RiotApiError> {
         let url = format!("{}/mmr/v1/players/{}", auth.pd_base(), puuid);
-        let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
-        let val: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let val: serde_json::Value = self.get_json(&url, auth).await?;
         Ok(extract_ranks_from_mmr(&val, seasons))
     }
 
@@ -551,15 +543,14 @@ impl RemoteRiotClient {
 
     /// Fetch player wallet balances (VP, Radianite, Kingdom Credits).
     pub async fn get_wallet(&self, auth: &RiotSessionAuth) -> Result<WalletBalances, RiotApiError> {
-        let url = format!("{}/store/v1/wallet/{}", auth.pd_base(), auth.self_puuid);
-        let bytes = self.send_bytes(Method::GET, &url, auth, None).await?;
         #[derive(Deserialize)]
         #[serde(rename_all = "PascalCase")]
         struct WalletResp {
             #[serde(default)]
             balances: HashMap<String, i64>,
         }
-        let parsed: WalletResp = serde_json::from_slice(&bytes)?;
+        let url = format!("{}/store/v1/wallet/{}", auth.pd_base(), auth.self_puuid);
+        let parsed: WalletResp = self.get_json(&url, auth).await?;
         Ok(WalletBalances {
             vp: *parsed.balances.get(VP_CURRENCY_ID).unwrap_or(&0),
             radianite: *parsed.balances.get(RADIANITE_CURRENCY_ID).unwrap_or(&0),
@@ -1171,106 +1162,161 @@ pub fn extract_ranks_from_mmr(mmr: &serde_json::Value, seasons: &SeasonMetadata)
     }
 }
 
-/// Zero-copy typed parser for `/match-details/v1/matches/{matchID}` (avoids allocating a
-/// `serde_json::Value` DOM over 150 KiB – 1.5 MiB payloads).
-pub fn parse_match_summary(raw_json: &[u8], target_puuid: &str) -> Option<MatchSummary> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawMatch<'a> {
-        #[serde(borrow)]
-        match_info: RawMatchInfo<'a>,
-        #[serde(borrow, default)]
-        players: Vec<RawMatchPlayer<'a>>,
-        #[serde(borrow, default)]
-        teams: Option<Vec<RawMatchTeam<'a>>>,
-        #[serde(borrow, default)]
-        round_results: Option<Vec<RawRoundResult<'a>>>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawMatchInfo<'a> {
-        match_id: &'a str,
-        #[serde(default)]
-        map_id: &'a str,
-        #[serde(rename = "queueID", default)]
-        queue_id: &'a str,
-        #[serde(default)]
-        game_start_millis: i64,
-        #[serde(default)]
-        completion_state: &'a str,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawMatchPlayer<'a> {
-        subject: &'a str,
-        #[serde(default)]
-        team_id: &'a str,
-        #[serde(default)]
-        character_id: &'a str,
-        stats: Option<RawPlayerStats>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawPlayerStats {
-        #[serde(default)]
-        kills: u32,
-        #[serde(default)]
-        deaths: u32,
-        #[serde(default)]
-        assists: u32,
-        #[serde(default)]
-        score: u32,
-        #[serde(default)]
-        rounds_played: u32,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawMatchTeam<'a> {
-        team_id: &'a str,
-        #[serde(default)]
-        won: bool,
-        rounds_won: Option<u32>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawRoundResult<'a> {
-        #[serde(borrow, default)]
-        player_stats: Vec<RawRoundPlayerStats<'a>>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawRoundPlayerStats<'a> {
-        subject: &'a str,
-        #[serde(default)]
-        #[serde(borrow)]
-        damage: Option<Vec<RawDamageEntry<'a>>>,
-        #[serde(borrow)]
-        kills: Option<Vec<RawKill<'a>>>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawKill<'a> {
-        round_time: u32,
-        killer: &'a str,
-        victim: &'a str,
-        #[serde(default, borrow)]
-        assistants: Vec<&'a str>,
-    }
-    #[derive(Deserialize)]
-    struct RawDamageEntry<'a> {
-        #[serde(default)]
-        receiver: &'a str,
-        #[serde(default)]
-        damage: u32,
-        #[serde(default)]
-        headshots: u32,
-        #[serde(default)]
-        bodyshots: u32,
-        #[serde(default)]
-        legshots: u32,
-    }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawMatch<'a> {
+    #[serde(borrow)]
+    match_info: RawMatchInfo<'a>,
+    #[serde(borrow, default)]
+    players: Vec<RawMatchPlayer<'a>>,
+    #[serde(borrow, default)]
+    teams: Option<Vec<RawMatchTeam<'a>>>,
+    #[serde(borrow, default)]
+    round_results: Option<Vec<RawRoundResult<'a>>>,
+}
 
-    let parsed: RawMatch<'_> = serde_json::from_slice(raw_json).ok()?;
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawMatchInfo<'a> {
+    match_id: &'a str,
+    #[serde(default)]
+    map_id: &'a str,
+    #[serde(rename = "queueID", default)]
+    queue_id: &'a str,
+    #[serde(default)]
+    game_start_millis: i64,
+    #[serde(default)]
+    game_length_millis: i64,
+    #[serde(default)]
+    completion_state: &'a str,
+    #[serde(default)]
+    season_id: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawMatchPlayer<'a> {
+    subject: &'a str,
+    #[serde(default)]
+    team_id: &'a str,
+    #[serde(default)]
+    character_id: &'a str,
+    #[serde(default)]
+    party_id: &'a str,
+    #[serde(default)]
+    competitive_tier: u32,
+    #[serde(default)]
+    account_level: u32,
+    stats: Option<RawPlayerStats>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPlayerStats {
+    #[serde(default)]
+    kills: u32,
+    #[serde(default)]
+    deaths: u32,
+    #[serde(default)]
+    assists: u32,
+    #[serde(default)]
+    score: u32,
+    #[serde(default)]
+    rounds_played: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawMatchTeam<'a> {
+    team_id: &'a str,
+    #[serde(default)]
+    won: bool,
+    rounds_won: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRoundResult<'a> {
+    #[serde(borrow, default)]
+    player_stats: Vec<RawRoundPlayerStats<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRoundPlayerStats<'a> {
+    subject: &'a str,
+    #[serde(default, borrow)]
+    damage: Option<Vec<RawDamageEntry<'a>>>,
+    #[serde(borrow)]
+    kills: Option<Vec<RawKill<'a>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawKill<'a> {
+    #[serde(default)]
+    round_time: u32,
+    #[serde(default)]
+    killer: &'a str,
+    #[serde(default)]
+    victim: &'a str,
+    #[serde(default, borrow)]
+    assistants: Vec<&'a str>,
+}
+
+#[derive(Deserialize)]
+struct RawDamageEntry<'a> {
+    #[serde(default)]
+    receiver: &'a str,
+    #[serde(default)]
+    damage: u32,
+    #[serde(default)]
+    headshots: u32,
+    #[serde(default)]
+    bodyshots: u32,
+    #[serde(default)]
+    legshots: u32,
+}
+
+fn resolve_team_outcome(
+    teams: &[RawMatchTeam<'_>],
+    self_team_id: &str,
+    completion_state: &str,
+) -> (MatchOutcome, Option<u32>, Option<u32>) {
+    let mut ally_won = None;
+    let mut enemy_won = None;
+    let mut ally_rounds = None;
+    let mut enemy_rounds = None;
+    for t in teams {
+        if t.team_id == self_team_id {
+            ally_won = Some(t.won);
+            ally_rounds = t.rounds_won;
+        } else {
+            enemy_won = Some(t.won);
+            enemy_rounds = t.rounds_won;
+        }
+    }
+    let total_rounds = ally_rounds.unwrap_or(0) + enemy_rounds.unwrap_or(0);
+    let outcome = if completion_state.eq_ignore_ascii_case("Remake")
+        || (completion_state.eq_ignore_ascii_case("Surrendered") && total_rounds <= 2)
+        || (ally_won == Some(false) && enemy_won == Some(false) && total_rounds <= 2)
+    {
+        MatchOutcome::Remake
+    } else if completion_state == "VoteDraw"
+        || (ally_won == Some(false) && enemy_won == Some(false))
+    {
+        MatchOutcome::Draw
+    } else if ally_won == Some(true) {
+        MatchOutcome::Win
+    } else if enemy_won == Some(true) {
+        MatchOutcome::Loss
+    } else {
+        MatchOutcome::Unknown
+    };
+    (outcome, ally_rounds, enemy_rounds)
+}
+
+fn parse_match_summary_from_raw(parsed: &RawMatch<'_>, target_puuid: &str) -> Option<MatchSummary> {
     let player = parsed
         .players
         .iter()
@@ -1364,44 +1410,13 @@ pub fn parse_match_summary(raw_json: &[u8], target_puuid: &str) -> Option<MatchS
         }
     }
 
-    let mut outcome = MatchOutcome::Unknown;
-    let mut ally_rounds = None;
-    let mut enemy_rounds = None;
-    if let Some(teams) = &parsed.teams {
-        let mut ally_won = None;
-        let mut enemy_won = None;
-        for t in teams {
-            if t.team_id == player.team_id {
-                ally_won = Some(t.won);
-                ally_rounds = t.rounds_won;
-            } else {
-                enemy_won = Some(t.won);
-                enemy_rounds = t.rounds_won;
-            }
-        }
-        let total_rounds = ally_rounds.unwrap_or(0) + enemy_rounds.unwrap_or(0);
-        if parsed
-            .match_info
-            .completion_state
-            .eq_ignore_ascii_case("Remake")
-            || (parsed
-                .match_info
-                .completion_state
-                .eq_ignore_ascii_case("Surrendered")
-                && total_rounds <= 2)
-            || (ally_won == Some(false) && enemy_won == Some(false) && total_rounds <= 2)
-        {
-            outcome = MatchOutcome::Remake;
-        } else if parsed.match_info.completion_state == "VoteDraw"
-            || (ally_won == Some(false) && enemy_won == Some(false))
-        {
-            outcome = MatchOutcome::Draw;
-        } else if ally_won == Some(true) {
-            outcome = MatchOutcome::Win;
-        } else if enemy_won == Some(true) {
-            outcome = MatchOutcome::Loss;
-        }
-    }
+    let (outcome, ally_rounds, enemy_rounds) = parsed
+        .teams
+        .as_deref()
+        .map(|teams| {
+            resolve_team_outcome(teams, player.team_id, parsed.match_info.completion_state)
+        })
+        .unwrap_or((MatchOutcome::Unknown, None, None));
 
     Some(MatchSummary {
         match_id: parsed.match_info.match_id.to_string(),
@@ -1427,6 +1442,13 @@ pub fn parse_match_summary(raw_json: &[u8], target_puuid: &str) -> Option<MatchS
     })
 }
 
+/// Zero-copy typed parser for `/match-details/v1/matches/{matchID}` (avoids allocating a
+/// `serde_json::Value` DOM over 150 KiB – 1.5 MiB payloads).
+pub fn parse_match_summary(raw_json: &[u8], target_puuid: &str) -> Option<MatchSummary> {
+    let parsed: RawMatch<'_> = serde_json::from_slice(raw_json).ok()?;
+    parse_match_summary_from_raw(&parsed, target_puuid)
+}
+
 /// Per-player stats and party membership extracted from `/match-details/v1/matches/{matchID}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinalizedPlayerDetail {
@@ -1445,7 +1467,6 @@ pub struct FinalizedPlayerDetail {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FinalizedMatchDetails {
     pub match_id: String,
-    pub started_at: i64,
     pub outcome: MatchOutcome,
     pub ally_rounds: Option<u32>,
     pub enemy_rounds: Option<u32>,
@@ -1460,85 +1481,12 @@ pub struct FinalizedMatchDetails {
     pub players: Vec<FinalizedPlayerDetail>,
 }
 
-/// Zero-copy parser extracting outcome, round score, per-player K/D/A, and `partyId`
+/// Zero-copy single-pass parser extracting outcome, round score, per-player K/D/A, and `partyId`
 /// from `/match-details/v1/matches/{matchID}`.
 pub fn parse_recorded_match_details(
     raw_json: &[u8],
     self_puuid: &str,
 ) -> Option<FinalizedMatchDetails> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawMatch<'a> {
-        #[serde(borrow)]
-        match_info: RawMatchInfo<'a>,
-        #[serde(borrow, default)]
-        players: Vec<RawPlayer<'a>>,
-        #[serde(borrow, default)]
-        teams: Option<Vec<RawTeam<'a>>>,
-        #[serde(borrow, default)]
-        round_results: Vec<RawRoundResult<'a>>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawMatchInfo<'a> {
-        match_id: &'a str,
-        #[serde(default)]
-        game_start_millis: i64,
-        #[serde(default)]
-        game_length_millis: i64,
-        #[serde(default)]
-        completion_state: &'a str,
-        #[serde(default)]
-        season_id: &'a str,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawPlayer<'a> {
-        subject: &'a str,
-        #[serde(default)]
-        team_id: &'a str,
-        #[serde(default)]
-        character_id: &'a str,
-        #[serde(default)]
-        party_id: &'a str,
-        #[serde(default)]
-        competitive_tier: u32,
-        #[serde(default)]
-        account_level: u32,
-        stats: Option<RawStats>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawStats {
-        #[serde(default)]
-        kills: u32,
-        #[serde(default)]
-        deaths: u32,
-        #[serde(default)]
-        assists: u32,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawRoundResult<'a> {
-        #[serde(borrow, default)]
-        player_stats: Vec<RawRoundPlayerStats<'a>>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawRoundPlayerStats<'a> {
-        subject: &'a str,
-        #[serde(default)]
-        kills: Vec<serde_json::Value>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawTeam<'a> {
-        team_id: &'a str,
-        #[serde(default)]
-        won: bool,
-        rounds_won: Option<u32>,
-    }
-
     let parsed: RawMatch<'_> = serde_json::from_slice(raw_json).ok()?;
     let self_team_id = parsed
         .players
@@ -1547,61 +1495,26 @@ pub fn parse_recorded_match_details(
         .map(|p| p.team_id)
         .unwrap_or("");
 
-    let mut outcome = MatchOutcome::Unknown;
-    let mut ally_rounds = None;
-    let mut enemy_rounds = None;
-    if let Some(teams) = &parsed.teams
-        && teams.len() == 2
-        && !self_team_id.is_empty()
-    {
-        let mut ally_won = None;
-        let mut enemy_won = None;
-        for t in teams {
-            if t.team_id == self_team_id {
-                ally_won = Some(t.won);
-                ally_rounds = t.rounds_won;
-            } else {
-                enemy_won = Some(t.won);
-                enemy_rounds = t.rounds_won;
-            }
-        }
-        let total_rounds = ally_rounds.unwrap_or(0) + enemy_rounds.unwrap_or(0);
-        if parsed
-            .match_info
-            .completion_state
-            .eq_ignore_ascii_case("Remake")
-            || (parsed
-                .match_info
-                .completion_state
-                .eq_ignore_ascii_case("Surrendered")
-                && total_rounds <= 2)
-            || (ally_won == Some(false) && enemy_won == Some(false) && total_rounds <= 2)
-        {
-            outcome = MatchOutcome::Remake;
-        } else if parsed.match_info.completion_state == "VoteDraw"
-            || (ally_won == Some(false) && enemy_won == Some(false))
-        {
-            outcome = MatchOutcome::Draw;
-        } else if ally_won == Some(true) {
-            outcome = MatchOutcome::Win;
-        } else if enemy_won == Some(true) {
-            outcome = MatchOutcome::Loss;
-        }
-    }
+    let (outcome, ally_rounds, enemy_rounds) = parsed
+        .teams
+        .as_deref()
+        .filter(|teams| teams.len() == 2 && !self_team_id.is_empty())
+        .map(|teams| resolve_team_outcome(teams, self_team_id, parsed.match_info.completion_state))
+        .unwrap_or((MatchOutcome::Unknown, None, None));
 
-    let mut self_aces = 0u32;
-    for rr in &parsed.round_results {
-        if let Some(ps) = rr
-            .player_stats
-            .iter()
-            .find(|p| p.subject.eq_ignore_ascii_case(self_puuid))
-            && ps.kills.len() >= 5
-        {
-            self_aces += 1;
-        }
-    }
+    let rounds = parsed.round_results.as_deref().unwrap_or(&[]);
+    let self_aces = rounds
+        .iter()
+        .filter(|rr| {
+            rr.player_stats
+                .iter()
+                .find(|p| p.subject.eq_ignore_ascii_case(self_puuid))
+                .and_then(|ps| ps.kills.as_ref())
+                .is_some_and(|kills| kills.len() >= 5)
+        })
+        .count() as u32;
 
-    let summary = parse_match_summary(raw_json, self_puuid);
+    let summary = parse_match_summary_from_raw(&parsed, self_puuid);
     let self_acs = summary
         .as_ref()
         .and_then(|s| (s.rounds_played > 0).then_some(s.score as f64 / s.rounds_played as f64));
@@ -1644,7 +1557,6 @@ pub fn parse_recorded_match_details(
 
     Some(FinalizedMatchDetails {
         match_id: parsed.match_info.match_id.to_string(),
-        started_at: parsed.match_info.game_start_millis / 1000,
         outcome,
         ally_rounds,
         enemy_rounds,
@@ -1652,7 +1564,7 @@ pub fn parse_recorded_match_details(
         self_hs_pct,
         self_adr,
         self_first_bloods,
-        self_aces: (!parsed.round_results.is_empty()).then_some(self_aces),
+        self_aces: (!rounds.is_empty()).then_some(self_aces),
         duration_secs,
         surrendered,
         season_id,

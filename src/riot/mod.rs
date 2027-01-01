@@ -4888,9 +4888,6 @@ pub async fn finalize_match_with_retry(
     let Some(raw) = raw_opt else {
         return false;
     };
-    let surrendered = parse_match_summary(&raw, &auth.self_puuid)
-        .map(|s| s.surrendered)
-        .unwrap_or(false);
     let mut finalized_rec: Option<RecordedMatch> = None;
     let mut updated_list: Option<Vec<RecordedMatch>> = None;
     if let Ok(mut db) = storage.lock() {
@@ -4903,7 +4900,7 @@ pub async fn finalize_match_with_retry(
         }
     }
     if let Some(rec) = finalized_rec {
-        dev_capture.record_finalized_match(&rec, surrendered);
+        dev_capture.record_finalized_match(&rec, rec.surrendered);
         if let Some(list) = updated_list {
             push_event(events, waker, RiotEvent::RecordedMatchesUpdated(list));
         }
@@ -4980,17 +4977,13 @@ fn spawn_finalize_pending_matches(
                     Err(_) => None,
                 }
             };
-            if let Some(bytes) = raw {
-                let surrendered = parse_match_summary(&bytes, &auth.self_puuid)
-                    .map(|s| s.surrendered)
-                    .unwrap_or(false);
-                if apply_finalized_details(&mut rec, &bytes)
-                    && let Ok(mut db) = storage.lock()
-                    && db.upsert_recorded_match(&rec).is_ok()
-                {
-                    dev_capture.record_finalized_match(&rec, surrendered);
-                    updated_any = true;
-                }
+            if let Some(bytes) = raw
+                && apply_finalized_details(&mut rec, &bytes)
+                && let Ok(mut db) = storage.lock()
+                && db.upsert_recorded_match(&rec).is_ok()
+            {
+                dev_capture.record_finalized_match(&rec, rec.surrendered);
+                updated_any = true;
             }
         }
         if updated_any

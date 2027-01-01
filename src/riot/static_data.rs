@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use chrono::Utc;
 use futures_util::stream::{self, StreamExt};
 use reqwest::Client;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -266,19 +267,21 @@ fn parse_highlight_rgb(rgba_hex: &str) -> u32 {
     }
 }
 
+async fn fetch_api_envelope<T: DeserializeOwned>(
+    http: &Client,
+    url: &str,
+) -> Result<ApiEnvelope<T>, reqwest::Error> {
+    http.get(url).send().await?.error_for_status()?.json().await
+}
+
 /// Check `https://valorant-api.com/v1/version` (~300 bytes) and refresh agents, maps,
 /// competitive tiers, skins, content tiers, bundles, queues, and PNG icons ONLY when `manifestId` changes.
 pub async fn sync_static_catalog(
     http: &Client,
     existing: Option<&StaticCatalog>,
 ) -> Result<(StaticCatalog, bool), StaticDataError> {
-    let ver: ApiEnvelope<VersionData> = http
-        .get("https://valorant-api.com/v1/version")
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let ver: ApiEnvelope<VersionData> =
+        fetch_api_envelope(http, "https://valorant-api.com/v1/version").await?;
 
     if let Some(prev) = existing
         && prev.manifest_id == ver.data.manifest_id
@@ -292,62 +295,25 @@ pub async fn sync_static_catalog(
 
     let (agents_resp, maps_resp, tiers_resp, skins_resp, ctiers_resp, bundles_resp, queues_resp) =
         tokio::try_join!(
-            async {
-                http.get("https://valorant-api.com/v1/agents?isPlayableCharacter=true")
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json::<ApiEnvelope<Vec<RawAgent>>>()
-                    .await
-            },
-            async {
-                http.get("https://valorant-api.com/v1/maps")
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json::<ApiEnvelope<Vec<RawMap>>>()
-                    .await
-            },
-            async {
-                http.get("https://valorant-api.com/v1/competitivetiers")
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json::<ApiEnvelope<Vec<RawTierTable>>>()
-                    .await
-            },
-            async {
-                http.get("https://valorant-api.com/v1/weapons/skins")
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json::<ApiEnvelope<Vec<RawSkin>>>()
-                    .await
-            },
-            async {
-                http.get("https://valorant-api.com/v1/contenttiers")
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json::<ApiEnvelope<Vec<RawContentTier>>>()
-                    .await
-            },
-            async {
-                http.get("https://valorant-api.com/v1/bundles")
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json::<ApiEnvelope<Vec<RawBundle>>>()
-                    .await
-            },
-            async {
-                http.get("https://valorant-api.com/v1/gamemodes/queues")
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json::<ApiEnvelope<Vec<RawQueue>>>()
-                    .await
-            }
+            fetch_api_envelope::<Vec<RawAgent>>(
+                http,
+                "https://valorant-api.com/v1/agents?isPlayableCharacter=true"
+            ),
+            fetch_api_envelope::<Vec<RawMap>>(http, "https://valorant-api.com/v1/maps"),
+            fetch_api_envelope::<Vec<RawTierTable>>(
+                http,
+                "https://valorant-api.com/v1/competitivetiers"
+            ),
+            fetch_api_envelope::<Vec<RawSkin>>(http, "https://valorant-api.com/v1/weapons/skins"),
+            fetch_api_envelope::<Vec<RawContentTier>>(
+                http,
+                "https://valorant-api.com/v1/contenttiers"
+            ),
+            fetch_api_envelope::<Vec<RawBundle>>(http, "https://valorant-api.com/v1/bundles"),
+            fetch_api_envelope::<Vec<RawQueue>>(
+                http,
+                "https://valorant-api.com/v1/gamemodes/queues"
+            )
         )?;
 
     let mut agents = HashMap::with_capacity(agents_resp.data.len());
@@ -510,21 +476,7 @@ pub async fn download_missing_icons(http: &Client, catalog: &StaticCatalog) {
         }
     }
 
-    stream::iter(tasks)
-        .map(|(url, path)| async move {
-            if let Ok(resp) = http.get(&url).send().await
-                && resp.status().is_success()
-                && let Ok(bytes) = resp.bytes().await
-            {
-                let tmp = path.with_extension("png.tmp");
-                if tokio::fs::write(&tmp, &bytes).await.is_ok() {
-                    let _ = tokio::fs::rename(&tmp, &path).await;
-                }
-            }
-        })
-        .buffer_unordered(8)
-        .collect::<Vec<()>>()
-        .await;
+    download_pngs(http, tasks, 8).await;
 }
 
 /// Download a few on-demand shop skin/bundle PNGs into `%LOCALAPPDATA%\Orb\assets\{manifest}\shop\`.
@@ -548,6 +500,10 @@ pub async fn download_shop_icons(http: &Client, manifest_id: &str, items: Vec<(S
         .filter(|(_, p)| !p.exists())
         .collect();
 
+    download_pngs(http, tasks, 6).await;
+}
+
+async fn download_pngs(http: &Client, tasks: Vec<(String, PathBuf)>, concurrency: usize) {
     stream::iter(tasks)
         .map(|(url, path)| async move {
             if let Ok(resp) = http.get(&url).send().await
@@ -560,7 +516,7 @@ pub async fn download_shop_icons(http: &Client, manifest_id: &str, items: Vec<(S
                 }
             }
         })
-        .buffer_unordered(6)
+        .buffer_unordered(concurrency)
         .collect::<Vec<()>>()
         .await;
 }
