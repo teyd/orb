@@ -27,10 +27,10 @@ try {
         $repo = $env:GITHUB_REPOSITORY
     }
 
-    Invoke-OrbCargo build --release --locked --bin orb --target-dir target --timings
-    Invoke-OrbCargo build --release --locked -p orb-setup --bin orb-setup --target-dir target
+    Invoke-OrbCargo build --release --locked -p orb --bin orb --example windows_setup -p orb-setup --bin orb-setup --target-dir target --timings
     $exe = Get-Item target/release/orb.exe
     $stub = Get-Item target/release/orb-setup.exe
+    $packTool = Get-Item target/release/examples/windows_setup.exe
     $actualVersion = & $exe.FullName --version | Out-String
     if ($LASTEXITCODE -or $actualVersion.Trim() -cne "Orb $version") { throw 'Wrong version in orb.exe.' }
 
@@ -42,7 +42,8 @@ try {
     $setupPath = Join-Path $dist 'OrbSetup.exe'
     & $tar --zstd -cf $tarPath -C $exe.DirectoryName orb.exe
     if ($LASTEXITCODE) { throw 'Cannot create update bundle.' }
-    Invoke-OrbCargo run --locked --profile ci-test --example windows_setup '--' $stub.FullName $exe.FullName $tarPath $setupPath "$work/setup"
+    & $packTool.FullName $stub.FullName $exe.FullName $tarPath $setupPath "$work/setup"
+    if ($LASTEXITCODE) { throw 'Cannot assemble or verify OrbSetup.exe.' }
 
     $manifestPath = Join-Path $dist 'latest.json'
     $url = "https://github.com/$repo/releases/download/v$version/$bundle"
@@ -68,7 +69,8 @@ try {
         }
     } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
 
-    Invoke-OrbCargo run --locked --profile ci-test --example windows_setup '--' --verify-manifest $manifestPath $version
+    & $packTool.FullName --verify-manifest $manifestPath $version
+    if ($LASTEXITCODE) { throw 'Cannot verify latest.json manifest.' }
     $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
     $entry = $manifest.release.targets.'windows-x86_64'
     if ($manifest.schema -ne 1 -or $manifest.release.version -cne $version -or
