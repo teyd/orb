@@ -284,41 +284,22 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if matches_shortcut(ev, 'f') && !ev.mods.alt && !ev.mods.shift {
         return handle_ctrl_f(s, tx);
     }
-    if matches_shortcut(ev, '1') {
-        navigate_to(s, Route::LiveMatch);
-        return true;
-    }
-    if matches_shortcut(ev, '2') {
-        navigate_to(s, Route::MatchHistory);
-        return true;
-    }
-    if matches_shortcut(ev, '3') && s.settings.dodge_list_enabled {
-        navigate_to(s, Route::DodgeList);
-        return true;
-    }
-    if matches_shortcut(ev, '4') {
-        navigate_to(s, Route::PlayersHistory);
-        return true;
-    }
-    if matches_shortcut(ev, '5') {
-        navigate_to(s, Route::Shop);
-        return true;
-    }
-    if matches_shortcut(ev, '6') {
-        navigate_to(s, Route::Friends);
-        return true;
-    }
-    if matches_shortcut(ev, '7') {
-        navigate_to(s, Route::Blocklist);
-        return true;
-    }
-    if matches_shortcut(ev, '8') && s.settings.account_manager_enabled {
-        navigate_to(s, Route::Accounts);
-        return true;
-    }
-    if matches_shortcut(ev, ',') {
-        navigate_to(s, Route::Settings);
-        return true;
+    const ROUTE_SHORTCUTS: &[(char, Route)] = &[
+        ('1', Route::LiveMatch),
+        ('2', Route::MatchHistory),
+        ('3', Route::DodgeList),
+        ('4', Route::PlayersHistory),
+        ('5', Route::Shop),
+        ('6', Route::Friends),
+        ('7', Route::Blocklist),
+        ('8', Route::Accounts),
+        (',', Route::Settings),
+    ];
+    for &(ch, route) in ROUTE_SHORTCUTS {
+        if matches_shortcut(ev, ch) && route_enabled(s, route) {
+            navigate_to(s, route);
+            return true;
+        }
     }
     if ev.mods.alt
         && ev.key == Key::Left
@@ -818,8 +799,7 @@ fn navigate_to(s: &mut AppState, target: Route) {
     if !route_enabled(s, target) {
         return;
     }
-    s.history_popover = None;
-    s.history_popover_search = rune::TextEdit::default();
+    s.close_history_popover();
     s.batch_open_menu = None;
     s.tool_editor = None;
     if s.route != target {

@@ -17,6 +17,33 @@ use crate::riot::static_data::StaticCatalog;
 use crate::riot::{LiveMatchSnapshot, RiotCommand, RiotEvent, RosterPlayer};
 use crate::storage::Storage;
 
+fn load_png_dir<K: Eq + std::hash::Hash>(
+    cache: &ImageCache,
+    dir: &std::path::Path,
+    size: f32,
+    wait_sync: bool,
+    target: &mut HashMap<K, Image>,
+    parse_key: impl Fn(&str) -> Option<K>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("png")
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            && let Some(key) = parse_key(stem)
+            && let std::collections::hash_map::Entry::Vacant(e) = target.entry(key)
+        {
+            let img = cache.file_scaled(&path, size, 2.0);
+            if wait_sync {
+                let _ = img.wait();
+            }
+            e.insert(img);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Route {
     #[default]
@@ -292,8 +319,6 @@ pub struct AppState {
     pub history_popover: Option<HistoryFilterStep>,
     pub history_popover_search: TextEdit,
     pub selected_recorded_match: Option<String>,
-    pub history_account_filter: Option<String>,
-    pub history_queue_filter: Option<String>,
     pub history_search_edit: TextEdit,
     pub search_edit: TextEdit,
     pub players_renamed_only: bool,
@@ -487,8 +512,6 @@ impl AppState {
             history_popover: None,
             history_popover_search: TextEdit::default(),
             selected_recorded_match: None,
-            history_account_filter: None,
-            history_queue_filter: None,
             history_search_edit: TextEdit::default(),
             search_edit: TextEdit::default(),
             players_renamed_only: false,
@@ -903,243 +926,42 @@ impl AppState {
         self.trigger_history_query();
     }
 
-    pub fn add_history_rule(&mut self, rule: crate::filter::FilterRule) {
-        self.history_rules.push(rule);
+    pub fn send_cmd(&self, cmd: RiotCommand) -> bool {
+        self.cmd_tx.as_ref().is_some_and(|tx| tx.send(cmd).is_ok())
+    }
+
+    pub fn show_toast(&mut self, msg: impl Into<String>) {
+        self.toast_message = Some(msg.into());
+        self.toast_shown_at = None;
+    }
+
+    pub fn close_history_popover(&mut self) {
         self.history_popover = None;
         self.history_popover_search = TextEdit::default();
+    }
+
+    pub fn add_history_rule(&mut self, rule: crate::filter::FilterRule) {
+        self.history_rules.push(rule);
+        self.close_history_popover();
         self.trigger_history_query();
     }
 
     pub fn is_history_rule_selected(&self, rule: &crate::filter::FilterRule) -> bool {
-        use crate::filter::FilterRule;
-        match rule {
-            FilterRule::Map { map_ids, .. } => map_ids.first().is_some_and(|id| {
-                self.history_rules.iter().any(|r| {
-                    matches!(r, FilterRule::Map { map_ids: ids, .. } if ids.iter().any(|x| x.eq_ignore_ascii_case(id)))
-                })
-            }),
-            FilterRule::Queue { queue_ids, .. } => queue_ids.first().is_some_and(|id| {
-                self.history_rules.iter().any(|r| {
-                    matches!(r, FilterRule::Queue { queue_ids: ids, .. } if ids.iter().any(|x| x.eq_ignore_ascii_case(id)))
-                })
-            }),
-            FilterRule::Outcome { outcomes, .. } => outcomes.first().is_some_and(|o| {
-                self.history_rules.iter().any(|r| {
-                    matches!(r, FilterRule::Outcome { outcomes: os, .. } if os.contains(o))
-                })
-            }),
-            FilterRule::Account { accounts, .. } => accounts.first().is_some_and(|a| {
-                self.history_rules.iter().any(|r| {
-                    matches!(r, FilterRule::Account { accounts: accs, .. } if accs.iter().any(|x| x.eq_ignore_ascii_case(a)))
-                })
-            }),
-            FilterRule::Agent {
-                relation,
-                agent_ids,
-                ..
-            } => agent_ids.first().is_some_and(|id| {
-                self.history_rules.iter().any(|r| {
-                    matches!(r, FilterRule::Agent { relation: rel, agent_ids: ids, .. } if rel == relation && ids.iter().any(|x| x.eq_ignore_ascii_case(id)))
-                })
-            }),
-            FilterRule::Party { buckets, .. } => buckets.first().is_some_and(|b| {
-                self.history_rules.iter().any(|r| {
-                    matches!(r, FilterRule::Party { buckets: bs, .. } if bs.contains(b))
-                })
-            }),
-            other => self.history_rules.iter().any(|r| r == other),
-        }
+        self.history_rules.iter().any(|r| r.contains_single(rule))
     }
 
     pub fn toggle_or_add_history_rule(&mut self, rule: crate::filter::FilterRule) {
-        use crate::filter::FilterRule;
         if let Some(HistoryFilterStep::Edit(idx, _)) = self.history_popover {
             let mut keep_open = false;
             let mut remove_empty = false;
             if let Some(current) = self.history_rules.get_mut(idx) {
-                match (current, rule) {
-                    (
-                        FilterRule::Map {
-                            map_ids, labels, ..
-                        },
-                        FilterRule::Map {
-                            map_ids: next_ids,
-                            labels: next_labels,
-                            ..
-                        },
-                    ) => {
+                match current.toggle_single(rule) {
+                    Ok(empty) => {
                         keep_open = true;
-                        if let (Some(id), Some(lbl)) =
-                            (next_ids.into_iter().next(), next_labels.into_iter().next())
-                        {
-                            if let Some(i) =
-                                map_ids.iter().position(|x| x.eq_ignore_ascii_case(&id))
-                            {
-                                map_ids.remove(i);
-                                if i < labels.len() {
-                                    labels.remove(i);
-                                }
-                            } else {
-                                map_ids.push(id);
-                                labels.push(lbl);
-                            }
-                            remove_empty = map_ids.is_empty();
-                        }
+                        remove_empty = empty;
                     }
-                    (
-                        FilterRule::Queue {
-                            queue_ids, labels, ..
-                        },
-                        FilterRule::Queue {
-                            queue_ids: next_ids,
-                            labels: next_labels,
-                            ..
-                        },
-                    ) => {
-                        keep_open = true;
-                        if let (Some(id), Some(lbl)) =
-                            (next_ids.into_iter().next(), next_labels.into_iter().next())
-                        {
-                            if let Some(i) =
-                                queue_ids.iter().position(|x| x.eq_ignore_ascii_case(&id))
-                            {
-                                queue_ids.remove(i);
-                                if i < labels.len() {
-                                    labels.remove(i);
-                                }
-                            } else {
-                                queue_ids.push(id);
-                                labels.push(lbl);
-                            }
-                            remove_empty = queue_ids.is_empty();
-                        }
-                    }
-                    (
-                        FilterRule::Server { servers, .. },
-                        FilterRule::Server {
-                            servers: next_servers,
-                            ..
-                        },
-                    ) => {
-                        keep_open = true;
-                        if let Some(srv) = next_servers.into_iter().next() {
-                            if let Some(i) =
-                                servers.iter().position(|x| x.eq_ignore_ascii_case(&srv))
-                            {
-                                servers.remove(i);
-                            } else {
-                                servers.push(srv);
-                            }
-                            remove_empty = servers.is_empty();
-                        }
-                    }
-                    (
-                        FilterRule::Account { accounts, .. },
-                        FilterRule::Account {
-                            accounts: next_accounts,
-                            ..
-                        },
-                    ) => {
-                        keep_open = true;
-                        if let Some(acc) = next_accounts.into_iter().next() {
-                            if let Some(i) =
-                                accounts.iter().position(|x| x.eq_ignore_ascii_case(&acc))
-                            {
-                                accounts.remove(i);
-                            } else {
-                                accounts.push(acc);
-                            }
-                            remove_empty = accounts.is_empty();
-                        }
-                    }
-                    (
-                        FilterRule::Agent {
-                            relation,
-                            agent_ids,
-                            labels,
-                            ..
-                        },
-                        FilterRule::Agent {
-                            relation: next_rel,
-                            agent_ids: next_ids,
-                            labels: next_labels,
-                            ..
-                        },
-                    ) if *relation == next_rel => {
-                        keep_open = true;
-                        if let (Some(id), Some(lbl)) =
-                            (next_ids.into_iter().next(), next_labels.into_iter().next())
-                        {
-                            if let Some(i) =
-                                agent_ids.iter().position(|x| x.eq_ignore_ascii_case(&id))
-                            {
-                                agent_ids.remove(i);
-                                if i < labels.len() {
-                                    labels.remove(i);
-                                }
-                            } else {
-                                agent_ids.push(id);
-                                labels.push(lbl);
-                            }
-                            remove_empty = agent_ids.is_empty();
-                        }
-                    }
-                    (
-                        FilterRule::Outcome { outcomes, .. },
-                        FilterRule::Outcome {
-                            outcomes: next_outcomes,
-                            ..
-                        },
-                    ) => {
-                        keep_open = true;
-                        if let Some(o) = next_outcomes.into_iter().next() {
-                            if let Some(i) = outcomes.iter().position(|x| *x == o) {
-                                outcomes.remove(i);
-                            } else {
-                                outcomes.push(o);
-                            }
-                            remove_empty = outcomes.is_empty();
-                        }
-                    }
-                    (
-                        FilterRule::Party { buckets, .. },
-                        FilterRule::Party {
-                            buckets: next_buckets,
-                            ..
-                        },
-                    ) => {
-                        keep_open = true;
-                        if let Some(b) = next_buckets.into_iter().next() {
-                            if let Some(i) = buckets.iter().position(|x| *x == b) {
-                                buckets.remove(i);
-                            } else {
-                                buckets.push(b);
-                            }
-                            remove_empty = buckets.is_empty();
-                        }
-                    }
-                    (current, mut replacement) => {
-                        match (&*current, &mut replacement) {
-                            (FilterRule::Map { op, .. }, FilterRule::Map { op: next, .. })
-                            | (FilterRule::Queue { op, .. }, FilterRule::Queue { op: next, .. })
-                            | (
-                                FilterRule::Server { op, .. },
-                                FilterRule::Server { op: next, .. },
-                            )
-                            | (
-                                FilterRule::Account { op, .. },
-                                FilterRule::Account { op: next, .. },
-                            )
-                            | (FilterRule::Agent { op, .. }, FilterRule::Agent { op: next, .. })
-                            | (
-                                FilterRule::Outcome { op, .. },
-                                FilterRule::Outcome { op: next, .. },
-                            )
-                            | (FilterRule::Party { op, .. }, FilterRule::Party { op: next, .. }) => {
-                                *next = *op;
-                            }
-                            _ => {}
-                        }
+                    Err(mut replacement) => {
+                        replacement.copy_op_from(current);
                         *current = replacement;
                     }
                 }
@@ -1149,222 +971,23 @@ impl AppState {
                 keep_open = false;
             }
             if !keep_open {
-                self.history_popover = None;
-                self.history_popover_search = TextEdit::default();
+                self.close_history_popover();
             }
             self.trigger_history_query();
             return;
         }
-        let mut is_multi_select = true;
-        match rule {
-            FilterRule::Map {
-                op,
-                map_ids,
-                labels,
-            } => {
-                if let (Some(id), Some(lbl)) =
-                    (map_ids.into_iter().next(), labels.into_iter().next())
-                {
-                    if let Some(pos) = self
-                        .history_rules
-                        .iter()
-                        .position(|r| matches!(r, FilterRule::Map { .. }))
-                    {
-                        if let FilterRule::Map {
-                            map_ids, labels, ..
-                        } = &mut self.history_rules[pos]
-                        {
-                            if let Some(i) =
-                                map_ids.iter().position(|x| x.eq_ignore_ascii_case(&id))
-                            {
-                                map_ids.remove(i);
-                                if i < labels.len() {
-                                    labels.remove(i);
-                                }
-                                if map_ids.is_empty() {
-                                    self.history_rules.remove(pos);
-                                }
-                            } else {
-                                map_ids.push(id);
-                                labels.push(lbl);
-                            }
-                        }
-                    } else {
-                        self.history_rules.push(FilterRule::Map {
-                            op,
-                            map_ids: vec![id],
-                            labels: vec![lbl],
-                        });
-                    }
+        let is_multi_select = rule.is_multi_select();
+        if is_multi_select {
+            if let Some(pos) = self.history_rules.iter().position(|r| r.same_bucket(&rule)) {
+                if let Ok(true) = self.history_rules[pos].toggle_single(rule) {
+                    self.history_rules.remove(pos);
                 }
+            } else {
+                self.history_rules.push(rule);
             }
-            FilterRule::Queue {
-                op,
-                queue_ids,
-                labels,
-            } => {
-                if let (Some(id), Some(lbl)) =
-                    (queue_ids.into_iter().next(), labels.into_iter().next())
-                {
-                    if let Some(pos) = self
-                        .history_rules
-                        .iter()
-                        .position(|r| matches!(r, FilterRule::Queue { .. }))
-                    {
-                        if let FilterRule::Queue {
-                            queue_ids, labels, ..
-                        } = &mut self.history_rules[pos]
-                        {
-                            if let Some(i) =
-                                queue_ids.iter().position(|x| x.eq_ignore_ascii_case(&id))
-                            {
-                                queue_ids.remove(i);
-                                if i < labels.len() {
-                                    labels.remove(i);
-                                }
-                                if queue_ids.is_empty() {
-                                    self.history_rules.remove(pos);
-                                }
-                            } else {
-                                queue_ids.push(id);
-                                labels.push(lbl);
-                            }
-                        }
-                    } else {
-                        self.history_rules.push(FilterRule::Queue {
-                            op,
-                            queue_ids: vec![id],
-                            labels: vec![lbl],
-                        });
-                    }
-                }
-            }
-            FilterRule::Outcome { op, outcomes } => {
-                if let Some(o) = outcomes.into_iter().next() {
-                    if let Some(pos) = self
-                        .history_rules
-                        .iter()
-                        .position(|r| matches!(r, FilterRule::Outcome { .. }))
-                    {
-                        if let FilterRule::Outcome { outcomes, .. } = &mut self.history_rules[pos] {
-                            if let Some(i) = outcomes.iter().position(|x| *x == o) {
-                                outcomes.remove(i);
-                                if outcomes.is_empty() {
-                                    self.history_rules.remove(pos);
-                                }
-                            } else {
-                                outcomes.push(o);
-                            }
-                        }
-                    } else {
-                        self.history_rules.push(FilterRule::Outcome {
-                            op,
-                            outcomes: vec![o],
-                        });
-                    }
-                }
-            }
-            FilterRule::Account { op, accounts } => {
-                if let Some(acc) = accounts.into_iter().next() {
-                    if let Some(pos) = self
-                        .history_rules
-                        .iter()
-                        .position(|r| matches!(r, FilterRule::Account { .. }))
-                    {
-                        if let FilterRule::Account { accounts, .. } = &mut self.history_rules[pos] {
-                            if let Some(i) =
-                                accounts.iter().position(|x| x.eq_ignore_ascii_case(&acc))
-                            {
-                                accounts.remove(i);
-                                if accounts.is_empty() {
-                                    self.history_rules.remove(pos);
-                                }
-                            } else {
-                                accounts.push(acc);
-                            }
-                        }
-                    } else {
-                        self.history_rules.push(FilterRule::Account {
-                            op,
-                            accounts: vec![acc],
-                        });
-                    }
-                }
-            }
-            FilterRule::Agent {
-                relation,
-                op,
-                agent_ids,
-                labels,
-            } => {
-                if let (Some(id), Some(lbl)) =
-                    (agent_ids.into_iter().next(), labels.into_iter().next())
-                {
-                    if let Some(pos) = self.history_rules.iter().position(|r| {
-                        matches!(r, FilterRule::Agent { relation: rel, .. } if *rel == relation)
-                    }) {
-                        if let FilterRule::Agent {
-                            agent_ids, labels, ..
-                        } = &mut self.history_rules[pos]
-                        {
-                            if let Some(i) =
-                                agent_ids.iter().position(|x| x.eq_ignore_ascii_case(&id))
-                            {
-                                agent_ids.remove(i);
-                                if i < labels.len() {
-                                    labels.remove(i);
-                                }
-                                if agent_ids.is_empty() {
-                                    self.history_rules.remove(pos);
-                                }
-                            } else {
-                                agent_ids.push(id);
-                                labels.push(lbl);
-                            }
-                        }
-                    } else {
-                        self.history_rules.push(FilterRule::Agent {
-                            relation,
-                            op,
-                            agent_ids: vec![id],
-                            labels: vec![lbl],
-                        });
-                    }
-                }
-            }
-            FilterRule::Party { op, buckets } => {
-                if let Some(b) = buckets.into_iter().next() {
-                    if let Some(pos) = self
-                        .history_rules
-                        .iter()
-                        .position(|r| matches!(r, FilterRule::Party { .. }))
-                    {
-                        if let FilterRule::Party { buckets, .. } = &mut self.history_rules[pos] {
-                            if let Some(i) = buckets.iter().position(|x| *x == b) {
-                                buckets.remove(i);
-                                if buckets.is_empty() {
-                                    self.history_rules.remove(pos);
-                                }
-                            } else {
-                                buckets.push(b);
-                            }
-                        }
-                    } else {
-                        self.history_rules.push(FilterRule::Party {
-                            op,
-                            buckets: vec![b],
-                        });
-                    }
-                }
-            }
-            other => {
-                is_multi_select = false;
-                self.history_rules.push(other);
-            }
-        }
-        if !is_multi_select {
-            self.history_popover = None;
-            self.history_popover_search = TextEdit::default();
+        } else {
+            self.history_rules.push(rule);
+            self.close_history_popover();
         }
         self.trigger_history_query();
     }
@@ -1603,10 +1226,7 @@ impl AppState {
         self.history_sort = Default::default();
         self.history_rules.clear();
         self.history_search_edit.clear();
-        self.history_account_filter = None;
-        self.history_queue_filter = None;
-        self.history_popover = None;
-        self.history_popover_search = TextEdit::default();
+        self.close_history_popover();
         self.history_filtered_matches = None;
         self.history_stats = None;
         self.trigger_history_query();
@@ -1954,46 +1574,22 @@ impl AppState {
         let Some(cache) = &self.image_cache else {
             return;
         };
-
-        let agents_dir = root.join("agents");
-        if let Ok(entries) = std::fs::read_dir(&agents_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|s| s.to_str()) == Some("png")
-                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                {
-                    let key = stem.to_ascii_lowercase();
-                    if let std::collections::hash_map::Entry::Vacant(e) =
-                        self.agent_images.entry(key)
-                    {
-                        let img = cache.file_scaled(&path, 32.0, 2.0);
-                        if wait_sync {
-                            let _ = img.wait();
-                        }
-                        e.insert(img);
-                    }
-                }
-            }
-        }
-
-        let tiers_dir = root.join("tiers");
-        if let Ok(entries) = std::fs::read_dir(&tiers_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|s| s.to_str()) == Some("png")
-                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                    && let Ok(tier_num) = stem.parse::<u32>()
-                    && let std::collections::hash_map::Entry::Vacant(e) =
-                        self.tier_images.entry(tier_num)
-                {
-                    let img = cache.file_scaled(&path, 24.0, 2.0);
-                    if wait_sync {
-                        let _ = img.wait();
-                    }
-                    e.insert(img);
-                }
-            }
-        }
+        load_png_dir(
+            cache,
+            &root.join("agents"),
+            32.0,
+            wait_sync,
+            &mut self.agent_images,
+            |stem| Some(stem.to_ascii_lowercase()),
+        );
+        load_png_dir(
+            cache,
+            &root.join("tiers"),
+            24.0,
+            wait_sync,
+            &mut self.tier_images,
+            |stem| stem.parse::<u32>().ok(),
+        );
     }
 
     fn hydrate_shop_images(&mut self, wait_sync: bool) {
@@ -2074,24 +1670,14 @@ impl AppState {
         let Some(cache) = &self.image_cache else {
             return;
         };
-        if let Ok(entries) = std::fs::read_dir(&maps_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|s| s.to_str()) == Some("png")
-                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                {
-                    let key = stem.to_ascii_lowercase();
-                    if let std::collections::hash_map::Entry::Vacant(e) = self.map_images.entry(key)
-                    {
-                        let img = cache.file_scaled(&path, 520.0, 2.0);
-                        if wait_sync {
-                            let _ = img.wait();
-                        }
-                        e.insert(img);
-                    }
-                }
-            }
-        }
+        load_png_dir(
+            cache,
+            &maps_dir,
+            520.0,
+            wait_sync,
+            &mut self.map_images,
+            |stem| Some(stem.to_ascii_lowercase()),
+        );
     }
 
     /// Release off-screen caches when Rune's idle rest timer fires.
@@ -2760,37 +2346,7 @@ impl AppState {
 
     pub fn close_inspector(&mut self) {
         self.inspector = None;
-        if let Some(tx) = &self.cmd_tx {
-            let _ = tx.send(RiotCommand::CloseInspector);
-        }
-    }
-
-    pub fn load_older_matches(&mut self) {
-        let (Some(ins), Some(tx)) = (&mut self.inspector, &self.cmd_tx) else {
-            return;
-        };
-        if ins.loading || ins.total_count < ins.page_size {
-            return;
-        }
-        let start = ins.page_start + ins.total_count;
-        let depth = 20;
-        self.next_inspector_gen = self.next_inspector_gen.wrapping_add(1);
-        if tx
-            .send(RiotCommand::InspectPlayer {
-                puuid: ins.puuid.clone(),
-                start,
-                depth,
-                generation: self.next_inspector_gen,
-            })
-            .is_ok()
-        {
-            ins.generation = self.next_inspector_gen;
-            ins.page_start = start;
-            ins.page_size = depth;
-            ins.loaded_count = 0;
-            ins.total_count = 0;
-            ins.loading = true;
-        }
+        self.send_cmd(RiotCommand::CloseInspector);
     }
 
     pub fn find_roster_player(&self, puuid: &str) -> Option<&RosterPlayer> {

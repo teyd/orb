@@ -473,6 +473,232 @@ pub struct MatchFilterQuery {
     pub offset: usize,
 }
 
+fn toggle_ci_str(items: &mut Vec<String>, val: String) -> bool {
+    if let Some(i) = items.iter().position(|x| x.eq_ignore_ascii_case(&val)) {
+        items.remove(i);
+    } else {
+        items.push(val);
+    }
+    items.is_empty()
+}
+
+fn toggle_ci_pair(
+    ids: &mut Vec<String>,
+    labels: &mut Vec<String>,
+    id: String,
+    lbl: String,
+) -> bool {
+    if let Some(i) = ids.iter().position(|x| x.eq_ignore_ascii_case(&id)) {
+        ids.remove(i);
+        if i < labels.len() {
+            labels.remove(i);
+        }
+    } else {
+        ids.push(id);
+        labels.push(lbl);
+    }
+    ids.is_empty()
+}
+
+fn toggle_eq<T: PartialEq>(items: &mut Vec<T>, val: T) -> bool {
+    if let Some(i) = items.iter().position(|x| *x == val) {
+        items.remove(i);
+    } else {
+        items.push(val);
+    }
+    items.is_empty()
+}
+
+impl FilterRule {
+    /// Whether `self` already contains the single-value candidate rule (case-insensitive for IDs).
+    pub fn contains_single(&self, candidate: &Self) -> bool {
+        match (self, candidate) {
+            (Self::Map { map_ids: a, .. }, Self::Map { map_ids: b, .. }) => b
+                .first()
+                .is_some_and(|id| a.iter().any(|x| x.eq_ignore_ascii_case(id))),
+            (Self::Queue { queue_ids: a, .. }, Self::Queue { queue_ids: b, .. }) => b
+                .first()
+                .is_some_and(|id| a.iter().any(|x| x.eq_ignore_ascii_case(id))),
+            (Self::Server { servers: a, .. }, Self::Server { servers: b, .. }) => b
+                .first()
+                .is_some_and(|s| a.iter().any(|x| x.eq_ignore_ascii_case(s))),
+            (Self::Account { accounts: a, .. }, Self::Account { accounts: b, .. }) => b
+                .first()
+                .is_some_and(|acc| a.iter().any(|x| x.eq_ignore_ascii_case(acc))),
+            (
+                Self::Agent {
+                    relation: ra,
+                    agent_ids: a,
+                    ..
+                },
+                Self::Agent {
+                    relation: rb,
+                    agent_ids: b,
+                    ..
+                },
+            ) => {
+                ra == rb
+                    && b.first()
+                        .is_some_and(|id| a.iter().any(|x| x.eq_ignore_ascii_case(id)))
+            }
+            (Self::Outcome { outcomes: a, .. }, Self::Outcome { outcomes: b, .. }) => {
+                b.first().is_some_and(|o| a.contains(o))
+            }
+            (Self::Party { buckets: a, .. }, Self::Party { buckets: b, .. }) => {
+                b.first().is_some_and(|p| a.contains(p))
+            }
+            _ => self == candidate,
+        }
+    }
+
+    /// Whether `self` and `other` belong to the same multi-select filter bucket.
+    pub fn same_bucket(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Map { .. }, Self::Map { .. })
+            | (Self::Queue { .. }, Self::Queue { .. })
+            | (Self::Server { .. }, Self::Server { .. })
+            | (Self::Account { .. }, Self::Account { .. })
+            | (Self::Outcome { .. }, Self::Outcome { .. })
+            | (Self::Party { .. }, Self::Party { .. }) => true,
+            (Self::Agent { relation: a, .. }, Self::Agent { relation: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+
+    pub fn is_multi_select(&self) -> bool {
+        matches!(
+            self,
+            Self::Map { .. }
+                | Self::Queue { .. }
+                | Self::Server { .. }
+                | Self::Account { .. }
+                | Self::Agent { .. }
+                | Self::Outcome { .. }
+                | Self::Party { .. }
+        )
+    }
+
+    /// Toggle a single-element value from `incoming` into `self` when both share a multi-select
+    /// bucket. Returns `Ok(became_empty)` on toggle, or `Err(incoming)` if buckets do not match.
+    pub fn toggle_single(&mut self, incoming: Self) -> Result<bool, Self> {
+        match (self, incoming) {
+            (
+                Self::Map {
+                    map_ids, labels, ..
+                },
+                Self::Map {
+                    map_ids: next_ids,
+                    labels: next_labels,
+                    ..
+                },
+            ) => Ok(
+                if let (Some(id), Some(lbl)) =
+                    (next_ids.into_iter().next(), next_labels.into_iter().next())
+                {
+                    toggle_ci_pair(map_ids, labels, id, lbl)
+                } else {
+                    false
+                },
+            ),
+            (
+                Self::Queue {
+                    queue_ids, labels, ..
+                },
+                Self::Queue {
+                    queue_ids: next_ids,
+                    labels: next_labels,
+                    ..
+                },
+            ) => Ok(
+                if let (Some(id), Some(lbl)) =
+                    (next_ids.into_iter().next(), next_labels.into_iter().next())
+                {
+                    toggle_ci_pair(queue_ids, labels, id, lbl)
+                } else {
+                    false
+                },
+            ),
+            (
+                Self::Server { servers, .. },
+                Self::Server {
+                    servers: next_servers,
+                    ..
+                },
+            ) => Ok(next_servers
+                .into_iter()
+                .next()
+                .is_some_and(|s| toggle_ci_str(servers, s))),
+            (
+                Self::Account { accounts, .. },
+                Self::Account {
+                    accounts: next_accounts,
+                    ..
+                },
+            ) => Ok(next_accounts
+                .into_iter()
+                .next()
+                .is_some_and(|a| toggle_ci_str(accounts, a))),
+            (
+                Self::Agent {
+                    relation,
+                    agent_ids,
+                    labels,
+                    ..
+                },
+                Self::Agent {
+                    relation: next_rel,
+                    agent_ids: next_ids,
+                    labels: next_labels,
+                    ..
+                },
+            ) if *relation == next_rel => Ok(
+                if let (Some(id), Some(lbl)) =
+                    (next_ids.into_iter().next(), next_labels.into_iter().next())
+                {
+                    toggle_ci_pair(agent_ids, labels, id, lbl)
+                } else {
+                    false
+                },
+            ),
+            (
+                Self::Outcome { outcomes, .. },
+                Self::Outcome {
+                    outcomes: next_outcomes,
+                    ..
+                },
+            ) => Ok(next_outcomes
+                .into_iter()
+                .next()
+                .is_some_and(|o| toggle_eq(outcomes, o))),
+            (
+                Self::Party { buckets, .. },
+                Self::Party {
+                    buckets: next_buckets,
+                    ..
+                },
+            ) => Ok(next_buckets
+                .into_iter()
+                .next()
+                .is_some_and(|b| toggle_eq(buckets, b))),
+            (_, other) => Err(other),
+        }
+    }
+
+    /// Preserve the `SetOp` from `prev` when replacing a rule of the same multi-select kind.
+    pub fn copy_op_from(&mut self, prev: &Self) {
+        match (prev, self) {
+            (Self::Map { op, .. }, Self::Map { op: next, .. })
+            | (Self::Queue { op, .. }, Self::Queue { op: next, .. })
+            | (Self::Server { op, .. }, Self::Server { op: next, .. })
+            | (Self::Account { op, .. }, Self::Account { op: next, .. })
+            | (Self::Agent { op, .. }, Self::Agent { op: next, .. })
+            | (Self::Outcome { op, .. }, Self::Outcome { op: next, .. })
+            | (Self::Party { op, .. }, Self::Party { op: next, .. }) => *next = *op,
+            _ => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct HistoryDomains {
     pub servers: std::collections::BTreeSet<String>,
@@ -571,6 +797,34 @@ impl HistoryAggregateStats {
 ///   `best rr`, `top rr`, `biggest rr`, `oldest first`, `oldest matches`, `oldest games`,
 ///   `earliest first`, `newest first`, `newest matches`, `newest games`, `latest first`,
 ///   `most recent`, `recent first`.
+fn parse_sort_pair(pair: &str) -> Option<HistorySort> {
+    match pair {
+        "highest kills" | "most kills" | "top kills" | "best kills" | "max kills" => {
+            Some(HistorySort::Kills)
+        }
+        "lowest kills" | "fewest kills" | "least kills" | "worst kills" | "min kills" => {
+            Some(HistorySort::LowestKills)
+        }
+        "best kd" | "best k/d" | "highest kd" | "highest k/d" | "top kd" | "top k/d" | "max kd"
+        | "max k/d" => Some(HistorySort::Kd),
+        "worst kd" | "worst k/d" | "lowest kd" | "lowest k/d" | "min kd" | "min k/d" => {
+            Some(HistorySort::WorstKd)
+        }
+        "highest rr" | "most rr" | "best rr" | "top rr" | "biggest rr" => Some(HistorySort::Rr),
+        "lowest rr" | "worst rr" | "biggest loss" | "most lost" => Some(HistorySort::LowestRr),
+        "highest acs" | "best acs" | "top acs" | "most acs" => Some(HistorySort::HighestAcs),
+        "highest hs" | "best hs" | "top hs" | "highest hs%" | "best hs%" => {
+            Some(HistorySort::HighestHs)
+        }
+        "oldest first" | "oldest matches" | "oldest games" | "earliest first" => {
+            Some(HistorySort::Oldest)
+        }
+        "newest first" | "newest matches" | "newest games" | "latest first" | "most recent"
+        | "recent first" => Some(HistorySort::Newest),
+        _ => None,
+    }
+}
+
 pub fn parse_history_sort(input: &str) -> (Option<HistorySort>, String) {
     struct RawToken<'a> {
         raw: &'a str,
@@ -655,19 +909,9 @@ pub fn parse_history_sort(input: &str) -> (Option<HistorySort>, String) {
                 if i + 3 < tokens.len() && !tokens[i + 3].quoted {
                     let low3 = strip_edge_punctuation(tokens[i + 3].raw).to_ascii_lowercase();
                     let tail = format!("{low2} {low3}");
-                    let parsed = match tail.as_str() {
-                        "highest kills" | "most kills" | "top kills" | "best kills"
-                        | "max kills" => Some(HistorySort::Kills),
-                        "best kd" | "best k/d" | "highest kd" | "highest k/d" | "top kd"
-                        | "top k/d" | "max kd" | "max k/d" => Some(HistorySort::Kd),
-                        "highest rr" | "most rr" | "best rr" | "top rr" | "biggest rr"
-                        | "rr gain" | "rr delta" => Some(HistorySort::Rr),
-                        "oldest first" | "earliest first" => Some(HistorySort::Oldest),
-                        "newest first" | "latest first" | "most recent" | "recent first" => {
-                            Some(HistorySort::Newest)
-                        }
-                        _ => None,
-                    };
+                    let parsed = parse_sort_pair(tail.as_str()).or_else(|| {
+                        matches!(tail.as_str(), "rr gain" | "rr delta").then_some(HistorySort::Rr)
+                    });
                     if let Some(parsed) = parsed {
                         sort = Some(parsed);
                         i += 4;
@@ -690,37 +934,7 @@ pub fn parse_history_sort(input: &str) -> (Option<HistorySort>, String) {
         if i + 1 < tokens.len() && !tokens[i + 1].quoted {
             let low1 = strip_edge_punctuation(tokens[i + 1].raw).to_ascii_lowercase();
             let pair = format!("{low0} {low1}");
-            let parsed =
-                match pair.as_str() {
-                    "highest kills" | "most kills" | "top kills" | "best kills" | "max kills" => {
-                        Some(HistorySort::Kills)
-                    }
-                    "lowest kills" | "fewest kills" | "least kills" | "worst kills"
-                    | "min kills" => Some(HistorySort::LowestKills),
-                    "best kd" | "best k/d" | "highest kd" | "highest k/d" | "top kd"
-                    | "top k/d" | "max kd" | "max k/d" => Some(HistorySort::Kd),
-                    "worst kd" | "worst k/d" | "lowest kd" | "lowest k/d" | "min kd"
-                    | "min k/d" => Some(HistorySort::WorstKd),
-                    "highest rr" | "most rr" | "best rr" | "top rr" | "biggest rr" => {
-                        Some(HistorySort::Rr)
-                    }
-                    "lowest rr" | "worst rr" | "biggest loss" | "most lost" => {
-                        Some(HistorySort::LowestRr)
-                    }
-                    "highest acs" | "best acs" | "top acs" | "most acs" => {
-                        Some(HistorySort::HighestAcs)
-                    }
-                    "highest hs" | "best hs" | "top hs" | "highest hs%" | "best hs%" => {
-                        Some(HistorySort::HighestHs)
-                    }
-                    "oldest first" | "oldest matches" | "oldest games" | "earliest first" => {
-                        Some(HistorySort::Oldest)
-                    }
-                    "newest first" | "newest matches" | "newest games" | "latest first"
-                    | "most recent" | "recent first" => Some(HistorySort::Newest),
-                    _ => None,
-                };
-            if let Some(parsed) = parsed {
+            if let Some(parsed) = parse_sort_pair(pair.as_str()) {
                 sort = Some(parsed);
                 i += 2;
                 continue;
@@ -1362,23 +1576,37 @@ pub fn strip_history_rule(
 /// - `"all chat gg"` -> channels=[All], text="gg"
 /// - `"whispers from Alex yesterday"` -> channels=[Whisper], sender="Alex", yesterday range
 /// - `"my messages in team chat"` -> only_self=true, channels=[Team]
-/// - `"not whisper scrims"` -> excluded_channels=[Whisper], text="scrims"
-pub fn parse_chat_query_bar(input: &str) -> crate::storage::ChatSearchQuery {
-    use crate::storage::{ChatSearchQuery, ChatSort};
+enum ChatClauseKind<'a> {
+    Negation,
+    Date(DateFilter),
+    Sort(crate::storage::ChatSort),
+    OnlySelf,
+    Sender(&'a str),
+    Channel {
+        ch: crate::models::ChatChannel,
+        excluded: bool,
+    },
+    Filler {
+        low: String,
+    },
+    Text(&'a str),
+}
 
-    let raw_tokens = split_query_tokens(input);
-    let mut query = ChatSearchQuery {
-        limit: 200,
-        ..Default::default()
-    };
-    let mut text_parts: Vec<String> = Vec::new();
+struct ChatClause<'a> {
+    start: usize,
+    end: usize,
+    kind: ChatClauseKind<'a>,
+}
+
+fn scan_chat_clauses(raw_tokens: &[String]) -> Vec<ChatClause<'_>> {
+    use crate::storage::ChatSort;
+
+    let mut clauses = Vec::with_capacity(raw_tokens.len());
     let mut negated = false;
     let mut i = 0usize;
-    let now_ts = Utc::now().timestamp();
 
     while i < raw_tokens.len() {
-        let raw = &raw_tokens[i];
-        let clean = strip_edge_punctuation(raw);
+        let clean = strip_edge_punctuation(&raw_tokens[i]);
         let low = clean.to_ascii_lowercase();
         if low.is_empty() {
             i += 1;
@@ -1388,64 +1616,82 @@ pub fn parse_chat_query_bar(input: &str) -> crate::storage::ChatSearchQuery {
             low.as_str(),
             "not" | "no" | "without" | "except" | "exclude"
         ) {
+            clauses.push(ChatClause {
+                start: i,
+                end: i + 1,
+                kind: ChatClauseKind::Negation,
+            });
             negated = true;
             i += 1;
             continue;
         }
         if let Some((df, consumed)) = parse_date_phrase(&raw_tokens[i..]) {
-            match df {
-                DateFilter::LastDays(d) => {
-                    query.after_ms = Some((now_ts - i64::from(d) * 86_400) * 1000);
-                }
-                DateFilter::After(ts) => query.after_ms = Some(ts * 1000),
-                DateFilter::Before(ts) => query.before_ms = Some(ts * 1000),
-                DateFilter::Range { start, end, .. } => {
-                    query.after_ms = Some(start * 1000);
-                    query.before_ms = Some(end * 1000);
-                }
-            }
+            clauses.push(ChatClause {
+                start: i,
+                end: i + consumed,
+                kind: ChatClauseKind::Date(df),
+            });
             negated = false;
             i += consumed;
             continue;
         }
-        if low == "oldest" || low == "earliest" {
-            query.sort = ChatSort::Oldest;
+        if matches!(low.as_str(), "oldest" | "earliest") {
+            clauses.push(ChatClause {
+                start: i,
+                end: i + 1,
+                kind: ChatClauseKind::Sort(ChatSort::Oldest),
+            });
             i += 1;
             continue;
         }
-        if low == "newest" || low == "latest" {
-            query.sort = ChatSort::Newest;
+        if matches!(low.as_str(), "newest" | "latest") {
+            clauses.push(ChatClause {
+                start: i,
+                end: i + 1,
+                kind: ChatClauseKind::Sort(ChatSort::Newest),
+            });
             i += 1;
             continue;
         }
         if i + 1 < raw_tokens.len() {
-            let next = strip_edge_punctuation(&raw_tokens[i + 1]).to_ascii_lowercase();
+            let next_clean = strip_edge_punctuation(&raw_tokens[i + 1]);
+            let next = next_clean.to_ascii_lowercase();
             let pair = format!("{low} {next}");
             if matches!(pair.as_str(), "my messages" | "by me" | "from me") {
-                query.only_self = true;
+                clauses.push(ChatClause {
+                    start: i,
+                    end: i + 2,
+                    kind: ChatClauseKind::OnlySelf,
+                });
                 negated = false;
                 i += 2;
                 continue;
             }
             if matches!(low.as_str(), "from" | "by" | "sender") && !next.is_empty() {
-                if next == "me" {
-                    query.only_self = true;
+                let kind = if next == "me" {
+                    ChatClauseKind::OnlySelf
                 } else {
-                    query.sender = Some(strip_edge_punctuation(&raw_tokens[i + 1]).to_string());
-                }
+                    ChatClauseKind::Sender(next_clean)
+                };
+                clauses.push(ChatClause {
+                    start: i,
+                    end: i + 2,
+                    kind,
+                });
                 negated = false;
                 i += 2;
                 continue;
             }
         }
         if let Some((ch, consumed)) = chat_channel_at(&raw_tokens[i..]) {
-            if negated {
-                if !query.excluded_channels.contains(&ch) {
-                    query.excluded_channels.push(ch);
-                }
-            } else if !query.channels.contains(&ch) {
-                query.channels.push(ch);
-            }
+            clauses.push(ChatClause {
+                start: i,
+                end: i + consumed,
+                kind: ChatClauseKind::Channel {
+                    ch,
+                    excluded: negated,
+                },
+            });
             negated = false;
             i += consumed;
             continue;
@@ -1461,12 +1707,65 @@ pub fn parse_chat_query_bar(input: &str) -> crate::storage::ChatSearchQuery {
                 | "where"
                 | "someone"
         ) {
+            clauses.push(ChatClause {
+                start: i,
+                end: i + 1,
+                kind: ChatClauseKind::Filler { low },
+            });
             i += 1;
             continue;
         }
+        clauses.push(ChatClause {
+            start: i,
+            end: i + 1,
+            kind: ChatClauseKind::Text(clean),
+        });
         negated = false;
-        text_parts.push(clean.to_string());
         i += 1;
+    }
+
+    clauses
+}
+
+/// - `"not whisper scrims"` -> excluded_channels=[Whisper], text="scrims"
+pub fn parse_chat_query_bar(input: &str) -> crate::storage::ChatSearchQuery {
+    let raw_tokens = split_query_tokens(input);
+    let mut query = crate::storage::ChatSearchQuery {
+        limit: 200,
+        ..Default::default()
+    };
+    let mut text_parts: Vec<&str> = Vec::new();
+    let now_ts = Utc::now().timestamp();
+
+    for clause in scan_chat_clauses(&raw_tokens) {
+        match clause.kind {
+            ChatClauseKind::Negation | ChatClauseKind::Filler { .. } => {}
+            ChatClauseKind::Date(df) => match df {
+                DateFilter::LastDays(d) => {
+                    query.after_ms = Some((now_ts - i64::from(d) * 86_400) * 1000);
+                }
+                DateFilter::After(ts) => query.after_ms = Some(ts * 1000),
+                DateFilter::Before(ts) => query.before_ms = Some(ts * 1000),
+                DateFilter::Range { start, end, .. } => {
+                    query.after_ms = Some(start * 1000);
+                    query.before_ms = Some(end * 1000);
+                }
+            },
+            ChatClauseKind::Sort(s) => query.sort = s,
+            ChatClauseKind::OnlySelf => query.only_self = true,
+            ChatClauseKind::Sender(s) => query.sender = Some(s.to_string()),
+            ChatClauseKind::Channel { ch, excluded } => {
+                let list = if excluded {
+                    &mut query.excluded_channels
+                } else {
+                    &mut query.channels
+                };
+                if !list.contains(&ch) {
+                    list.push(ch);
+                }
+            }
+            ChatClauseKind::Text(t) => text_parts.push(t),
+        }
     }
 
     query.text = text_parts.join(" ");
@@ -1524,128 +1823,49 @@ pub enum ChatFilterPart {
 /// Remove one filter component from a chat search string while keeping every other
 /// filter phrase and keyword intact. Used by removable chips in the Chat Archive preview.
 pub fn strip_chat_filter_part(input: &str, target: ChatFilterPart) -> String {
-    let is_neg_word = |s: &str| {
-        matches!(
-            strip_edge_punctuation(s).to_ascii_lowercase().as_str(),
-            "not" | "no" | "without" | "except" | "exclude"
-        )
-    };
-
     let raw_tokens = split_query_tokens(input);
-    let mut kept: Vec<String> = Vec::with_capacity(raw_tokens.len());
-    let mut negated = false;
-    let mut i = 0usize;
+    let clauses = scan_chat_clauses(&raw_tokens);
+    let mut kept: Vec<&str> = Vec::with_capacity(raw_tokens.len());
 
-    while i < raw_tokens.len() {
-        let raw = &raw_tokens[i];
-        let clean = strip_edge_punctuation(raw);
-        let low = clean.to_ascii_lowercase();
-        if low.is_empty() {
-            i += 1;
-            continue;
-        }
-
-        if is_neg_word(raw) {
-            // Drop a leading negation word only when it modifies the excluded channel
-            // the user is removing; otherwise keep it attached to its channel phrase.
-            let mut j = i + 1;
-            while j < raw_tokens.len() && is_neg_word(&raw_tokens[j]) {
-                j += 1;
+    for (ci, clause) in clauses.iter().enumerate() {
+        let drop = match &clause.kind {
+            ChatClauseKind::Negation => {
+                let next = (ci + 1..clauses.len())
+                    .find(|&j| !matches!(clauses[j].kind, ChatClauseKind::Negation));
+                matches!(
+                    (target, next.map(|j| &clauses[j].kind)),
+                    (
+                        ChatFilterPart::ExcludedChannel(ch),
+                        Some(ChatClauseKind::Channel {
+                            ch: found,
+                            excluded: true
+                        })
+                    ) if *found == ch
+                )
             }
-            let removing_excluded_ahead = matches!(
-                target,
-                ChatFilterPart::ExcludedChannel(ch)
-                    if chat_channel_at(&raw_tokens[j..])
-                        .is_some_and(|(found, _)| found == ch)
+            ChatClauseKind::Date(_) => target == ChatFilterPart::DateRange,
+            ChatClauseKind::Sort(_) => false,
+            ChatClauseKind::OnlySelf => target == ChatFilterPart::OnlySelf,
+            ChatClauseKind::Sender(_) => target == ChatFilterPart::Sender,
+            ChatClauseKind::Channel { ch, excluded } => {
+                if *excluded {
+                    target == ChatFilterPart::ExcludedChannel(*ch)
+                } else {
+                    target == ChatFilterPart::Channel(*ch)
+                }
+            }
+            ChatClauseKind::Filler { low } => {
+                target == ChatFilterPart::Text || matches!(low.as_str(), "in" | "about" | "where")
+            }
+            ChatClauseKind::Text(_) => target == ChatFilterPart::Text,
+        };
+        if !drop {
+            kept.extend(
+                raw_tokens[clause.start..clause.end]
+                    .iter()
+                    .map(String::as_str),
             );
-            if !removing_excluded_ahead {
-                kept.push(raw.clone());
-            }
-            negated = true;
-            i += 1;
-            continue;
         }
-
-        if let Some((_, consumed)) = parse_date_phrase(&raw_tokens[i..]) {
-            if target != ChatFilterPart::DateRange {
-                kept.extend_from_slice(&raw_tokens[i..i + consumed]);
-            }
-            negated = false;
-            i += consumed;
-            continue;
-        }
-
-        if matches!(low.as_str(), "oldest" | "earliest" | "newest" | "latest") {
-            kept.push(raw.clone());
-            i += 1;
-            continue;
-        }
-
-        if i + 1 < raw_tokens.len() {
-            let next = strip_edge_punctuation(&raw_tokens[i + 1]).to_ascii_lowercase();
-            let pair = format!("{low} {next}");
-            if matches!(pair.as_str(), "my messages" | "by me" | "from me") {
-                if target != ChatFilterPart::OnlySelf {
-                    kept.extend_from_slice(&raw_tokens[i..i + 2]);
-                }
-                negated = false;
-                i += 2;
-                continue;
-            }
-            if matches!(low.as_str(), "from" | "by" | "sender") && !next.is_empty() {
-                if next == "me" {
-                    if target != ChatFilterPart::OnlySelf {
-                        kept.extend_from_slice(&raw_tokens[i..i + 2]);
-                    }
-                } else if target != ChatFilterPart::Sender {
-                    kept.extend_from_slice(&raw_tokens[i..i + 2]);
-                }
-                negated = false;
-                i += 2;
-                continue;
-            }
-        }
-
-        if let Some((ch, consumed)) = chat_channel_at(&raw_tokens[i..]) {
-            let remove_this = if negated {
-                target == ChatFilterPart::ExcludedChannel(ch)
-            } else {
-                target == ChatFilterPart::Channel(ch)
-            };
-            if !remove_this {
-                kept.extend_from_slice(&raw_tokens[i..i + consumed]);
-            }
-            negated = false;
-            i += consumed;
-            continue;
-        }
-
-        if matches!(
-            low.as_str(),
-            "in" | "about"
-                | "saying"
-                | "said"
-                | "messages"
-                | "message"
-                | "chat"
-                | "where"
-                | "someone"
-        ) {
-            // Pure connective fillers carry no filter meaning once tokens around them move.
-            let drop_filler =
-                target == ChatFilterPart::Text || matches!(low.as_str(), "in" | "about" | "where");
-            if !drop_filler {
-                kept.push(raw.clone());
-            }
-            i += 1;
-            continue;
-        }
-
-        if target != ChatFilterPart::Text {
-            kept.push(raw.clone());
-        }
-        negated = false;
-        i += 1;
     }
 
     kept.join(" ")
@@ -2284,54 +2504,49 @@ const FALLBACK_AGENTS: &[(&str, &str, &str)] = &[
     ("df1cb487-4902-002e-5c17-d28e83e78588", "Waylay", "waylay"),
 ];
 
-/// Build dynamic map lookup table `(id, display_name, norm)` from `StaticCatalog`, with zero-alloc
-/// built-in fallbacks when the catalog has not been hydrated yet.
-fn build_map_dictionary(catalog: &StaticCatalog) -> DictSlice {
-    if catalog.maps_by_url.is_empty() {
-        return DictSlice::Static(FALLBACK_MAPS);
-    }
-    let out: Vec<(String, String, String)> = catalog
-        .maps_by_url
-        .iter()
-        .filter(|(_, a)| !a.display_name.is_empty())
-        .map(|(url, a)| {
+fn build_name_dictionary<'a>(
+    entries: impl Iterator<Item = (&'a String, &'a str)>,
+    fallback: &'static [(&'static str, &'static str, &'static str)],
+) -> DictSlice {
+    let out: Vec<(String, String, String)> = entries
+        .filter(|(_, name)| !name.is_empty())
+        .map(|(id, name)| {
             (
-                url.to_ascii_lowercase(),
-                a.display_name.clone(),
-                normalize_alnum_lower(&a.display_name),
+                id.to_ascii_lowercase(),
+                name.to_string(),
+                normalize_alnum_lower(name),
             )
         })
         .collect();
     if out.is_empty() {
-        DictSlice::Static(FALLBACK_MAPS)
+        DictSlice::Static(fallback)
     } else {
         DictSlice::Dynamic(out)
     }
 }
 
+/// Build dynamic map lookup table `(id, display_name, norm)` from `StaticCatalog`, with zero-alloc
+/// built-in fallbacks when the catalog has not been hydrated yet.
+fn build_map_dictionary(catalog: &StaticCatalog) -> DictSlice {
+    build_name_dictionary(
+        catalog
+            .maps_by_url
+            .iter()
+            .map(|(url, a)| (url, a.display_name.as_str())),
+        FALLBACK_MAPS,
+    )
+}
+
 /// Build dynamic agent lookup table `(uuid, display_name, norm)` from `StaticCatalog`, with
 /// zero-alloc built-in fallbacks when the catalog has not been hydrated yet.
 fn build_agent_dictionary(catalog: &StaticCatalog) -> DictSlice {
-    if catalog.agents.is_empty() {
-        return DictSlice::Static(FALLBACK_AGENTS);
-    }
-    let out: Vec<(String, String, String)> = catalog
-        .agents
-        .iter()
-        .filter(|(_, a)| !a.display_name.is_empty())
-        .map(|(uuid, a)| {
-            (
-                uuid.to_ascii_lowercase(),
-                a.display_name.clone(),
-                normalize_alnum_lower(&a.display_name),
-            )
-        })
-        .collect();
-    if out.is_empty() {
-        DictSlice::Static(FALLBACK_AGENTS)
-    } else {
-        DictSlice::Dynamic(out)
-    }
+    build_name_dictionary(
+        catalog
+            .agents
+            .iter()
+            .map(|(uuid, a)| (uuid, a.display_name.as_str())),
+        FALLBACK_AGENTS,
+    )
 }
 
 fn match_dictionary(token_low: &str, entries: &DictSlice) -> Option<(String, String)> {
@@ -2604,91 +2819,49 @@ pub fn sort_recorded_matches(matches: &mut [&RecordedMatch], sort: HistorySort) 
     matches.sort_by(|a, b| compare_recorded_matches(a, b, sort));
 }
 
+fn cmp_opt<T: Ord>(a: Option<T>, b: Option<T>, desc: bool) -> Ordering {
+    a.is_none()
+        .cmp(&b.is_none())
+        .then_with(|| if desc { b.cmp(&a) } else { a.cmp(&b) })
+}
+
+fn cmp_opt_f64(a: Option<f64>, b: Option<f64>, desc: bool) -> Ordering {
+    a.is_none().cmp(&b.is_none()).then_with(|| match (a, b) {
+        (Some(va), Some(vb)) => {
+            if desc {
+                vb.total_cmp(&va)
+            } else {
+                va.total_cmp(&vb)
+            }
+        }
+        _ => Ordering::Equal,
+    })
+}
+
 fn compare_recorded_matches(a: &RecordedMatch, b: &RecordedMatch, sort: HistorySort) -> Ordering {
-    let tie = || {
-        b.started_at
-            .cmp(&a.started_at)
-            .then_with(|| a.match_id.cmp(&b.match_id))
-            .then_with(|| {
-                a.self_puuid
-                    .to_ascii_lowercase()
-                    .cmp(&b.self_puuid.to_ascii_lowercase())
-            })
+    let tie_id = || {
+        a.match_id.cmp(&b.match_id).then_with(|| {
+            a.self_puuid
+                .to_ascii_lowercase()
+                .cmp(&b.self_puuid.to_ascii_lowercase())
+        })
+    };
+    let tie = || b.started_at.cmp(&a.started_at).then_with(tie_id);
+    let kd = |m: &RecordedMatch| match (m.self_kills, m.self_deaths) {
+        (Some(k), Some(d)) => Some(k as f64 / d.max(1) as f64),
+        _ => None,
     };
     match sort {
         HistorySort::Newest => tie(),
-        HistorySort::Oldest => a
-            .started_at
-            .cmp(&b.started_at)
-            .then_with(|| a.match_id.cmp(&b.match_id))
-            .then_with(|| {
-                a.self_puuid
-                    .to_ascii_lowercase()
-                    .cmp(&b.self_puuid.to_ascii_lowercase())
-            }),
-        HistorySort::Kills => a
-            .self_kills
-            .is_none()
-            .cmp(&b.self_kills.is_none())
-            .then_with(|| b.self_kills.cmp(&a.self_kills))
-            .then_with(tie),
-        HistorySort::LowestKills => a
-            .self_kills
-            .is_none()
-            .cmp(&b.self_kills.is_none())
-            .then_with(|| a.self_kills.cmp(&b.self_kills))
-            .then_with(tie),
-        HistorySort::Kd | HistorySort::WorstKd => {
-            let kd = |m: &RecordedMatch| match (m.self_kills, m.self_deaths) {
-                (Some(k), Some(d)) => Some(k as f64 / d.max(1) as f64),
-                _ => None,
-            };
-            let ka = kd(a);
-            let kb = kd(b);
-            ka.is_none()
-                .cmp(&kb.is_none())
-                .then_with(|| match (ka, kb) {
-                    (Some(va), Some(vb)) => {
-                        if sort == HistorySort::Kd {
-                            vb.total_cmp(&va)
-                        } else {
-                            va.total_cmp(&vb)
-                        }
-                    }
-                    _ => Ordering::Equal,
-                })
-                .then_with(tie)
-        }
-        HistorySort::Rr => a
-            .self_rr_delta
-            .is_none()
-            .cmp(&b.self_rr_delta.is_none())
-            .then_with(|| b.self_rr_delta.cmp(&a.self_rr_delta))
-            .then_with(tie),
-        HistorySort::LowestRr => a
-            .self_rr_delta
-            .is_none()
-            .cmp(&b.self_rr_delta.is_none())
-            .then_with(|| a.self_rr_delta.cmp(&b.self_rr_delta))
-            .then_with(tie),
-        HistorySort::HighestAcs => a
-            .self_acs
-            .is_none()
-            .cmp(&b.self_acs.is_none())
-            .then_with(|| match (a.self_acs, b.self_acs) {
-                (Some(va), Some(vb)) => vb.total_cmp(&va),
-                _ => Ordering::Equal,
-            })
-            .then_with(tie),
-        HistorySort::HighestHs => a
-            .self_hs_pct
-            .is_none()
-            .cmp(&b.self_hs_pct.is_none())
-            .then_with(|| match (a.self_hs_pct, b.self_hs_pct) {
-                (Some(va), Some(vb)) => vb.total_cmp(&va),
-                _ => Ordering::Equal,
-            })
-            .then_with(tie),
+        HistorySort::Oldest => a.started_at.cmp(&b.started_at).then_with(tie_id),
+        HistorySort::Kills => cmp_opt(a.self_kills, b.self_kills, true).then_with(tie),
+        HistorySort::LowestKills => cmp_opt(a.self_kills, b.self_kills, false).then_with(tie),
+        HistorySort::Kd => cmp_opt_f64(kd(a), kd(b), true).then_with(tie),
+        HistorySort::WorstKd => cmp_opt_f64(kd(a), kd(b), false).then_with(tie),
+        HistorySort::Rr => cmp_opt(a.self_rr_delta, b.self_rr_delta, true).then_with(tie),
+        HistorySort::LowestRr => cmp_opt(a.self_rr_delta, b.self_rr_delta, false).then_with(tie),
+        HistorySort::HighestAcs => cmp_opt_f64(a.self_acs, b.self_acs, true).then_with(tie),
+        HistorySort::HighestHs => cmp_opt_f64(a.self_hs_pct, b.self_hs_pct, true).then_with(tie),
     }
 }
 
@@ -3118,40 +3291,49 @@ pub fn compute_insights_in_memory(
     }
 
     #[derive(Default)]
-    struct MapAcc {
+    struct WinLossKdAcc {
         games: usize,
         wins: usize,
         losses: usize,
         kd_sum: f64,
         kd_cnt: usize,
     }
+    impl WinLossKdAcc {
+        fn record(&mut self, is_win: bool, kd: Option<f64>) {
+            self.games += 1;
+            if is_win {
+                self.wins += 1;
+            } else {
+                self.losses += 1;
+            }
+            if let Some(v) = kd {
+                self.kd_sum += v;
+                self.kd_cnt += 1;
+            }
+        }
+        fn avg_kd(&self) -> Option<f64> {
+            (self.kd_cnt > 0).then_some(self.kd_sum / self.kd_cnt as f64)
+        }
+    }
     #[derive(Default)]
     struct AgentAcc {
-        games: usize,
-        wins: usize,
-        losses: usize,
+        base: WinLossKdAcc,
         kills_sum: f64,
         kills_cnt: usize,
         deaths_sum: f64,
         deaths_cnt: usize,
         assists_sum: f64,
         assists_cnt: usize,
-        kd_sum: f64,
-        kd_cnt: usize,
     }
-    let mut map_acc: HashMap<String, MapAcc> = HashMap::new();
+    let mut map_acc: HashMap<String, WinLossKdAcc> = HashMap::new();
     let mut agent_acc: HashMap<String, AgentAcc> = HashMap::new();
     struct MateAcc {
         latest_ts: i64,
         name: String,
         any_masked: bool,
-        games: usize,
-        wins: usize,
-        losses: usize,
+        base: WinLossKdAcc,
         duo_games: usize,
         party_games: usize,
-        kd_sum: f64,
-        kd_cnt: usize,
     }
     let mut mate_acc: HashMap<String, MateAcc> = HashMap::new();
 
@@ -3162,26 +3344,14 @@ pub fn compute_insights_in_memory(
             _ => None,
         };
         if !m.map_id.is_empty() {
-            let e = map_acc.entry(m.map_id.clone()).or_default();
-            e.games += 1;
-            if is_win {
-                e.wins += 1;
-            } else {
-                e.losses += 1;
-            }
-            if let Some(v) = kd {
-                e.kd_sum += v;
-                e.kd_cnt += 1;
-            }
+            map_acc
+                .entry(m.map_id.clone())
+                .or_default()
+                .record(is_win, kd);
         }
         if !m.self_agent_id.is_empty() {
             let e = agent_acc.entry(m.self_agent_id.clone()).or_default();
-            e.games += 1;
-            if is_win {
-                e.wins += 1;
-            } else {
-                e.losses += 1;
-            }
+            e.base.record(is_win, kd);
             if let Some(k) = m.self_kills {
                 e.kills_sum += k as f64;
                 e.kills_cnt += 1;
@@ -3193,10 +3363,6 @@ pub fn compute_insights_in_memory(
             if let Some(a) = m.self_assists {
                 e.assists_sum += a as f64;
                 e.assists_cnt += 1;
-            }
-            if let Some(v) = kd {
-                e.kd_sum += v;
-                e.kd_cnt += 1;
             }
         }
         let self_pid = m
@@ -3225,13 +3391,9 @@ pub fn compute_insights_in_memory(
                 latest_ts: i64::MIN,
                 name: String::new(),
                 any_masked: false,
-                games: 0,
-                wins: 0,
-                losses: 0,
+                base: WinLossKdAcc::default(),
                 duo_games: 0,
                 party_games: 0,
-                kd_sum: 0.0,
-                kd_cnt: 0,
             });
             if masked {
                 e.any_masked = true;
@@ -3240,16 +3402,7 @@ pub fn compute_insights_in_memory(
                 e.latest_ts = m.started_at;
                 e.name = riot_id.to_string();
             }
-            e.games += 1;
-            if is_win {
-                e.wins += 1;
-            } else {
-                e.losses += 1;
-            }
-            if let Some(v) = kd {
-                e.kd_sum += v;
-                e.kd_cnt += 1;
-            }
+            e.base.record(is_win, kd);
             if let (Some(spid), Some(apid)) = (self_pid, p.party_id.as_deref())
                 && !spid.is_empty()
                 && spid == apid
@@ -3270,7 +3423,7 @@ pub fn compute_insights_in_memory(
             games: acc.games,
             wins: acc.wins,
             losses: acc.losses,
-            avg_kd: (acc.kd_cnt > 0).then_some(acc.kd_sum / acc.kd_cnt as f64),
+            avg_kd: acc.avg_kd(),
         })
         .collect();
     maps.sort_by(|a, b| {
@@ -3288,13 +3441,13 @@ pub fn compute_insights_in_memory(
         .into_iter()
         .map(|(agent_id, acc)| AgentInsight {
             agent_id,
-            games: acc.games,
-            wins: acc.wins,
-            losses: acc.losses,
+            games: acc.base.games,
+            wins: acc.base.wins,
+            losses: acc.base.losses,
             avg_kills: (acc.kills_cnt > 0).then_some(acc.kills_sum / acc.kills_cnt as f64),
             avg_deaths: (acc.deaths_cnt > 0).then_some(acc.deaths_sum / acc.deaths_cnt as f64),
             avg_assists: (acc.assists_cnt > 0).then_some(acc.assists_sum / acc.assists_cnt as f64),
-            avg_kd: (acc.kd_cnt > 0).then_some(acc.kd_sum / acc.kd_cnt as f64),
+            avg_kd: acc.base.avg_kd(),
         })
         .collect();
     agents.sort_by(|a, b| {
@@ -3317,12 +3470,12 @@ pub fn compute_insights_in_memory(
             Some(TeammateInsight {
                 puuid,
                 display_name: acc.name,
-                games: acc.games,
-                wins: acc.wins,
-                losses: acc.losses,
+                games: acc.base.games,
+                wins: acc.base.wins,
+                losses: acc.base.losses,
                 duo_games: acc.duo_games,
                 party_games: acc.party_games,
-                avg_kd: (acc.kd_cnt > 0).then_some(acc.kd_sum / acc.kd_cnt as f64),
+                avg_kd: acc.base.avg_kd(),
             })
         })
         .collect();
