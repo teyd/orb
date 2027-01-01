@@ -1,12 +1,17 @@
 ## Unreleased
 
-- Add optimistic UI updates with automatic rollback on failure for Unblock, Live Match Block/Unblock, Friend Requests (accept/decline/cancel), and Party Open/Closed toggles.
+## Orb 0.9.6
 
-- Treat HTTP 404 when loading whisper history for a new conversation as an empty chat instead of a load error.
+### improvements
 
-- Exclude the currently active live match from the `Seen` column so first-time players in a fresh lobby show `—` instead of `1×`.
-- Exclude yourself and your party (duo/stack) from `Open All` / `Open Team` / `Open Allies` by default, with configurable toggles under Settings → External Links.
-- Remove the custom `orb://join/<code>` party link button in favor of Riot's native 6-character party code (`Copy code`).
+- **Optimistic UI with automatic rollback:** Unblock, Live Match Block/Unblock, Friend Requests (accept, decline, cancel), and Party Open/Closed toggles now update the interface immediately and roll back cleanly if Riot rejects the request.
+- **Bulk tracker exclusions:** `Open All`, `Open Team`, `Open Allies`, and `Open Enemy Team` now skip yourself and your party (duo/stack) by default, with configurable toggles under **Settings → External Links**.
+- **Native Riot party codes:** Removed the custom `orb://join/<code>` link button in favor of Riot's native 6-character party code (`Copy code`).
+
+### fixes
+
+- **Fresh-match `Seen` count:** Excluded the active live match from the `Seen` column so first-time players in a new lobby show `—` instead of `1×`.
+- **New whisper conversations:** Treated HTTP 404 when loading whisper history for a friend with no prior messages as an empty chat instead of a load error.
 
 ## Orb 0.9.5
 
