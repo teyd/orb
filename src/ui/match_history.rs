@@ -2071,12 +2071,6 @@ fn build_facet_options(
                     accs.push(rec.self_riot_id.clone());
                 }
             }
-            for a in &s.saved_accounts {
-                let id = a.riot_id();
-                if !id.is_empty() && !accs.contains(&id) {
-                    accs.push(id);
-                }
-            }
             accs.into_iter()
                 .filter(|n| matches_q(n))
                 .map(|acc| {

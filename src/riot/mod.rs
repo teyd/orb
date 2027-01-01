@@ -20,7 +20,7 @@ use crate::dev_capture::{
 };
 use crate::models::{
     AppSettings, BlockedPlayer, FriendEntry, FriendStatus, GamePhase, MatchSummary,
-    ParticipantRole, PlayerRecord, RankInfo, RecordedMatch, SavedAccount, SelectionState,
+    ParticipantRole, PlayerRecord, RankInfo, RecordedMatch, SelectionState,
     ShopSnapshot, TeamSide, TwitchStreamInfo, WhisperMessage,
 };
 use crate::platform;
@@ -102,22 +102,14 @@ pub enum RiotCommand {
         pid: String,
     },
     LaunchRiotClient,
-    SaveCurrentAccount,
-    SwitchAccount {
-        target_puuid: String,
-    },
-    AddAccount,
-    DeleteSavedAccount(String),
     RefreshStaticData,
     CheckUpdates,
     DownloadUpdate,
     ApplyUpdate,
     SetTrackRenames(bool),
     SetPartyDetection(bool),
-    SetAccountManager(bool),
     SetAutoUpdates(bool),
     SetDevCapture(bool),
-    RelaunchRiotDirect,
     Shutdown,
     QueryMatchHistory {
         generation: u64,
@@ -214,7 +206,6 @@ impl RiotCommand {
             | Self::RefreshStaticData
             | Self::SetTrackRenames(_)
             | Self::SetPartyDetection(_)
-            | Self::SetAccountManager(_)
             | Self::SetDevCapture(_)
             | Self::Shutdown
             | Self::QueryMatchHistory { .. }
@@ -246,11 +237,6 @@ impl RiotCommand {
             | Self::InviteFriendToParty { .. } => social,
 
             Self::LaunchRiotClient
-            | Self::RelaunchRiotDirect
-            | Self::SaveCurrentAccount
-            | Self::SwitchAccount { .. }
-            | Self::AddAccount
-            | Self::DeleteSavedAccount(_)
             | Self::CheckUpdates
             | Self::DownloadUpdate
             | Self::ApplyUpdate
@@ -330,7 +316,6 @@ pub enum RiotEvent {
         dodged_players: Vec<PlayerRecord>,
         all_players: Vec<PlayerRecord>,
         recorded_matches: Vec<RecordedMatch>,
-        saved_accounts: Vec<SavedAccount>,
         catalog: StaticCatalog,
     },
     PhaseChanged {
@@ -405,7 +390,6 @@ pub enum RiotEvent {
     BlocklistFailed,
     BlocklistStopped,
     BlocklistUnavailable,
-    AccountsUpdated(Vec<SavedAccount>),
     TwitchStreamsLoaded(HashMap<String, TwitchStreamInfo>),
     StaticCatalogUpdated {
         catalog: StaticCatalog,
@@ -503,7 +487,6 @@ pub fn spawn_riot_service(
     waker: rune::Waker,
     track_renames_initial: bool,
     party_detection_initial: bool,
-    account_manager_enabled: bool,
     auto_updates_enabled: bool,
     dev_capture_enabled: bool,
 ) -> (
@@ -539,51 +522,38 @@ pub fn spawn_riot_service(
                     }
                     Arc::new(Mutex::new(s))
                 });
-            let (
-                dodged_players,
-                all_players,
-                recorded_matches,
-                saved_accounts,
-                catalog,
-                db_path_display,
-            ) = if let Some(st) = &storage {
-                if let Ok(db) = st.lock() {
-                    let res = (
-                        db.list_dodged_players().unwrap_or_default(),
-                        db.list_all_players(500).unwrap_or_default(),
-                        db.list_recorded_matches(200).unwrap_or_default(),
-                        if account_manager_enabled {
-                            db.list_saved_accounts().unwrap_or_default()
-                        } else {
-                            Vec::new()
-                        },
-                        StaticCatalog::load_from_storage(&db).unwrap_or_default(),
-                        db.db_path()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_else(|| Storage::default_db_path().display().to_string()),
-                    );
-                    db.shrink_memory();
-                    res
+            let (dodged_players, all_players, recorded_matches, catalog, db_path_display) =
+                if let Some(st) = &storage {
+                    if let Ok(db) = st.lock() {
+                        let res = (
+                            db.list_dodged_players().unwrap_or_default(),
+                            db.list_all_players(500).unwrap_or_default(),
+                            db.list_recorded_matches(200).unwrap_or_default(),
+                            StaticCatalog::load_from_storage(&db).unwrap_or_default(),
+                            db.db_path()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_else(|| Storage::default_db_path().display().to_string()),
+                        );
+                        db.shrink_memory();
+                        res
+                    } else {
+                        (
+                            Vec::new(),
+                            Vec::new(),
+                            Vec::new(),
+                            StaticCatalog::default(),
+                            Storage::default_db_path().display().to_string(),
+                        )
+                    }
                 } else {
                     (
-                        Vec::new(),
                         Vec::new(),
                         Vec::new(),
                         Vec::new(),
                         StaticCatalog::default(),
                         Storage::default_db_path().display().to_string(),
                     )
-                }
-            } else {
-                (
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    StaticCatalog::default(),
-                    Storage::default_db_path().display().to_string(),
-                )
-            };
+                };
 
             push_event(
                 &event_queue_bg,
@@ -593,7 +563,6 @@ pub fn spawn_riot_service(
                     dodged_players,
                     all_players,
                     recorded_matches,
-                    saved_accounts,
                     catalog: catalog.clone(),
                 },
             );
@@ -637,7 +606,6 @@ pub fn spawn_riot_service(
                 waker,
                 track_renames_initial,
                 party_detection_initial,
-                account_manager_enabled,
                 auto_updates_enabled,
                 dev_capture_enabled,
             ));
@@ -1370,7 +1338,6 @@ async fn run_service_loop(
     waker: rune::Waker,
     mut track_renames: bool,
     mut party_detection_enabled: bool,
-    mut account_manager_enabled: bool,
     mut auto_updates_enabled: bool,
     dev_capture_initial: bool,
 ) {
@@ -1468,9 +1435,6 @@ async fn run_service_loop(
     let pending_update_info: Arc<Mutex<Option<crate::updater::PendingUpdate>>> =
         Arc::new(Mutex::new(None));
     let mut last_active_puuid: Option<String> = None;
-    let mut pending_switch: Option<(String, Instant)> = None;
-    let mut last_private_settings_fp: Option<(u64, std::time::SystemTime)> = None;
-    let mut unauthenticated_since: Option<Instant> = None;
 
     // Adaptive disconnected polling: 3s while connected; when disconnected and the Riot Config
     // directory is watched, rely on OS file events with a 30s fallback; otherwise back off 5->15->30s.
@@ -1549,7 +1513,6 @@ async fn run_service_loop(
                             );
                         }
                     }
-                    pending_switch = None;
                     valorant_active = false;
                     last_active_puuid = Some(puuid.clone());
                     if !catalog_sync_in_flight
@@ -1571,14 +1534,6 @@ async fn run_service_loop(
                             reason,
                             catalog_sync_tx.clone(),
                         );
-                    }
-                    if !isolated
-                        && account_manager_enabled
-                        && refresh_saved_account_session(&storage, &puuid)
-                        && let Ok(db) = storage.lock()
-                        && let Ok(accts) = db.list_saved_accounts()
-                    {
-                        push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
                     }
                     if !matches!(&current_phase, GamePhase::WaitingForValorant { local_alias } if *local_alias == alias)
                     {
@@ -1613,7 +1568,6 @@ async fn run_service_loop(
                     let is_reconnect = has_connected_before;
                     has_connected_before = true;
                     session_gen = session_gen.wrapping_add(1);
-                    pending_switch = None;
                     last_active_puuid = Some(auth.self_puuid.clone());
                     auth_wait_logged = false;
                     valorant_active = initial_valorant_active;
@@ -1655,9 +1609,6 @@ async fn run_service_loop(
                         Some(&auth.self_puuid),
                     );
                     current_phase = initial_phase.clone();
-                    if !isolated && account_manager_enabled {
-                        refresh_saved_account_session(&storage, &auth.self_puuid);
-                    }
                     if let Ok(mut db) = storage.lock()
                         && let Some((name, tag)) =
                             self_riot_id.as_deref().and_then(|s| s.split_once('#'))
@@ -1699,28 +1650,6 @@ async fn run_service_loop(
                             ranks.current.clone(),
                             ranks.peak.clone(),
                         );
-                        if account_manager_enabled && let Ok(db) = storage.lock() {
-                            let (gname, gtag) = self_riot_id
-                                .as_deref()
-                                .and_then(|s| s.split_once('#'))
-                                .unwrap_or(("", ""));
-                            let _ = db.upsert_account(
-                                &auth.self_puuid,
-                                gname,
-                                gtag,
-                                &auth.region,
-                                &auth.shard,
-                                self_level,
-                                ranks.current.as_ref().map(|r| r.tier),
-                                ranks.current.as_ref().and_then(|r| r.rr),
-                                ranks.peak.as_ref().map(|r| r.tier),
-                                None,
-                                Utc::now().timestamp(),
-                            );
-                            if let Ok(accts) = db.list_saved_accounts() {
-                                push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
-                            }
-                        }
                         push_event(
                             &events,
                             &waker,
@@ -1874,53 +1803,6 @@ async fn run_service_loop(
                         debug!("waiting for a valid local session");
                         auth_wait_logged = true;
                     }
-                    // Riot Client is running (lockfile readable), yet no active session exists.
-                    // Wait for PSLProvider startup (~2-4s of transient HTTP 400s) to settle
-                    // before ever treating a missing disk session as a genuine sign-out or
-                    // expired token (`401 invalid_grant`).
-                    let unauth_started = *unauthenticated_since.get_or_insert_with(Instant::now);
-                    if !isolated
-                        && account_manager_enabled
-                        && !platform::has_persisted_riot_session_on_disk()
-                        && unauth_started.elapsed() >= Duration::from_secs(15)
-                    {
-                        if let Some(puuid) = last_active_puuid.take()
-                            && let Ok(db) = storage.lock()
-                            && db.clear_account_session(&puuid).unwrap_or(false)
-                        {
-                            if let Ok(accts) = db.list_saved_accounts() {
-                                push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
-                            }
-                            push_event(
-                                &events,
-                                &waker,
-                                RiotEvent::StatusMessage(
-                                    "Signed out of Riot Client — saved session cleared".to_string(),
-                                ),
-                            );
-                        }
-                        if let Some((target_puuid, started_at)) = &pending_switch
-                            && started_at.elapsed() >= Duration::from_secs(15)
-                        {
-                            let target = target_puuid.clone();
-                            pending_switch = None;
-                            if let Ok(db) = storage.lock()
-                                && db.clear_account_session(&target).unwrap_or(false)
-                            {
-                                if let Ok(accts) = db.list_saved_accounts() {
-                                    push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
-                                }
-                                push_event(
-                                    &events,
-                                    &waker,
-                                    RiotEvent::StatusMessage(
-                                        "Saved session expired — sign in with \"Stay signed in\" to re-link"
-                                            .to_string(),
-                                    ),
-                                );
-                            }
-                        }
-                    }
                     reset_session = current_phase != GamePhase::WaitingForRiot;
                 }
             }
@@ -1966,14 +1848,6 @@ async fn run_service_loop(
                     continue;
                 }
                 match cmd {
-                    RiotCommand::SetAccountManager(enabled) => {
-                        account_manager_enabled = enabled;
-                        if enabled && let Ok(db) = storage.lock()
-                            && let Ok(accts) = db.list_saved_accounts()
-                        {
-                            push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
-                        }
-                    }
                     RiotCommand::SetAutoUpdates(enabled) => {
                         auto_updates_enabled = enabled && updates_allowed;
                         if auto_updates_enabled {
@@ -1988,8 +1862,6 @@ async fn run_service_loop(
                             &DevCaptureRecorder::default_db_path(),
                         );
                     }
-                    RiotCommand::SaveCurrentAccount | RiotCommand::SwitchAccount { .. }
-                        | RiotCommand::DeleteSavedAccount(_) if !account_manager_enabled => continue,
                     RiotCommand::SetTrackRenames(v) => {
                         track_renames = v;
                     }
@@ -2504,20 +2376,6 @@ async fn run_service_loop(
                                     &events_c,
                                     &waker_c,
                                     RiotEvent::StatusMessage("Opening Riot Client…".into()),
-                                ),
-                                Err(e) => push_event(&events_c, &waker_c, RiotEvent::StatusMessage(e)),
-                            }
-                        });
-                    }
-                    RiotCommand::RelaunchRiotDirect => {
-                        let events_c = Arc::clone(&events);
-                        let waker_c = waker.clone();
-                        tokio::task::spawn_blocking(move || {
-                            match platform::relaunch_riot_client() {
-                                Ok(()) => push_event(
-                                    &events_c,
-                                    &waker_c,
-                                    RiotEvent::StatusMessage("Relaunching Riot Client…".into()),
                                 ),
                                 Err(e) => push_event(&events_c, &waker_c, RiotEvent::StatusMessage(e)),
                             }
@@ -3050,158 +2908,6 @@ async fn run_service_loop(
                             }
                         });
                     }
-                    RiotCommand::SaveCurrentAccount => {
-                        let Ok(lockfile) = LockfileData::read_default() else {
-                            push_event(&events, &waker, RiotEvent::StatusMessage("Sign in to Riot Client first".to_string()));
-                            continue;
-                        };
-                        let Ok(local) = LocalRiotClient::new(lockfile) else {
-                            push_event(&events, &waker, RiotEvent::StatusMessage("Sign in to Riot Client first".to_string()));
-                            continue;
-                        };
-                        let Ok(ent) = local.fetch_entitlements().await else {
-                            push_event(&events, &waker, RiotEvent::StatusMessage("Sign in to Riot Client first".to_string()));
-                            continue;
-                        };
-                        if !valid_identity(&ent, &ent.subject) {
-                            push_event(&events, &waker, RiotEvent::StatusMessage("Sign in to Riot Client first".to_string()));
-                            continue;
-                        }
-                        let save_puuid = ent.subject;
-                        let (region, shard) = active_auth
-                            .as_ref()
-                            .filter(|a| a.self_puuid.eq_ignore_ascii_case(&save_puuid))
-                            .map(|a| (a.region.clone(), a.shard.clone()))
-                            .unwrap_or_default();
-                        debug!("saving current account");
-                        match platform::snapshot_riot_private_settings(Some(&save_puuid))
-                            .and_then(|raw| platform::dpapi_protect(&raw))
-                        {
-                            Ok(blob) => {
-                                let alias = local.fetch_active_alias().await.ok();
-                                if verified_session(&local, &save_puuid).await.is_none() {
-                                    reset_session = true;
-                                    continue;
-                                }
-                                let (gname, gtag) = alias.map(|a| (a.game_name, a.tag_line)).unwrap_or_default();
-                                let (cur_tier, cur_rr, peak_tier) = mmr_cache
-                                    .get_with_freshness(&save_puuid, MMR_CACHE_TTL)
-                                    .map(|(c, p, _)| {
-                                        (
-                                            c.as_ref().map(|r| r.tier),
-                                            c.as_ref().and_then(|r| r.rr),
-                                            p.as_ref().map(|r| r.tier),
-                                        )
-                                    })
-                                    .unwrap_or((None, None, None));
-                                let saved = storage.lock().ok().is_some_and(|db| {
-                                    let result = db.upsert_account(
-                                        &save_puuid,
-                                        &gname,
-                                        &gtag,
-                                        &region,
-                                        &shard,
-                                        None,
-                                        cur_tier,
-                                        cur_rr,
-                                        peak_tier,
-                                        Some(&blob),
-                                        Utc::now().timestamp(),
-                                    );
-                                    if let Ok(accts) = db.list_saved_accounts() {
-                                        push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
-                                    }
-                                    result.is_ok()
-                                });
-                                if !saved {
-                                    warn!("account save failed: database error");
-                                    push_event(&events, &waker, RiotEvent::StatusMessage("Could not save account to the local database".into()));
-                                    continue;
-                                }
-                                last_active_puuid = Some(save_puuid);
-                                info!("account saved");
-                                push_event(&events, &waker, RiotEvent::StatusMessage("Account session saved (Windows DPAPI encrypted)".to_string()));
-                            }
-                            Err(e) => {
-                                warn!("account save failed: session unavailable or encryption failed");
-                                push_event(&events, &waker, RiotEvent::StatusMessage(e));
-                            }
-                        }
-                    }
-                    RiotCommand::SwitchAccount { target_puuid } => {
-                        record_account_switch_transition(
-                            last_active_puuid.as_deref(),
-                            &target_puuid,
-                            &dev_capture,
-                        );
-                        // Refresh the outgoing account's rotating refresh_token before overwriting YAML.
-                        if let Some(outgoing) = last_active_puuid.as_deref()
-                            && !outgoing.eq_ignore_ascii_case(&target_puuid)
-                        {
-                            refresh_saved_account_session(&storage, outgoing);
-                        }
-                        let blob_opt = storage
-                            .lock()
-                            .ok()
-                            .and_then(|db| db.get_account_session_blob(&target_puuid).ok().flatten());
-                        let Some(blob) = blob_opt else {
-                            push_event(&events, &waker, RiotEvent::StatusMessage("Session missing — sign in through Riot Client first".to_string()));
-                            continue;
-                        };
-                        last_active_puuid = None;
-                        pending_switch = Some((target_puuid.clone(), Instant::now()));
-                        let events_c = Arc::clone(&events);
-                        let waker_c = waker.clone();
-                        tokio::task::spawn_blocking(move || {
-                            match platform::dpapi_unprotect(&blob)
-                                .and_then(|yaml| platform::switch_riot_account_and_launch(&yaml))
-                            {
-                                Ok(()) => {
-                                    push_event(
-                                        &events_c,
-                                        &waker_c,
-                                        RiotEvent::StatusMessage(
-                                            "Switching accounts and opening Riot Client…".into(),
-                                        ),
-                                    );
-                                }
-                                Err(e) => push_event(&events_c, &waker_c, RiotEvent::StatusMessage(e)),
-                            }
-                        });
-                    }
-                    RiotCommand::AddAccount => {
-                        // Refresh the current account's token before clearing the local YAML so
-                        // the user never has to click Sign Out in Riot Client.
-                        if let Some(outgoing) = last_active_puuid.as_deref() {
-                            refresh_saved_account_session(&storage, outgoing);
-                        }
-                        last_active_puuid = None;
-                        pending_switch = None;
-                        let events_c = Arc::clone(&events);
-                        let waker_c = waker.clone();
-                        tokio::task::spawn_blocking(move || {
-                            match platform::prepare_clean_riot_login() {
-                                Ok(()) => {
-                                    push_event(
-                                        &events_c,
-                                        &waker_c,
-                                        RiotEvent::StatusMessage(
-                                            "Opening Riot Client for sign-in — check \"Stay signed in\" then click Save Current Account".into(),
-                                        ),
-                                    );
-                                }
-                                Err(e) => push_event(&events_c, &waker_c, RiotEvent::StatusMessage(e)),
-                            }
-                        });
-                    }
-                    RiotCommand::DeleteSavedAccount(target_puuid) => {
-                        if let Ok(db) = storage.lock() {
-                            let _ = db.delete_saved_account(&target_puuid);
-                            if let Ok(accts) = db.list_saved_accounts() {
-                                push_event(&events, &waker, RiotEvent::AccountsUpdated(accts));
-                            }
-                        }
-                    }
                     RiotCommand::CheckUpdates => {
                         if let Some(remote) = get_remote(&mut remote_slot) {
                             let http = remote.http().clone();
@@ -3436,7 +3142,6 @@ async fn run_service_loop(
                 if let Ok(new_settings) = cfg.load() {
                     track_renames = new_settings.rename_history_enabled;
                     party_detection_enabled = new_settings.party_detection_enabled;
-                    account_manager_enabled = new_settings.account_manager_enabled;
                     dev_capture.set_enabled(
                         new_settings.dev_capture_enabled || force_live_diag,
                         &DevCaptureRecorder::default_db_path(),
@@ -3502,20 +3207,8 @@ async fn run_service_loop(
                         reset_session = true;
                         continue;
                     };
-                    unauthenticated_since = None;
                     auth.access_token = ent.access_token;
                     auth.entitlements_jwt = ent.token;
-                    // Continuously capture Riot Client's ~59-minute rotating `refresh_token`
-                    // writes in `RiotGamesPrivateSettings.yaml` without reading unchanged files.
-                    if !isolated && account_manager_enabled {
-                        let fp = platform::riot_private_settings_fingerprint();
-                        if fp.is_some() && fp != last_private_settings_fp {
-                            if refresh_saved_account_session(&storage, &auth.self_puuid) {
-                                debug!("captured rotated Riot Client session token");
-                            }
-                            last_private_settings_fp = fp;
-                        }
-                    }
                     let session = remote.get_session(auth).await;
                     if let Ok(sess) = session {
                         if !valorant_active {
@@ -3855,20 +3548,6 @@ impl SessionReadTasks {
     fn clear(&mut self) {
         *self = Self::default();
     }
-}
-
-fn refresh_saved_account_session(storage: &Arc<Mutex<Storage>>, puuid: &str) -> bool {
-    platform::snapshot_riot_private_settings(Some(puuid))
-        .ok()
-        .and_then(|raw| platform::dpapi_protect(&raw).ok())
-        .and_then(|blob| {
-            storage
-                .lock()
-                .ok()?
-                .update_account_session_if_saved(puuid, &blob, Utc::now().timestamp())
-                .ok()
-        })
-        .unwrap_or(false)
 }
 
 struct EnrichContext<'a> {
@@ -6390,7 +6069,6 @@ mod tests {
             RiotCommand::RefreshStaticData,
             RiotCommand::SetTrackRenames(true),
             RiotCommand::SetPartyDetection(true),
-            RiotCommand::SetAccountManager(true),
             RiotCommand::SetDevCapture(true),
             RiotCommand::Shutdown,
             RiotCommand::QueryMatchHistory {
@@ -6461,13 +6139,6 @@ mod tests {
                 pid: "pid".into(),
             },
             RiotCommand::LaunchRiotClient,
-            RiotCommand::RelaunchRiotDirect,
-            RiotCommand::SaveCurrentAccount,
-            RiotCommand::SwitchAccount {
-                target_puuid: "p".into(),
-            },
-            RiotCommand::AddAccount,
-            RiotCommand::DeleteSavedAccount("p".into()),
             RiotCommand::CheckUpdates,
             RiotCommand::DownloadUpdate,
             RiotCommand::ApplyUpdate,
@@ -6510,8 +6181,7 @@ mod tests {
                 | RiotCommand::SetRosterBlock { .. }
                 | RiotCommand::SendWhisper { .. }
                 | RiotCommand::InviteFriendToParty { .. } => assert!(cmd.allowed_in_dev(true)),
-                RiotCommand::SwitchAccount { .. }
-                | RiotCommand::ApplyUpdate
+                RiotCommand::ApplyUpdate
                 | RiotCommand::LaunchRiotClient => assert!(!cmd.allowed_in_dev(true)),
                 _ => {}
             }

@@ -606,18 +606,6 @@ fn view_features(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 |st| &mut st.blocklist_enabled,
                 k,
             ),
-            setting_toggle_row(
-                "Account Manager",
-                "Save and switch Riot accounts. Turning this off keeps saved accounts on this PC.",
-                s.settings.account_manager_enabled,
-                |s: &mut AppState| {
-                    let enabled = !s.settings.account_manager_enabled;
-                    s.settings.account_manager_enabled = enabled;
-                    s.apply_account_manager();
-                    s.persist_settings();
-                },
-                k,
-            ),
             feature_toggle_row(
                 "Dodge List",
                 "Keep private notes about players across accounts. Saved notes stay on this PC.",

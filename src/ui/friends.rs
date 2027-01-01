@@ -59,18 +59,18 @@ pub(super) fn chat_unavailable(s: &AppState, k: &Kit, m: DensityMetrics, blockli
         )
     } else if matches!(s.phase, GamePhase::WaitingForValorant { .. }) {
         actions.push(
-            Button::new("Relaunch Riot Client")
+            Button::new("Open Riot Client")
                 .variant(ButtonVariant::Contrast)
                 .on_press(|s: &mut AppState| {
                     if let Some(tx) = &s.cmd_tx {
-                        let _ = tx.send(RiotCommand::RelaunchRiotDirect);
+                        let _ = tx.send(RiotCommand::LaunchRiotClient);
                     }
                 })
                 .build(k),
         );
         (
             "Riot chat is disconnected (HTTP 503)",
-            "Riot Client could not reach chat. Retry or relaunch Riot Client to reconnect.",
+            "Riot Client could not reach chat. Retry or reopen Riot Client to reconnect.",
         )
     } else {
         (

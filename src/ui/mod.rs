@@ -1,4 +1,3 @@
-pub mod accounts;
 pub mod blocklist;
 pub mod chat;
 pub mod directories;
@@ -22,7 +21,6 @@ use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit};
 use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{GamePhase, MatchOutcome, WindowMaterial};
-use crate::ui::accounts::view_accounts;
 use crate::ui::blocklist::view_blocklist;
 use crate::ui::chat::view_chat_archive;
 use crate::ui::directories::{view_dodge_list, view_players_history};
@@ -36,8 +34,8 @@ use crate::ui::settings::view_settings;
 use crate::ui::shop::view_shop;
 use crate::ui::state::{AppState, Route, SettingsCategory};
 use crate::ui::theme::{
-    DensityMetrics, ICON_ACCOUNTS, ICON_BLOCK, ICON_FLAG, ICON_FRIENDS, ICON_HISTORY, ICON_LIVE,
-    ICON_SHOP, ICON_USERS, app_kit, divider_h, divider_v, tabular_style, ui_medium_style, ui_style,
+    DensityMetrics, ICON_BLOCK, ICON_FLAG, ICON_FRIENDS, ICON_HISTORY, ICON_LIVE, ICON_SHOP,
+    ICON_USERS, app_kit, divider_h, divider_v, tabular_style, ui_medium_style, ui_style,
 };
 
 /// Sample only frames Rune already decided to draw. No polling timer or extra redraws.
@@ -120,7 +118,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     // Schedule next penalty countdown tick only while penalties are visible and non-indefinite.
     if !s.account_penalties.is_empty()
         && !s.penalties_unverified
-        && matches!(s.route, Route::LiveMatch | Route::Accounts)
+        && s.route == Route::LiveMatch
     {
         let now_ts = chrono::Utc::now().timestamp();
         let next_delay = s
@@ -302,7 +300,6 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         ('5', Route::Shop),
         ('6', Route::Friends),
         ('7', Route::Blocklist),
-        ('8', Route::Accounts),
         (',', Route::Settings),
     ];
     for &(ch, route) in ROUTE_SHORTCUTS {
@@ -352,8 +349,6 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         Route::Blocklist => view_blocklist(s, k, m),
         Route::Chat if s.settings.chat_enabled => view_chat_archive(s, k, m),
         Route::Chat => view_live_match(s, k, m),
-        Route::Accounts if s.settings.account_manager_enabled => view_accounts(s, k, m),
-        Route::Accounts => view_live_match(s, k, m),
         Route::Settings => view_settings(s, k, m),
     };
 
@@ -634,7 +629,6 @@ fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
         Route::Friends => "Friends",
         Route::Blocklist => "Blocklist",
         Route::Chat => "Chat Archive",
-        Route::Accounts => "Accounts",
         Route::Settings => "Settings",
     };
 
@@ -769,7 +763,6 @@ fn view_sidebar(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         (Route::Friends, "Friends", &ICON_FRIENDS, requires_riot),
         (Route::Chat, "Chat", &oc_icons::BUBBLE_5, None),
         (Route::Blocklist, "Blocklist", &ICON_BLOCK, requires_riot),
-        (Route::Accounts, "Accounts", &ICON_ACCOUNTS, None),
     ] {
         if route_enabled(s, route) {
             top = top.child(nav_item(label, glyph, s.route == route, route, hint, k, m));
@@ -800,7 +793,6 @@ fn route_enabled(s: &AppState, target: Route) -> bool {
         Route::Blocklist => s.settings.blocklist_enabled,
         Route::Chat => s.settings.chat_enabled,
         Route::Shop => s.settings.shop_enabled,
-        Route::Accounts => s.settings.account_manager_enabled,
         Route::DodgeList => s.settings.dodge_list_enabled,
         Route::LiveMatch | Route::MatchHistory | Route::Settings => true,
     }
@@ -843,10 +835,6 @@ fn navigate_to(s: &mut AppState, target: Route) {
         }
         Route::Chat => {
             s.trigger_chat_query();
-        }
-        Route::Accounts => {
-            s.valorant_running = crate::platform::is_valorant_running();
-            s.hydrate_visible_icons();
         }
         _ => {}
     }

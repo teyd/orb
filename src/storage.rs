@@ -6,7 +6,7 @@ use thiserror::Error;
 
 use crate::models::{
     AliasObservation, AppSettings, ChatChannel, ChatMessageRecord, DodgeEntry, MatchOutcome,
-    PlayerRecord, RecordedMatch, RecordedMatchPlayer, SavedAccount, TeamSide,
+    PlayerRecord, RecordedMatch, RecordedMatchPlayer, TeamSide,
 };
 
 #[derive(Debug, Error)]
@@ -32,7 +32,7 @@ pub enum StorageError {
 pub type Result<T> = std::result::Result<T, StorageError>;
 
 /// Highest schema version this build can open and migrate to.
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 
 struct EmbeddedMigration {
     version: i32,
@@ -59,6 +59,10 @@ const MIGRATIONS: &[EmbeddedMigration] = &[
     EmbeddedMigration {
         version: 5,
         sql: include_str!("../migrations/0005_strict_constraints_and_roster_integrity.sql"),
+    },
+    EmbeddedMigration {
+        version: 6,
+        sql: include_str!("../migrations/0006_drop_accounts.sql"),
     },
 ];
 
@@ -1196,149 +1200,6 @@ impl Storage {
             }
         }
         Ok(records)
-    }
-
-    /// Upsert a saved local account with its latest rank/level snapshot and optional DPAPI session blob.
-    #[allow(clippy::too_many_arguments)]
-    pub fn upsert_account(
-        &self,
-        puuid: &str,
-        game_name: &str,
-        tag_line: &str,
-        region: &str,
-        shard: &str,
-        account_level: Option<u32>,
-        current_tier: Option<u32>,
-        current_rr: Option<i32>,
-        peak_tier: Option<u32>,
-        session_blob_dpapi: Option<&[u8]>,
-        now: i64,
-    ) -> Result<()> {
-        let mut stmt = self.conn.prepare_cached(
-            "
-            INSERT INTO accounts (
-                puuid, game_name, tag_line, region, shard,
-                account_level, current_tier, current_rr, peak_tier,
-                session_blob_dpapi, session_saved_at, rank_updated_at, last_used_at
-            )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-                    CASE WHEN ?10 IS NOT NULL THEN ?11 ELSE NULL END,
-                    CASE WHEN ?7 IS NOT NULL THEN ?11 ELSE NULL END,
-                    ?11)
-            ON CONFLICT(puuid) DO UPDATE SET
-                game_name = CASE WHEN excluded.game_name != '' THEN excluded.game_name ELSE accounts.game_name END,
-                tag_line  = CASE WHEN excluded.tag_line  != '' THEN excluded.tag_line  ELSE accounts.tag_line  END,
-                region    = CASE WHEN excluded.region    != '' THEN excluded.region    ELSE accounts.region    END,
-                shard     = CASE WHEN excluded.shard     != '' THEN excluded.shard     ELSE accounts.shard     END,
-                account_level = COALESCE(excluded.account_level, accounts.account_level),
-                current_tier  = COALESCE(excluded.current_tier, accounts.current_tier),
-                current_rr    = COALESCE(excluded.current_rr, accounts.current_rr),
-                peak_tier     = COALESCE(excluded.peak_tier, accounts.peak_tier),
-                session_blob_dpapi = COALESCE(excluded.session_blob_dpapi, accounts.session_blob_dpapi),
-                session_saved_at   = CASE WHEN excluded.session_blob_dpapi IS NOT NULL THEN excluded.last_used_at ELSE accounts.session_saved_at END,
-                rank_updated_at    = CASE WHEN excluded.current_tier IS NOT NULL THEN excluded.last_used_at ELSE accounts.rank_updated_at END,
-                last_used_at       = MAX(accounts.last_used_at, excluded.last_used_at)
-            WHERE (excluded.game_name != '' AND excluded.game_name != accounts.game_name)
-               OR (excluded.tag_line != '' AND excluded.tag_line != accounts.tag_line)
-               OR (excluded.region != '' AND excluded.region != accounts.region)
-               OR (excluded.shard != '' AND excluded.shard != accounts.shard)
-               OR (excluded.account_level IS NOT NULL AND excluded.account_level IS NOT accounts.account_level)
-               OR (excluded.current_tier IS NOT NULL AND excluded.current_tier IS NOT accounts.current_tier)
-               OR (excluded.current_rr IS NOT NULL AND excluded.current_rr IS NOT accounts.current_rr)
-               OR (excluded.peak_tier IS NOT NULL AND excluded.peak_tier IS NOT accounts.peak_tier)
-               OR (excluded.session_blob_dpapi IS NOT NULL AND excluded.session_blob_dpapi IS NOT accounts.session_blob_dpapi)
-               OR (excluded.session_blob_dpapi IS NOT NULL AND accounts.session_saved_at IS NOT excluded.last_used_at)
-               OR (excluded.current_tier IS NOT NULL AND accounts.rank_updated_at IS NOT excluded.last_used_at)
-               OR excluded.last_used_at > accounts.last_used_at
-            ",
-        )?;
-        stmt.execute(params![
-            puuid,
-            game_name,
-            tag_line,
-            region,
-            shard,
-            account_level.map(|v| v as i64),
-            current_tier.map(|v| v as i64),
-            current_rr,
-            peak_tier.map(|v| v as i64),
-            session_blob_dpapi,
-            now
-        ])?;
-        Ok(())
-    }
-
-    pub fn list_saved_accounts(&self) -> Result<Vec<SavedAccount>> {
-        let mut stmt = self.conn.prepare_cached(
-            "
-            SELECT puuid, game_name, tag_line, region, shard,
-                   account_level, current_tier, current_rr, peak_tier,
-                   session_blob_dpapi IS NOT NULL, session_saved_at, rank_updated_at, last_used_at
-            FROM accounts
-            ORDER BY last_used_at DESC, puuid ASC
-            ",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(SavedAccount {
-                puuid: row.get(0)?,
-                game_name: row.get(1)?,
-                tag_line: row.get(2)?,
-                region: row.get(3)?,
-                shard: row.get(4)?,
-                account_level: row.get::<_, Option<i64>>(5)?.map(|v| v as u32),
-                current_tier: row.get::<_, Option<i64>>(6)?.map(|v| v as u32),
-                current_rr: row.get(7)?,
-                peak_tier: row.get::<_, Option<i64>>(8)?.map(|v| v as u32),
-                has_session: row.get::<_, i32>(9)? != 0,
-                session_saved_at: row.get(10)?,
-                rank_updated_at: row.get(11)?,
-                last_used_at: row.get(12)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for item in rows {
-            out.push(item?);
-        }
-        Ok(out)
-    }
-
-    pub fn get_account_session_blob(&self, puuid: &str) -> Result<Option<Vec<u8>>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT session_blob_dpapi FROM accounts WHERE LOWER(puuid) = LOWER(?1)",
-        )?;
-        stmt.query_row(params![puuid], |row| row.get(0))
-            .optional()
-            .map(|opt| opt.flatten())
-            .map_err(StorageError::from)
-    }
-
-    pub fn delete_saved_account(&self, puuid: &str) -> Result<()> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("DELETE FROM accounts WHERE LOWER(puuid) = LOWER(?1)")?;
-        stmt.execute(params![puuid])?;
-        Ok(())
-    }
-
-    pub fn clear_account_session(&self, puuid: &str) -> Result<bool> {
-        let mut stmt = self.conn.prepare_cached(
-            "UPDATE accounts SET session_blob_dpapi = NULL, session_saved_at = NULL WHERE LOWER(puuid) = LOWER(?1) AND session_blob_dpapi IS NOT NULL",
-        )?;
-        let changed = stmt.execute(params![puuid])?;
-        Ok(changed > 0)
-    }
-
-    pub fn update_account_session_if_saved(
-        &self,
-        puuid: &str,
-        session_blob_dpapi: &[u8],
-        now: i64,
-    ) -> Result<bool> {
-        let mut stmt = self.conn.prepare_cached(
-            "UPDATE accounts SET session_blob_dpapi = ?2, session_saved_at = ?3, last_used_at = MAX(last_used_at, ?3) WHERE LOWER(puuid) = LOWER(?1)",
-        )?;
-        let changed = stmt.execute(params![puuid, session_blob_dpapi, now])?;
-        Ok(changed > 0)
     }
 
     /// Store an immutable Riot match-details JSON payload compressed with zstd.
@@ -3188,118 +3049,43 @@ mod tests {
     }
 
     #[test]
-    fn account_upsert_skips_noop_writes_and_preserves_session_privacy() {
-        let db = Storage::open_in_memory().unwrap();
-        let puuid = "ACCOUNT-PUUID";
-        db.upsert_account(
-            puuid,
-            "Main",
-            "EUW",
-            "eu",
-            "eu1",
-            Some(50),
-            Some(15),
-            Some(40),
-            Some(18),
-            None,
-            1_000,
+    fn migration_v6_drops_legacy_accounts_table_and_preserves_data() {
+        let conn = Connection::open_in_memory().unwrap();
+        for migration in MIGRATIONS.iter().filter(|m| m.version <= 4) {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.execute_batch("PRAGMA user_version = 4;").unwrap();
+        conn.execute(
+            "INSERT INTO accounts (puuid, game_name, tag_line, region, shard, session_blob_dpapi, last_used_at)
+             VALUES ('acc-1', 'Main', 'EUW', 'eu', 'eu1', X'DEADBEEF', 1000)",
+            [],
         )
         .unwrap();
-        let before = db.conn.total_changes();
-        db.upsert_account(
-            puuid,
-            "Main",
-            "EUW",
-            "eu",
-            "eu1",
-            Some(50),
-            Some(15),
-            Some(40),
-            Some(18),
-            None,
-            1_000,
+        conn.execute(
+            "INSERT INTO players (puuid, game_name, tag_line, last_incognito, last_seen_at)
+             VALUES ('p-1', 'Nova', 'EUW', 0, 1000)",
+            [],
         )
         .unwrap();
-        assert_eq!(db.conn.total_changes(), before);
 
-        db.upsert_account(puuid, "", "", "", "", None, None, None, None, None, 1_000)
+        let mut db = Storage { conn, path: None };
+        db.migrate().unwrap();
+
+        let version: i32 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(db.conn.total_changes(), before);
-
-        let blob = b"dpapi-encrypted-secret";
-        db.upsert_account(
-            puuid,
-            "",
-            "",
-            "",
-            "",
-            None,
-            Some(15),
-            None,
-            None,
-            Some(blob),
-            1_000,
-        )
-        .unwrap();
-        assert_eq!(db.conn.total_changes(), before + 1);
-        let after_blob = db.conn.total_changes();
-        assert_eq!(
-            db.get_account_session_blob(puuid).unwrap().as_deref(),
-            Some(blob.as_slice())
-        );
-        db.upsert_account(
-            puuid,
-            "",
-            "",
-            "",
-            "",
-            None,
-            Some(15),
-            None,
-            None,
-            Some(blob),
-            1_000,
-        )
-        .unwrap();
-        assert_eq!(db.conn.total_changes(), after_blob);
-
-        let accounts = db.list_saved_accounts().unwrap();
-        assert_eq!(accounts.len(), 1);
-        let acct = &accounts[0];
-        assert_eq!(acct.puuid, puuid);
-        assert_eq!(acct.game_name, "Main");
-        assert_eq!(acct.account_level, Some(50));
-        assert_eq!(acct.current_tier, Some(15));
-        assert_eq!(acct.current_rr, Some(40));
-        assert_eq!(acct.peak_tier, Some(18));
-        assert!(acct.has_session);
-        assert_eq!(acct.session_saved_at, Some(1_000));
-        assert_eq!(acct.rank_updated_at, Some(1_000));
-        assert_eq!(acct.last_used_at, 1_000);
-
-        db.upsert_account(
-            puuid,
-            "",
-            "",
-            "",
-            "",
-            None,
-            Some(15),
-            None,
-            None,
-            Some(blob),
-            2_000,
-        )
-        .unwrap();
-        assert_eq!(db.conn.total_changes(), after_blob + 1);
-        let acct = &db.list_saved_accounts().unwrap()[0];
-        assert_eq!(acct.session_saved_at, Some(2_000));
-        assert_eq!(acct.rank_updated_at, Some(2_000));
-        assert_eq!(acct.last_used_at, 2_000);
-
-        db.delete_saved_account(puuid).unwrap();
-        assert!(db.list_saved_accounts().unwrap().is_empty());
-        assert_eq!(db.get_account_session_blob(puuid).unwrap(), None);
+        assert_eq!(version, 6);
+        let accounts_exists: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='accounts'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(accounts_exists, 0);
+        assert!(db.get_player_record("p-1").unwrap().is_some());
     }
 
     #[test]

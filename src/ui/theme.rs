@@ -180,12 +180,6 @@ pub static ICON_BLOCK: Icon = Icon {
     body: r#"<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M4.2 4.2L11.8 11.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
 };
 
-pub static ICON_ACCOUNTS: Icon = Icon {
-    name: "orb-accounts",
-    view: 16.0,
-    body: r#"<rect x="2.25" y="3.25" width="11.5" height="9.5" rx="1.75" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M5 7h6M5 9.75h3.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
-};
-
 pub static ICON_HISTORY: Icon = Icon {
     name: "orb-history",
     view: 16.0,

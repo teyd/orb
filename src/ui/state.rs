@@ -9,7 +9,7 @@ use crate::config::ConfigFile;
 use crate::models::{
     AliasObservation, AppSettings, DodgeEntry, ExternalTool, FriendEntry, FriendStatus, GamePhase,
     MatchOutcome, MatchSummary, NightMarketOffer, ParticipantRole, PlayerRecord, ProjectedIdentity,
-    RankInfo, RecordedMatch, RecordedMatchPlayer, SavedAccount, SelectionState, ShopBundle,
+    RankInfo, RecordedMatch, RecordedMatchPlayer, SelectionState, ShopBundle,
     ShopOfferItem, ShopSnapshot, TeamSide, TwitchStreamInfo, WalletBalances, WindowMaterial,
 };
 use crate::platform;
@@ -91,7 +91,6 @@ pub enum Route {
     Friends,
     Chat,
     Blocklist,
-    Accounts,
     Settings,
 }
 
@@ -315,8 +314,6 @@ pub struct AppState {
     pub chat_query_gen: u64,
     pub chat_query_failed: bool,
     pub chat_loading_more: bool,
-    pub saved_accounts: Vec<SavedAccount>,
-    pub valorant_running: bool,
 
     pub settings: AppSettings,
     pub applied_backdrop: Option<WindowMaterial>,
@@ -517,8 +514,6 @@ impl AppState {
             chat_query_gen: 0,
             chat_query_failed: false,
             chat_loading_more: false,
-            saved_accounts: Vec::new(),
-            valorant_running: false,
             settings,
             applied_backdrop,
             applied_transparent: initial_transparent,
@@ -621,7 +616,6 @@ impl AppState {
                 waker,
                 self.settings.rename_history_enabled,
                 self.settings.party_detection_enabled,
-                self.settings.account_manager_enabled,
                 auto_updates_enabled,
                 dev_capture_enabled,
             );
@@ -1788,7 +1782,7 @@ impl AppState {
             !matches!(
                 self.phase,
                 GamePhase::WaitingForRiot | GamePhase::WaitingForValorant { .. }
-            ) || matches!(self.route, Route::MatchHistory | Route::Accounts);
+            ) || self.route == Route::MatchHistory;
         let need_shop =
             self.settings.shop_enabled && self.route == Route::Shop && self.shop.is_some();
         let active_map = self
@@ -2633,19 +2627,6 @@ impl AppState {
         };
     }
 
-    pub fn apply_account_manager(&mut self) {
-        let enabled = self.settings.account_manager_enabled;
-        if !enabled {
-            self.saved_accounts.clear();
-            if self.route == Route::Accounts {
-                self.route = Route::LiveMatch;
-            }
-        }
-        if let Some(tx) = &self.cmd_tx {
-            let _ = tx.send(RiotCommand::SetAccountManager(enabled));
-        }
-    }
-
     pub fn close_inspector(&mut self) {
         self.inspector = None;
         self.send_cmd(RiotCommand::CloseInspector);
@@ -2857,7 +2838,6 @@ impl AppState {
                     dodged_players,
                     all_players,
                     recorded_matches,
-                    saved_accounts,
                     catalog,
                 } => {
                     self.db_path_display = db_path_display;
@@ -2865,9 +2845,6 @@ impl AppState {
                     self.all_players = all_players;
                     self.recorded_matches = recorded_matches;
                     self.refresh_self_recent_matches();
-                    if self.settings.account_manager_enabled {
-                        self.saved_accounts = saved_accounts;
-                    }
                     self.catalog = catalog;
                     self.hydrate_visible_icons();
                 }
@@ -3423,11 +3400,6 @@ impl AppState {
                     self.blocklist_status = FriendsStatus::Failed;
                     self.sync.blocklist.finish(false, 120);
                 }
-                RiotEvent::AccountsUpdated(accts) => {
-                    if self.settings.account_manager_enabled {
-                        self.saved_accounts = accts;
-                    }
-                }
                 RiotEvent::StaticCatalogUpdated { catalog, .. } => {
                     self.catalog = catalog;
                     self.hydrate_visible_icons();
@@ -3720,16 +3692,11 @@ impl AppState {
                 }
                 RiotEvent::ConfigReloaded(new_settings) => {
                     if self.settings != new_settings {
-                        let account_change = self.settings.account_manager_enabled
-                            != new_settings.account_manager_enabled;
                         let privacy_changed =
                             self.settings.streamer_mode != new_settings.streamer_mode;
                         self.settings = new_settings;
                         if privacy_changed {
                             self.invalidate_history_privacy();
-                        }
-                        if account_change {
-                            self.apply_account_manager();
                         }
                         self.apply_feature_settings();
                         self.apply_logging();
@@ -4161,8 +4128,6 @@ pub static SCENES: &[SceneEntry] = &[
         s.phase = GamePhase::WaitingForRiot;
         s.friends.clear();
     }),
-    ("accounts", scene_accounts),
-    ("accounts_logout", scene_accounts_logout),
     ("dodge_list", scene_dodge_list),
     ("settings", scene_settings_links),
     ("settings_link_edit", |s| {
@@ -4215,11 +4180,6 @@ pub static SCENES: &[SceneEntry] = &[
         s.settings.ui_density = crate::models::UiDensity::Comfortable;
     }),
     ("settings_features", scene_settings_features),
-    ("accounts_off", |s| {
-        scene_settings_features(s);
-        s.settings.account_manager_enabled = false;
-        s.apply_account_manager();
-    }),
     ("settings_about", scene_settings_about),
     ("player_copied", |s| {
         scene_ingame(s);
@@ -4492,7 +4452,7 @@ fn init_fixture_base(s: &mut AppState) {
 }
 
 fn scene_waiting(s: &mut AppState) {
-    scene_accounts(s);
+    init_fixture_base(s);
     s.phase = GamePhase::WaitingForRiot;
     s.route = Route::LiveMatch;
 }
@@ -5422,75 +5382,6 @@ fn scene_friends(s: &mut AppState) {
             status: FriendStatus::Offline,
             activity_detail: "Offline".into(),
             party_info: None,
-        },
-    ];
-}
-
-fn scene_accounts_logout(s: &mut AppState) {
-    scene_accounts(s);
-    s.phase = GamePhase::InGame;
-    s.self_puuid = Some("acc-1".into());
-    s.self_riot_id = Some("Nova#EUW".into());
-    s.events = Some(Arc::new(Mutex::new(vec![RiotEvent::PhaseChanged {
-        phase: GamePhase::WaitingForRiot,
-        self_puuid: None,
-        self_riot_id: None,
-    }])));
-    s.drain_riot_events();
-    assert!(s.self_puuid.is_none() && s.self_riot_id.is_none());
-    assert_eq!(s.saved_accounts.len(), 3);
-}
-
-fn scene_accounts(s: &mut AppState) {
-    init_fixture_base(s);
-    s.phase = GamePhase::WaitingForRiot;
-    s.route = Route::Accounts;
-    s.valorant_running = false;
-    s.saved_accounts = vec![
-        SavedAccount {
-            puuid: "acc-1".into(),
-            game_name: "Nova".into(),
-            tag_line: "EUW".into(),
-            region: "eu".into(),
-            shard: "eu".into(),
-            account_level: Some(173),
-            current_tier: Some(19),
-            current_rr: Some(54),
-            peak_tier: Some(21),
-            has_session: true,
-            session_saved_at: Some(1_766_900_000),
-            rank_updated_at: Some(1_766_900_000),
-            last_used_at: 1_766_950_000,
-        },
-        SavedAccount {
-            puuid: "acc-2".into(),
-            game_name: "AltNova".into(),
-            tag_line: "EU".into(),
-            region: "eu".into(),
-            shard: "eu".into(),
-            account_level: Some(64),
-            current_tier: Some(17),
-            current_rr: Some(81),
-            peak_tier: Some(19),
-            has_session: true,
-            session_saved_at: Some(1_766_800_000),
-            rank_updated_at: Some(1_766_800_000),
-            last_used_at: 1_766_850_000,
-        },
-        SavedAccount {
-            puuid: "acc-3".into(),
-            game_name: "SmurfOld".into(),
-            tag_line: "DE".into(),
-            region: "eu".into(),
-            shard: "eu".into(),
-            account_level: Some(31),
-            current_tier: Some(14),
-            current_rr: Some(12),
-            peak_tier: Some(15),
-            has_session: false,
-            session_saved_at: None,
-            rank_updated_at: Some(1_766_500_000),
-            last_used_at: 1_766_500_000,
         },
     ];
 }

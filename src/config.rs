@@ -107,7 +107,6 @@ pub fn build_ai_agent_prompt(config_path: &str) -> String {
          The central config file lives at `{config_path}` (TOML format). Orb watches this file and hot-reloads changes automatically.\n\
          \n\
          Top-level keys:\n\
-         - `account_manager_enabled`: bool (default true, disable account management without deleting saved accounts)\n\
          - `autostart`: bool (launch Orb on Windows sign-in)\n\
          - `start_minimized`: bool (start minimized to system tray)\n\
          - `close_to_tray`: bool (default false; true minimizes to tray on window close, false exits)\n\
@@ -247,8 +246,6 @@ mod tests {
         assert_eq!(loaded.external_tools.len(), 2);
 
         let mut modified = loaded;
-        assert!(modified.account_manager_enabled);
-        modified.account_manager_enabled = false;
         modified.dodge_list_enabled = false;
         modified.players_enabled = false;
         modified.shop_enabled = false;

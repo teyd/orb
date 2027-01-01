@@ -797,7 +797,6 @@ impl Default for LiveMatchColumns {
 pub struct AppSettings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub history_views: Vec<HistoryView>,
-    pub account_manager_enabled: bool,
     pub autostart: bool,
     pub start_minimized: bool,
     pub close_to_tray: bool,
@@ -840,7 +839,6 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             history_views: Vec::new(),
-            account_manager_enabled: true,
             autostart: false,
             start_minimized: false,
             close_to_tray: false,
@@ -966,29 +964,6 @@ impl ParticipantRole {
             Self::Coach => "Coach",
             Self::Observer => "Observer",
         }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SavedAccount {
-    pub puuid: String,
-    pub game_name: String,
-    pub tag_line: String,
-    pub region: String,
-    pub shard: String,
-    pub account_level: Option<u32>,
-    pub current_tier: Option<u32>,
-    pub current_rr: Option<i32>,
-    pub peak_tier: Option<u32>,
-    pub has_session: bool,
-    pub session_saved_at: Option<i64>,
-    pub rank_updated_at: Option<i64>,
-    pub last_used_at: i64,
-}
-
-impl SavedAccount {
-    pub fn riot_id(&self) -> String {
-        format_riot_id(&self.game_name, &self.tag_line)
     }
 }
 
