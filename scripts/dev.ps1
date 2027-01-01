@@ -5,6 +5,7 @@ param(
     [Parameter(ParameterSetName='Scene')][switch]$Snap,
     [Parameter(ParameterSetName='Live', Mandatory)][switch]$Live,
     [Parameter(ParameterSetName='Live')][switch]$AllowSocialActions,
+    [Parameter(ParameterSetName='Live')][switch]$SeedMock,
     [Parameter(ParameterSetName='Replay', Mandatory)]
     [ValidateSet('client-only','history','lifecycle','blocking')][string]$Replay,
     [Parameter(ParameterSetName='Scene')][Parameter(ParameterSetName='Live')][switch]$Watch,
@@ -82,6 +83,9 @@ try {
             $start.WorkingDirectory = $PWD.Path
             $start.Environment['ORB_DEV'] = if ($AllowSocialActions) { 'live-social' } elseif ($Live) { 'live' } else { 'scene' }
             $start.Environment['ORB_DEV_REV'] = git rev-parse --short HEAD
+            if ($SeedMock) {
+                $start.Environment['ORB_DEV_SEED'] = '1'
+            }
             if (!$Live) {
                 $start.ArgumentList.Add('--scene')
                 $start.ArgumentList.Add($Scene)

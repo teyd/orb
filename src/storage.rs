@@ -5,8 +5,8 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, param
 use thiserror::Error;
 
 use crate::models::{
-    AliasObservation, AppSettings, DodgeEntry, MatchOutcome, PlayerRecord, RecordedMatch,
-    RecordedMatchPlayer, SavedAccount, TeamSide,
+    AliasObservation, AppSettings, ChatChannel, ChatMessageRecord, DodgeEntry, MatchOutcome,
+    PlayerRecord, RecordedMatch, RecordedMatchPlayer, SavedAccount, TeamSide,
 };
 
 #[derive(Debug, Error)]
@@ -30,7 +30,120 @@ pub enum StorageError {
 pub type Result<T> = std::result::Result<T, StorageError>;
 
 /// Highest schema version this build can open and migrate to.
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
+
+const RECORDED_MATCH_SELECT_COLS: &str = "
+    m.match_id, m.self_puuid, m.self_riot_id, m.map_id, m.queue_id, m.server_label,
+    m.is_ffa, m.self_team, m.self_agent_id, m.outcome, m.ally_rounds, m.enemy_rounds,
+    m.self_kills, m.self_deaths, m.self_assists, m.self_rr_delta, m.started_at,
+    m.finalized, m.roster_json,
+    m.self_acs, m.self_hs_pct, m.self_adr, m.self_first_bloods, m.self_aces,
+    m.duration_secs, m.surrendered, m.season_id
+";
+
+fn map_recorded_match_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RecordedMatch> {
+    let team_s: String = r.get(7)?;
+    let outcome_s: String = r.get(9)?;
+    let roster_raw: String = r.get(18)?;
+    let players: Vec<RecordedMatchPlayer> = serde_json::from_str(&roster_raw).unwrap_or_default();
+    Ok(RecordedMatch {
+        match_id: r.get(0)?,
+        self_puuid: r.get(1)?,
+        self_riot_id: r.get(2)?,
+        map_id: r.get(3)?,
+        queue_id: r.get(4)?,
+        server_label: r.get(5)?,
+        is_ffa: r.get::<_, i32>(6)? != 0,
+        self_team: match team_s.as_str() {
+            "Blue" => TeamSide::Blue,
+            "Red" => TeamSide::Red,
+            _ => TeamSide::Unknown,
+        },
+        self_agent_id: r.get(8)?,
+        outcome: match outcome_s.as_str() {
+            "Win" => MatchOutcome::Win,
+            "Loss" => MatchOutcome::Loss,
+            "Draw" => MatchOutcome::Draw,
+            "Remake" => MatchOutcome::Remake,
+            _ => MatchOutcome::Unknown,
+        },
+        ally_rounds: r.get::<_, Option<i64>>(10)?.map(|v| v as u32),
+        enemy_rounds: r.get::<_, Option<i64>>(11)?.map(|v| v as u32),
+        self_kills: r.get::<_, Option<i64>>(12)?.map(|v| v as u32),
+        self_deaths: r.get::<_, Option<i64>>(13)?.map(|v| v as u32),
+        self_assists: r.get::<_, Option<i64>>(14)?.map(|v| v as u32),
+        self_rr_delta: r.get::<_, Option<i64>>(15)?.map(|v| v as i32),
+        started_at: r.get(16)?,
+        finalized: r.get::<_, i32>(17)? != 0,
+        players,
+        self_acs: r.get(19)?,
+        self_hs_pct: r.get(20)?,
+        self_adr: r.get(21)?,
+        self_first_bloods: r.get::<_, Option<i64>>(22)?.map(|v| v as u32),
+        self_aces: r.get::<_, Option<i64>>(23)?.map(|v| v as u32),
+        duration_secs: r.get::<_, Option<i64>>(24)?.map(|v| v as u32),
+        surrendered: r.get::<_, i32>(25)? != 0,
+        season_id: r.get(26)?,
+    })
+}
+
+/// Sanitize a free-text query for SQLite FTS5 `MATCH` (strips operators, prefix-expands safe tokens).
+pub fn sanitize_fts5_query(raw: &str) -> String {
+    let mut terms = Vec::new();
+    for part in raw.split_whitespace() {
+        let cleaned: String = part
+            .chars()
+            .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '#' || *c == '\'')
+            .collect();
+        let trimmed = cleaned.trim_matches('\'');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let upper = trimmed.to_ascii_uppercase();
+        if matches!(upper.as_str(), "AND" | "OR" | "NOT" | "NEAR") {
+            continue;
+        }
+        if trimmed.contains('#') {
+            terms.push(format!("\"{}\"", trimmed.replace('"', "")));
+        } else {
+            terms.push(format!("\"{}\"*", trimmed.replace('"', "")));
+        }
+    }
+    terms.join(" ")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChatSort {
+    #[default]
+    Newest,
+    Oldest,
+    Relevance,
+}
+
+impl ChatSort {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Newest => "Newest",
+            Self::Oldest => "Oldest",
+            Self::Relevance => "Best match",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChatSearchQuery {
+    pub channels: Vec<ChatChannel>,
+    pub excluded_channels: Vec<ChatChannel>,
+    pub sender: Option<String>,
+    pub match_id: Option<String>,
+    pub after_ms: Option<i64>,
+    pub before_ms: Option<i64>,
+    pub only_self: bool,
+    pub text: String,
+    pub sort: ChatSort,
+    pub limit: usize,
+    pub offset: usize,
+}
 
 /// Shared cross-account SQLite database keyed by immutable Riot PUUID.
 pub struct Storage {
@@ -263,6 +376,89 @@ impl Storage {
                 ON recorded_match_players(match_id, self_puuid, party_id) WHERE party_id != '';
         ";
 
+        const SCHEMA_V4: &str = "
+            ALTER TABLE recorded_matches ADD COLUMN self_acs REAL;
+            ALTER TABLE recorded_matches ADD COLUMN self_hs_pct REAL;
+            ALTER TABLE recorded_matches ADD COLUMN self_adr REAL;
+            ALTER TABLE recorded_matches ADD COLUMN self_first_bloods INTEGER;
+            ALTER TABLE recorded_matches ADD COLUMN self_aces INTEGER;
+            ALTER TABLE recorded_matches ADD COLUMN duration_secs INTEGER;
+            ALTER TABLE recorded_matches ADD COLUMN surrendered INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE recorded_matches ADD COLUMN season_id TEXT NOT NULL DEFAULT '';
+
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                id               TEXT NOT NULL,
+                cid              TEXT NOT NULL,
+                channel          TEXT NOT NULL,
+                self_puuid       TEXT NOT NULL,
+                match_id         TEXT,
+                sender_puuid     TEXT NOT NULL DEFAULT '',
+                sender_game_name TEXT NOT NULL DEFAULT '',
+                sender_game_tag  TEXT NOT NULL DEFAULT '',
+                sender_riot_id   TEXT NOT NULL DEFAULT '',
+                body             TEXT NOT NULL,
+                sent_at_ms       INTEGER NOT NULL,
+                is_self          INTEGER NOT NULL DEFAULT 0,
+                sender_incognito INTEGER,
+                PRIMARY KEY (id, cid)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_chat_sent_at
+                ON chat_messages(sent_at_ms DESC);
+            CREATE INDEX IF NOT EXISTS idx_chat_channel_sent_at
+                ON chat_messages(channel, sent_at_ms DESC);
+            CREATE INDEX IF NOT EXISTS idx_chat_match_sent_at
+                ON chat_messages(match_id, sent_at_ms ASC) WHERE match_id IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_chat_sender_sent_at
+                ON chat_messages(sender_puuid, sent_at_ms DESC) WHERE sender_puuid != '';
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS chat_messages_fts USING fts5(
+                body,
+                sender_riot_id,
+                content='chat_messages',
+                content_rowid='rowid',
+                tokenize='unicode61 remove_diacritics 1'
+            );
+
+            CREATE TRIGGER IF NOT EXISTS trg_chat_messages_ai AFTER INSERT ON chat_messages BEGIN
+                INSERT INTO chat_messages_fts(rowid, body, sender_riot_id)
+                VALUES (new.rowid, new.body, new.sender_riot_id);
+            END;
+            CREATE TRIGGER IF NOT EXISTS trg_chat_messages_ad AFTER DELETE ON chat_messages BEGIN
+                INSERT INTO chat_messages_fts(chat_messages_fts, rowid, body, sender_riot_id)
+                VALUES ('delete', old.rowid, old.body, old.sender_riot_id);
+            END;
+            CREATE TRIGGER IF NOT EXISTS trg_chat_messages_au AFTER UPDATE ON chat_messages BEGIN
+                INSERT INTO chat_messages_fts(chat_messages_fts, rowid, body, sender_riot_id)
+                VALUES ('delete', old.rowid, old.body, old.sender_riot_id);
+                INSERT INTO chat_messages_fts(rowid, body, sender_riot_id)
+                VALUES (new.rowid, new.body, new.sender_riot_id);
+            END;
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS dodge_fts USING fts5(
+                note,
+                reason,
+                content='dodge_list',
+                content_rowid='rowid',
+                tokenize='unicode61 remove_diacritics 1'
+            );
+            INSERT INTO dodge_fts(rowid, note, reason)
+                SELECT rowid, note, reason FROM dodge_list;
+
+            CREATE TRIGGER IF NOT EXISTS trg_dodge_list_ai AFTER INSERT ON dodge_list BEGIN
+                INSERT INTO dodge_fts(rowid, note, reason) VALUES (new.rowid, new.note, new.reason);
+            END;
+            CREATE TRIGGER IF NOT EXISTS trg_dodge_list_ad AFTER DELETE ON dodge_list BEGIN
+                INSERT INTO dodge_fts(dodge_fts, rowid, note, reason)
+                VALUES ('delete', old.rowid, old.note, old.reason);
+            END;
+            CREATE TRIGGER IF NOT EXISTS trg_dodge_list_au AFTER UPDATE ON dodge_list BEGIN
+                INSERT INTO dodge_fts(dodge_fts, rowid, note, reason)
+                VALUES ('delete', old.rowid, old.note, old.reason);
+                INSERT INTO dodge_fts(rowid, note, reason) VALUES (new.rowid, new.note, new.reason);
+            END;
+        ";
+
         let observed: i32 = self
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -294,6 +490,9 @@ impl Storage {
         if current < 3 {
             tx.execute_batch(SCHEMA_V3)?;
             Self::backfill_v3_recorded_match_players(&tx)?;
+        }
+        if current < 4 {
+            tx.execute_batch(SCHEMA_V4)?;
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
@@ -1080,27 +1279,37 @@ impl Storage {
                     match_id, self_puuid, self_riot_id, map_id, queue_id, server_label,
                     is_ffa, self_team, self_agent_id, outcome, ally_rounds, enemy_rounds,
                     self_kills, self_deaths, self_assists, self_rr_delta, started_at, finalized,
-                    roster_json, self_party_size
+                    roster_json, self_party_size,
+                    self_acs, self_hs_pct, self_adr, self_first_bloods, self_aces,
+                    duration_secs, surrendered, season_id
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
                 ON CONFLICT(match_id, self_puuid) DO UPDATE SET
-                    self_riot_id    = CASE WHEN excluded.self_riot_id != '' THEN excluded.self_riot_id ELSE recorded_matches.self_riot_id END,
-                    map_id          = CASE WHEN excluded.map_id != '' THEN excluded.map_id ELSE recorded_matches.map_id END,
-                    queue_id        = CASE WHEN excluded.queue_id != '' THEN excluded.queue_id ELSE recorded_matches.queue_id END,
-                    server_label    = CASE WHEN excluded.server_label != '' THEN excluded.server_label ELSE recorded_matches.server_label END,
-                    is_ffa          = excluded.is_ffa,
-                    self_team       = CASE WHEN excluded.self_team != 'Unknown' THEN excluded.self_team ELSE recorded_matches.self_team END,
-                    self_agent_id   = CASE WHEN excluded.self_agent_id != '' THEN excluded.self_agent_id ELSE recorded_matches.self_agent_id END,
-                    outcome         = CASE WHEN excluded.outcome != 'Unknown' THEN excluded.outcome ELSE recorded_matches.outcome END,
-                    ally_rounds     = COALESCE(excluded.ally_rounds, recorded_matches.ally_rounds),
-                    enemy_rounds    = COALESCE(excluded.enemy_rounds, recorded_matches.enemy_rounds),
-                    self_kills      = COALESCE(excluded.self_kills, recorded_matches.self_kills),
-                    self_deaths     = COALESCE(excluded.self_deaths, recorded_matches.self_deaths),
-                    self_assists    = COALESCE(excluded.self_assists, recorded_matches.self_assists),
-                    self_rr_delta   = COALESCE(excluded.self_rr_delta, recorded_matches.self_rr_delta),
-                    finalized       = MAX(recorded_matches.finalized, excluded.finalized),
-                    roster_json     = CASE WHEN excluded.roster_json != '[]' THEN excluded.roster_json ELSE recorded_matches.roster_json END,
-                    self_party_size = COALESCE(excluded.self_party_size, recorded_matches.self_party_size)
+                    self_riot_id      = CASE WHEN excluded.self_riot_id != '' THEN excluded.self_riot_id ELSE recorded_matches.self_riot_id END,
+                    map_id            = CASE WHEN excluded.map_id != '' THEN excluded.map_id ELSE recorded_matches.map_id END,
+                    queue_id          = CASE WHEN excluded.queue_id != '' THEN excluded.queue_id ELSE recorded_matches.queue_id END,
+                    server_label      = CASE WHEN excluded.server_label != '' THEN excluded.server_label ELSE recorded_matches.server_label END,
+                    is_ffa            = excluded.is_ffa,
+                    self_team         = CASE WHEN excluded.self_team != 'Unknown' THEN excluded.self_team ELSE recorded_matches.self_team END,
+                    self_agent_id     = CASE WHEN excluded.self_agent_id != '' THEN excluded.self_agent_id ELSE recorded_matches.self_agent_id END,
+                    outcome           = CASE WHEN excluded.outcome != 'Unknown' THEN excluded.outcome ELSE recorded_matches.outcome END,
+                    ally_rounds       = COALESCE(excluded.ally_rounds, recorded_matches.ally_rounds),
+                    enemy_rounds      = COALESCE(excluded.enemy_rounds, recorded_matches.enemy_rounds),
+                    self_kills        = COALESCE(excluded.self_kills, recorded_matches.self_kills),
+                    self_deaths       = COALESCE(excluded.self_deaths, recorded_matches.self_deaths),
+                    self_assists      = COALESCE(excluded.self_assists, recorded_matches.self_assists),
+                    self_rr_delta     = COALESCE(excluded.self_rr_delta, recorded_matches.self_rr_delta),
+                    finalized         = MAX(recorded_matches.finalized, excluded.finalized),
+                    roster_json       = CASE WHEN excluded.roster_json != '[]' THEN excluded.roster_json ELSE recorded_matches.roster_json END,
+                    self_party_size   = COALESCE(excluded.self_party_size, recorded_matches.self_party_size),
+                    self_acs          = COALESCE(excluded.self_acs, recorded_matches.self_acs),
+                    self_hs_pct       = COALESCE(excluded.self_hs_pct, recorded_matches.self_hs_pct),
+                    self_adr          = COALESCE(excluded.self_adr, recorded_matches.self_adr),
+                    self_first_bloods = COALESCE(excluded.self_first_bloods, recorded_matches.self_first_bloods),
+                    self_aces         = COALESCE(excluded.self_aces, recorded_matches.self_aces),
+                    duration_secs     = COALESCE(excluded.duration_secs, recorded_matches.duration_secs),
+                    surrendered       = MAX(recorded_matches.surrendered, excluded.surrendered),
+                    season_id         = CASE WHEN excluded.season_id != '' THEN excluded.season_id ELSE recorded_matches.season_id END
                 WHERE (recorded_matches.finalized = 0 OR excluded.finalized = 1)
                   AND ((excluded.self_riot_id != '' AND excluded.self_riot_id != recorded_matches.self_riot_id)
                    OR (excluded.map_id != '' AND excluded.map_id != recorded_matches.map_id)
@@ -1118,7 +1327,15 @@ impl Storage {
                    OR (excluded.self_rr_delta IS NOT NULL AND excluded.self_rr_delta IS NOT recorded_matches.self_rr_delta)
                    OR excluded.finalized > recorded_matches.finalized
                    OR (excluded.roster_json != '[]' AND excluded.roster_json != recorded_matches.roster_json)
-                   OR (excluded.self_party_size IS NOT NULL AND excluded.self_party_size IS NOT recorded_matches.self_party_size))
+                   OR (excluded.self_party_size IS NOT NULL AND excluded.self_party_size IS NOT recorded_matches.self_party_size)
+                   OR (excluded.self_acs IS NOT NULL AND excluded.self_acs IS NOT recorded_matches.self_acs)
+                   OR (excluded.self_hs_pct IS NOT NULL AND excluded.self_hs_pct IS NOT recorded_matches.self_hs_pct)
+                   OR (excluded.self_adr IS NOT NULL AND excluded.self_adr IS NOT recorded_matches.self_adr)
+                   OR (excluded.self_first_bloods IS NOT NULL AND excluded.self_first_bloods IS NOT recorded_matches.self_first_bloods)
+                   OR (excluded.self_aces IS NOT NULL AND excluded.self_aces IS NOT recorded_matches.self_aces)
+                   OR (excluded.duration_secs IS NOT NULL AND excluded.duration_secs IS NOT recorded_matches.duration_secs)
+                   OR excluded.surrendered > recorded_matches.surrendered
+                   OR (excluded.season_id != '' AND excluded.season_id != recorded_matches.season_id))
                 ",
             )?;
             stmt.execute(params![
@@ -1142,6 +1359,14 @@ impl Storage {
                 i32::from(rec.finalized),
                 roster_json,
                 self_party_size,
+                rec.self_acs,
+                rec.self_hs_pct,
+                rec.self_adr,
+                rec.self_first_bloods.map(|v| v as i64),
+                rec.self_aces.map(|v| v as i64),
+                rec.duration_secs.map(|v| v as i64),
+                i32::from(rec.surrendered),
+                rec.season_id,
             ])?
         };
         if changed > 0 && !rec.players.is_empty() {
@@ -1282,10 +1507,7 @@ impl Storage {
         let offset_idx = compiled.params.len() + 2;
         let order_by = crate::filter::compile_history_order_by(query.sort);
         let rows_sql = format!(
-            "SELECT m.match_id, m.self_puuid, m.self_riot_id, m.map_id, m.queue_id, m.server_label,
-                    m.is_ffa, m.self_team, m.self_agent_id, m.outcome, m.ally_rounds, m.enemy_rounds,
-                    m.self_kills, m.self_deaths, m.self_assists, m.self_rr_delta, m.started_at,
-                    m.finalized, m.roster_json
+            "SELECT {RECORDED_MATCH_SELECT_COLS}
              FROM recorded_matches m
              WHERE {}
              ORDER BY {order_by}
@@ -1297,44 +1519,7 @@ impl Storage {
         page_params.push(rusqlite::types::Value::Integer(query.offset as i64));
 
         let mut stmt = self.conn.prepare(&rows_sql)?;
-        let rows = stmt.query_map(params_from_iter(page_params.iter()), |r| {
-            let team_s: String = r.get(7)?;
-            let outcome_s: String = r.get(9)?;
-            let roster_raw: String = r.get(18)?;
-            let players: Vec<RecordedMatchPlayer> =
-                serde_json::from_str(&roster_raw).unwrap_or_default();
-            Ok(RecordedMatch {
-                match_id: r.get(0)?,
-                self_puuid: r.get(1)?,
-                self_riot_id: r.get(2)?,
-                map_id: r.get(3)?,
-                queue_id: r.get(4)?,
-                server_label: r.get(5)?,
-                is_ffa: r.get::<_, i32>(6)? != 0,
-                self_team: match team_s.as_str() {
-                    "Blue" => TeamSide::Blue,
-                    "Red" => TeamSide::Red,
-                    _ => TeamSide::Unknown,
-                },
-                self_agent_id: r.get(8)?,
-                outcome: match outcome_s.as_str() {
-                    "Win" => MatchOutcome::Win,
-                    "Loss" => MatchOutcome::Loss,
-                    "Draw" => MatchOutcome::Draw,
-                    "Remake" => MatchOutcome::Remake,
-                    _ => MatchOutcome::Unknown,
-                },
-                ally_rounds: r.get::<_, Option<i64>>(10)?.map(|v| v as u32),
-                enemy_rounds: r.get::<_, Option<i64>>(11)?.map(|v| v as u32),
-                self_kills: r.get::<_, Option<i64>>(12)?.map(|v| v as u32),
-                self_deaths: r.get::<_, Option<i64>>(13)?.map(|v| v as u32),
-                self_assists: r.get::<_, Option<i64>>(14)?.map(|v| v as u32),
-                self_rr_delta: r.get::<_, Option<i64>>(15)?.map(|v| v as i32),
-                started_at: r.get(16)?,
-                finalized: r.get::<_, i32>(17)? != 0,
-                players,
-            })
-        })?;
+        let rows = stmt.query_map(params_from_iter(page_params.iter()), map_recorded_match_row)?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
@@ -1655,55 +1840,14 @@ impl Storage {
     }
 
     pub fn list_recorded_matches(&self, limit: usize) -> Result<Vec<RecordedMatch>> {
-        let mut stmt = self.conn.prepare_cached(
-            "
-            SELECT match_id, self_puuid, self_riot_id, map_id, queue_id, server_label,
-                   is_ffa, self_team, self_agent_id, outcome, ally_rounds, enemy_rounds,
-                   self_kills, self_deaths, self_assists, self_rr_delta, started_at, finalized,
-                   roster_json
-            FROM recorded_matches
-            ORDER BY started_at DESC, match_id ASC, self_puuid ASC
-            LIMIT ?1
-            ",
-        )?;
-        let rows = stmt.query_map(params![limit as i64], |r| {
-            let team_s: String = r.get(7)?;
-            let outcome_s: String = r.get(9)?;
-            let roster_raw: String = r.get(18)?;
-            let players: Vec<RecordedMatchPlayer> =
-                serde_json::from_str(&roster_raw).unwrap_or_default();
-            Ok(RecordedMatch {
-                match_id: r.get(0)?,
-                self_puuid: r.get(1)?,
-                self_riot_id: r.get(2)?,
-                map_id: r.get(3)?,
-                queue_id: r.get(4)?,
-                server_label: r.get(5)?,
-                is_ffa: r.get::<_, i32>(6)? != 0,
-                self_team: match team_s.as_str() {
-                    "Blue" => TeamSide::Blue,
-                    "Red" => TeamSide::Red,
-                    _ => TeamSide::Unknown,
-                },
-                self_agent_id: r.get(8)?,
-                outcome: match outcome_s.as_str() {
-                    "Win" => MatchOutcome::Win,
-                    "Loss" => MatchOutcome::Loss,
-                    "Draw" => MatchOutcome::Draw,
-                    "Remake" => MatchOutcome::Remake,
-                    _ => MatchOutcome::Unknown,
-                },
-                ally_rounds: r.get::<_, Option<i64>>(10)?.map(|v| v as u32),
-                enemy_rounds: r.get::<_, Option<i64>>(11)?.map(|v| v as u32),
-                self_kills: r.get::<_, Option<i64>>(12)?.map(|v| v as u32),
-                self_deaths: r.get::<_, Option<i64>>(13)?.map(|v| v as u32),
-                self_assists: r.get::<_, Option<i64>>(14)?.map(|v| v as u32),
-                self_rr_delta: r.get::<_, Option<i64>>(15)?.map(|v| v as i32),
-                started_at: r.get(16)?,
-                finalized: r.get::<_, i32>(17)? != 0,
-                players,
-            })
-        })?;
+        let sql = format!(
+            "SELECT {RECORDED_MATCH_SELECT_COLS}
+             FROM recorded_matches m
+             ORDER BY m.started_at DESC, m.match_id ASC, m.self_puuid ASC
+             LIMIT ?1"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(params![limit as i64], map_recorded_match_row)?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
@@ -1718,68 +1862,267 @@ impl Storage {
         if key.is_empty() {
             return Ok(Vec::new());
         }
-        let mut stmt = self.conn.prepare_cached(
-            "
-            SELECT m.match_id, m.self_puuid, m.self_riot_id, m.map_id, m.queue_id, m.server_label,
-                   m.is_ffa, m.self_team, m.self_agent_id, m.outcome, m.ally_rounds, m.enemy_rounds,
-                   m.self_kills, m.self_deaths, m.self_assists, m.self_rr_delta, m.started_at, m.finalized,
-                   m.roster_json
-            FROM recorded_matches m
-            WHERE EXISTS (
-                SELECT 1 FROM recorded_match_players rmp
-                WHERE rmp.match_id = m.match_id
-                  AND rmp.self_puuid = m.self_puuid
-                  AND rmp.is_self = 0
-                  AND rmp.player_puuid = ?1
-            )
-            ORDER BY m.started_at DESC, m.match_id ASC, m.self_puuid ASC
-            LIMIT ?2
-            ",
-        )?;
-        let rows = stmt.query_map(params![key, limit as i64], |r| {
-            let team_s: String = r.get(7)?;
-            let outcome_s: String = r.get(9)?;
-            let roster_raw: String = r.get(18)?;
-            let players: Vec<RecordedMatchPlayer> =
-                serde_json::from_str(&roster_raw).unwrap_or_default();
-            Ok(RecordedMatch {
-                match_id: r.get(0)?,
-                self_puuid: r.get(1)?,
-                self_riot_id: r.get(2)?,
-                map_id: r.get(3)?,
-                queue_id: r.get(4)?,
-                server_label: r.get(5)?,
-                is_ffa: r.get::<_, i32>(6)? != 0,
-                self_team: match team_s.as_str() {
-                    "Blue" => TeamSide::Blue,
-                    "Red" => TeamSide::Red,
-                    _ => TeamSide::Unknown,
-                },
-                self_agent_id: r.get(8)?,
-                outcome: match outcome_s.as_str() {
-                    "Win" => MatchOutcome::Win,
-                    "Loss" => MatchOutcome::Loss,
-                    "Draw" => MatchOutcome::Draw,
-                    "Remake" => MatchOutcome::Remake,
-                    _ => MatchOutcome::Unknown,
-                },
-                ally_rounds: r.get::<_, Option<i64>>(10)?.map(|v| v as u32),
-                enemy_rounds: r.get::<_, Option<i64>>(11)?.map(|v| v as u32),
-                self_kills: r.get::<_, Option<i64>>(12)?.map(|v| v as u32),
-                self_deaths: r.get::<_, Option<i64>>(13)?.map(|v| v as u32),
-                self_assists: r.get::<_, Option<i64>>(14)?.map(|v| v as u32),
-                self_rr_delta: r.get::<_, Option<i64>>(15)?.map(|v| v as i32),
-                started_at: r.get(16)?,
-                finalized: r.get::<_, i32>(17)? != 0,
-                players,
-            })
-        })?;
+        let sql = format!(
+            "SELECT {RECORDED_MATCH_SELECT_COLS}
+             FROM recorded_matches m
+             WHERE EXISTS (
+                 SELECT 1 FROM recorded_match_players rmp
+                 WHERE rmp.match_id = m.match_id
+                   AND rmp.self_puuid = m.self_puuid
+                   AND rmp.is_self = 0
+                   AND rmp.player_puuid = ?1
+             )
+             ORDER BY m.started_at DESC, m.match_id ASC, m.self_puuid ASC
+             LIMIT ?2"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(params![key, limit as i64], map_recorded_match_row)?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
         }
         self.fill_missing_roster_names(&mut out)?;
         Ok(out)
+    }
+
+    /// Persist a batch of chat messages (Team, All, Pre-Game, Party, Whisper) idempotently.
+    pub fn upsert_chat_messages(&mut self, msgs: &[ChatMessageRecord]) -> Result<usize> {
+        if msgs.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction()?;
+        let mut inserted = 0usize;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO chat_messages (
+                    id, cid, channel, self_puuid, match_id, sender_puuid,
+                    sender_game_name, sender_game_tag, sender_riot_id, body,
+                    sent_at_ms, is_self, sender_incognito
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                ON CONFLICT(id, cid) DO UPDATE SET
+                    match_id         = COALESCE(excluded.match_id, chat_messages.match_id),
+                    sender_game_name = CASE WHEN excluded.sender_game_name != '' THEN excluded.sender_game_name ELSE chat_messages.sender_game_name END,
+                    sender_game_tag  = CASE WHEN excluded.sender_game_tag != '' THEN excluded.sender_game_tag ELSE chat_messages.sender_game_tag END,
+                    sender_riot_id   = CASE WHEN excluded.sender_riot_id != '' THEN excluded.sender_riot_id ELSE chat_messages.sender_riot_id END,
+                    sender_incognito = COALESCE(excluded.sender_incognito, chat_messages.sender_incognito)
+                WHERE (excluded.match_id IS NOT NULL AND chat_messages.match_id IS NULL)
+                   OR (excluded.sender_riot_id != '' AND chat_messages.sender_riot_id = '')
+                   OR (excluded.sender_incognito IS NOT NULL AND chat_messages.sender_incognito IS NULL)",
+            )?;
+            for m in msgs {
+                if m.body.trim().is_empty() || m.cid.trim().is_empty() {
+                    continue;
+                }
+                let id = if m.id.trim().is_empty() {
+                    format!(
+                        "gen-{}-{}-{}",
+                        m.sent_at_ms,
+                        m.sender_puuid.to_ascii_lowercase(),
+                        m.body.len()
+                    )
+                } else {
+                    m.id.clone()
+                };
+                let riot_id = m.sender_riot_id();
+                let changed = stmt.execute(params![
+                    id,
+                    m.cid,
+                    m.channel.as_str(),
+                    m.self_puuid.to_ascii_lowercase(),
+                    m.match_id.as_deref(),
+                    m.sender_puuid.to_ascii_lowercase(),
+                    m.sender_game_name,
+                    m.sender_game_tag,
+                    riot_id,
+                    m.body,
+                    m.sent_at_ms,
+                    i32::from(m.is_self),
+                    m.sender_incognito.map(i32::from),
+                ])?;
+                inserted += changed;
+            }
+        }
+        tx.commit()?;
+        Ok(inserted)
+    }
+
+    /// Total number of archived chat messages in SQLite.
+    pub fn chat_message_count(&self) -> Result<usize> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM chat_messages", [], |r| r.get(0))?;
+        Ok(count.max(0) as usize)
+    }
+
+    /// Delete all synthetic dev-mock rows matching `prefix` while leaving real Riot data intact.
+    pub fn clear_dev_mock_rows(&mut self, prefix: &str) -> Result<usize> {
+        let like = format!("{prefix}%");
+        let tx = self.conn.transaction()?;
+        let mut removed = 0usize;
+        removed += tx.execute("DELETE FROM chat_messages WHERE id LIKE ?1", params![like])?;
+        removed += tx.execute(
+            "DELETE FROM recorded_matches WHERE match_id LIKE ?1",
+            params![like],
+        )?;
+        removed += tx.execute("DELETE FROM dodge_list WHERE puuid LIKE ?1", params![like])?;
+        removed += tx.execute("DELETE FROM players WHERE puuid LIKE ?1", params![like])?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    /// Query archived chat messages with FTS5 full-text search, channel/sender/date/match filters,
+    /// and strict Streamer Mode privacy enforcement.
+    pub fn query_chat_messages(
+        &self,
+        query: &ChatSearchQuery,
+        streamer_mode: bool,
+    ) -> Result<(usize, Vec<ChatMessageRecord>)> {
+        let mut clauses: Vec<String> = Vec::new();
+        let mut params: Vec<rusqlite::types::Value> = Vec::new();
+
+        let bind =
+            |params: &mut Vec<rusqlite::types::Value>, v: rusqlite::types::Value| -> String {
+                params.push(v);
+                format!("?{}", params.len())
+            };
+
+        let fts_q = sanitize_fts5_query(&query.text);
+        let use_fts = !fts_q.is_empty();
+        if use_fts {
+            let p = bind(&mut params, rusqlite::types::Value::Text(fts_q));
+            if streamer_mode {
+                // Under Streamer Mode, only match message bodies on FTS5 for incognito senders,
+                // never allowing sender_riot_id to leak a hidden identity.
+                clauses.push(format!(
+                    "c.rowid IN (SELECT rowid FROM chat_messages_fts WHERE chat_messages_fts MATCH {p}) \
+                     AND (c.is_self = 1 OR COALESCE(c.sender_incognito, 0) = 0 \
+                          OR c.rowid IN (SELECT rowid FROM chat_messages_fts WHERE body MATCH {p}))"
+                ));
+            } else {
+                clauses.push(format!(
+                    "c.rowid IN (SELECT rowid FROM chat_messages_fts WHERE chat_messages_fts MATCH {p})"
+                ));
+            }
+        }
+
+        if !query.channels.is_empty() {
+            let phs: Vec<String> = query
+                .channels
+                .iter()
+                .map(|ch| {
+                    bind(
+                        &mut params,
+                        rusqlite::types::Value::Text(ch.as_str().to_string()),
+                    )
+                })
+                .collect();
+            clauses.push(format!("c.channel IN ({})", phs.join(", ")));
+        }
+        if !query.excluded_channels.is_empty() {
+            let phs: Vec<String> = query
+                .excluded_channels
+                .iter()
+                .map(|ch| {
+                    bind(
+                        &mut params,
+                        rusqlite::types::Value::Text(ch.as_str().to_string()),
+                    )
+                })
+                .collect();
+            clauses.push(format!("c.channel NOT IN ({})", phs.join(", ")));
+        }
+        if query.only_self {
+            clauses.push("c.is_self = 1".to_string());
+        }
+        if let Some(mid) = query.match_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            let p = bind(
+                &mut params,
+                rusqlite::types::Value::Text(mid.trim().to_string()),
+            );
+            clauses.push(format!("c.match_id = {p}"));
+        }
+        if let Some(after) = query.after_ms {
+            let p = bind(&mut params, rusqlite::types::Value::Integer(after));
+            clauses.push(format!("c.sent_at_ms >= {p}"));
+        }
+        if let Some(before) = query.before_ms {
+            let p = bind(&mut params, rusqlite::types::Value::Integer(before));
+            clauses.push(format!("c.sent_at_ms <= {p}"));
+        }
+        if let Some(sender) = query.sender.as_deref().filter(|s| !s.trim().is_empty()) {
+            let pat = format!(
+                "%{}%",
+                sender
+                    .trim()
+                    .to_ascii_lowercase()
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_")
+            );
+            let p = bind(&mut params, rusqlite::types::Value::Text(pat));
+            let privacy = if streamer_mode {
+                "AND (c.is_self = 1 OR COALESCE(c.sender_incognito, 0) = 0)"
+            } else {
+                ""
+            };
+            clauses.push(format!(
+                "(lower(c.sender_riot_id) LIKE {p} ESCAPE '\\' OR lower(c.sender_puuid) LIKE {p} ESCAPE '\\') {privacy}"
+            ));
+        }
+
+        let where_sql = if clauses.is_empty() {
+            "1=1".to_string()
+        } else {
+            clauses.join(" AND ")
+        };
+
+        let count_sql = format!("SELECT COUNT(*) FROM chat_messages c WHERE {where_sql}");
+        let total: i64 = self
+            .conn
+            .query_row(&count_sql, params_from_iter(params.iter()), |r| r.get(0))?;
+
+        let limit_idx = params.len() + 1;
+        let offset_idx = params.len() + 2;
+        let order_by = match (query.sort, use_fts) {
+            (ChatSort::Oldest, _) => "c.sent_at_ms ASC, c.id ASC",
+            _ => "c.sent_at_ms DESC, c.id DESC",
+        };
+        let rows_sql = format!(
+            "SELECT c.id, c.cid, c.channel, c.self_puuid, c.match_id, c.sender_puuid,
+                    c.sender_game_name, c.sender_game_tag, c.body, c.sent_at_ms,
+                    c.is_self, c.sender_incognito
+             FROM chat_messages c
+             WHERE {where_sql}
+             ORDER BY {order_by}
+             LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
+        );
+        params.push(rusqlite::types::Value::Integer(query.limit.max(1) as i64));
+        params.push(rusqlite::types::Value::Integer(query.offset as i64));
+
+        let mut stmt = self.conn.prepare(&rows_sql)?;
+        let rows = stmt.query_map(params_from_iter(params.iter()), |r| {
+            let ch_s: String = r.get(2)?;
+            Ok(ChatMessageRecord {
+                id: r.get(0)?,
+                cid: r.get(1)?,
+                channel: ChatChannel::from_db(&ch_s),
+                self_puuid: r.get(3)?,
+                match_id: r.get(4)?,
+                sender_puuid: r.get(5)?,
+                sender_game_name: r.get(6)?,
+                sender_game_tag: r.get(7)?,
+                body: r.get(8)?,
+                sent_at_ms: r.get(9)?,
+                is_self: r.get::<_, i32>(10)? != 0,
+                sender_incognito: r.get::<_, Option<i32>>(11)?.map(|v| v != 0),
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok((total.max(0) as usize, out))
     }
 
     // The UI's recent player directory is capped. Resolve older entries in one local query
@@ -1964,6 +2307,7 @@ mod tests {
             started_at: 1_766_900_000,
             finalized: false,
             players: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -2093,10 +2437,11 @@ mod tests {
     #[test]
     fn observe_player_merges_without_redundant_writes_and_tracks_aliases() {
         let mut db = Storage::open_in_memory().unwrap();
+        let init_changes = db.conn.total_changes();
         let puuid = "ABCDEF00-1111-4111-8111-111111111111";
         db.observe_player(puuid, "OldName", "EUW", false, 1_000, true)
             .unwrap();
-        assert_eq!(db.conn.total_changes(), 2);
+        assert_eq!(db.conn.total_changes() - init_changes, 2);
         let before = db.conn.total_changes();
 
         // Empty names, an older timestamp and the same incognito flag leave the row untouched.
@@ -2567,5 +2912,90 @@ mod tests {
         db.delete_saved_account(puuid).unwrap();
         assert!(db.list_saved_accounts().unwrap().is_empty());
         assert_eq!(db.get_account_session_blob(puuid).unwrap(), None);
+    }
+
+    #[test]
+    fn chat_archive_fts5_search_and_streamer_mode_masking() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let records = vec![
+            ChatMessageRecord {
+                id: "m-1".into(),
+                cid: "room-all@ares-coregame.eu1.pvp.net".into(),
+                channel: ChatChannel::All,
+                self_puuid: "p-self".into(),
+                match_id: Some("match-100".into()),
+                sender_puuid: "p-ash".into(),
+                sender_game_name: "Ash".into(),
+                sender_game_tag: "AIR".into(),
+                body: "gg wp nice clutch on B site".into(),
+                sent_at_ms: 1_700_000_100_000,
+                is_self: false,
+                sender_incognito: Some(false),
+            },
+            ChatMessageRecord {
+                id: "m-2".into(),
+                cid: "p-alex@eu1.pvp.net".into(),
+                channel: ChatChannel::Whisper,
+                self_puuid: "p-self".into(),
+                match_id: None,
+                sender_puuid: "p-alex".into(),
+                sender_game_name: "Alex".into(),
+                sender_game_tag: "PRO".into(),
+                body: "are we running scrims tonight?".into(),
+                sent_at_ms: 1_700_000_200_000,
+                is_self: false,
+                sender_incognito: Some(false),
+            },
+            ChatMessageRecord {
+                id: "m-3".into(),
+                cid: "room-team@ares-coregame.eu1.pvp.net".into(),
+                channel: ChatChannel::Team,
+                self_puuid: "p-self".into(),
+                match_id: Some("match-100".into()),
+                sender_puuid: "p-secret".into(),
+                sender_game_name: "SecretStreamer".into(),
+                sender_game_tag: "9999".into(),
+                body: "smoke heaven please".into(),
+                sent_at_ms: 1_700_000_300_000,
+                is_self: false,
+                sender_incognito: Some(true),
+            },
+        ];
+
+        let inserted = db.upsert_chat_messages(&records).unwrap();
+        assert_eq!(inserted, 3);
+        // Re-inserting identical IDs is a deduplicated no-op.
+        assert_eq!(db.upsert_chat_messages(&records).unwrap(), 0);
+        assert_eq!(db.chat_message_count().unwrap(), 3);
+
+        // Full-text search via FTS5 + channel + sender filter.
+        let q = ChatSearchQuery {
+            channels: vec![ChatChannel::Whisper],
+            sender: Some("Alex".into()),
+            text: "scrims".into(),
+            limit: 50,
+            ..Default::default()
+        };
+        let (total, hits) = db.query_chat_messages(&q, false).unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "m-2");
+
+        // Streamer Mode prevents matching an incognito sender by their real Riot ID.
+        let incognito_q = ChatSearchQuery {
+            sender: Some("SecretStreamer".into()),
+            limit: 50,
+            ..Default::default()
+        };
+        assert!(
+            db.query_chat_messages(&incognito_q, true)
+                .unwrap()
+                .1
+                .is_empty()
+        );
+        assert_eq!(
+            db.query_chat_messages(&incognito_q, false).unwrap().1.len(),
+            1
+        );
     }
 }

@@ -328,6 +328,22 @@ fn messages_response_requires_an_explicit_list() {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct ConversationsResponse {
+    #[serde(default)]
+    pub conversations: Vec<LocalConversation>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LocalConversation {
+    #[serde(default)]
+    pub cid: String,
+    #[serde(default)]
+    pub mid: String,
+    #[serde(rename = "type", default)]
+    pub conv_type: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct LocalChatMessage {
     #[serde(default)]
     pub id: String,
@@ -336,9 +352,13 @@ pub struct LocalChatMessage {
     #[serde(default)]
     pub puuid: String,
     #[serde(default)]
+    pub pid: String,
+    #[serde(default)]
     pub game_name: String,
     #[serde(default)]
     pub game_tag: String,
+    #[serde(default)]
+    pub name: String,
     #[serde(default)]
     pub body: String,
     #[serde(default)]
@@ -348,6 +368,20 @@ pub struct LocalChatMessage {
 }
 
 impl LocalChatMessage {
+    pub fn resolved_name_tag(&self) -> (String, String) {
+        let gn = self.game_name.trim();
+        let gt = self.game_tag.trim();
+        if !gn.is_empty() {
+            return (gn.to_string(), gt.to_string());
+        }
+        let legacy = self.name.trim();
+        if let Some((n, t)) = legacy.split_once('#') {
+            (n.trim().to_string(), t.trim().to_string())
+        } else {
+            (legacy.to_string(), String::new())
+        }
+    }
+
     pub fn timestamp_ms(&self) -> i64 {
         if let Some(n) = self.time.as_i64() {
             return n;
@@ -580,6 +614,33 @@ impl LocalRiotClient {
             return Err(LocalError::Status(resp.status().as_u16()));
         }
         Ok(resp.json().await?)
+    }
+
+    pub async fn fetch_conversations(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<Vec<LocalConversation>, LocalError> {
+        let url = match scope {
+            Some(s) => format!(
+                "{}/chat/v6/conversations/{s}",
+                self.lockfile.http_base_url()
+            ),
+            None => format!("{}/chat/v6/conversations", self.lockfile.http_base_url()),
+        };
+        let resp = self
+            .http
+            .get(url)
+            .header("Authorization", self.lockfile.basic_auth_header())
+            .send()
+            .await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        if !resp.status().is_success() {
+            return Err(LocalError::Status(resp.status().as_u16()));
+        }
+        let parsed: ConversationsResponse = resp.json().await?;
+        Ok(parsed.conversations)
     }
 
     pub async fn fetch_whisper_messages(

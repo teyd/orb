@@ -755,6 +755,7 @@ pub struct AppSettings {
     pub shop_enabled: bool,
     pub friends_enabled: bool,
     pub blocklist_enabled: bool,
+    pub chat_enabled: bool,
     pub bulk_open_ignore_self: bool,
     pub bulk_open_ignore_party: bool,
     pub external_tools: Vec<ExternalTool>,
@@ -788,6 +789,7 @@ impl Default for AppSettings {
             shop_enabled: true,
             friends_enabled: true,
             blocklist_enabled: true,
+            chat_enabled: true,
             bulk_open_ignore_self: true,
             bulk_open_ignore_party: true,
             external_tools: ExternalTool::defaults(),
@@ -1084,7 +1086,86 @@ pub fn compute_party_groups<'a>(
 }
 
 /// A match observed while Orb was running, persisted cross-account in `data.db`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChatChannel {
+    PreGame,
+    Team,
+    All,
+    Party,
+    Whisper,
+}
+
+impl ChatChannel {
+    pub const ALL: [Self; 5] = [
+        Self::Team,
+        Self::All,
+        Self::PreGame,
+        Self::Party,
+        Self::Whisper,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PreGame => "pregame",
+            Self::Team => "team",
+            Self::All => "all",
+            Self::Party => "party",
+            Self::Whisper => "whisper",
+        }
+    }
+
+    pub fn from_db(raw: &str) -> Self {
+        match raw.to_ascii_lowercase().as_str() {
+            "pregame" | "pre-game" | "agent_select" => Self::PreGame,
+            "team" => Self::Team,
+            "all" => Self::All,
+            "party" => Self::Party,
+            _ => Self::Whisper,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PreGame => "Agent Select",
+            Self::Team => "Team",
+            Self::All => "All",
+            Self::Party => "Party",
+            Self::Whisper => "Whisper",
+        }
+    }
+}
+
+/// Persisted chat message archived locally in SQLite (Team, All, Pre-Game, Party, Whisper).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMessageRecord {
+    pub id: String,
+    pub cid: String,
+    pub channel: ChatChannel,
+    pub self_puuid: String,
+    pub match_id: Option<String>,
+    pub sender_puuid: String,
+    pub sender_game_name: String,
+    pub sender_game_tag: String,
+    pub body: String,
+    pub sent_at_ms: i64,
+    pub is_self: bool,
+    #[serde(default)]
+    pub sender_incognito: Option<bool>,
+}
+
+impl ChatMessageRecord {
+    pub fn sender_riot_id(&self) -> String {
+        if self.sender_game_name.is_empty() {
+            String::new()
+        } else if self.sender_game_tag.is_empty() {
+            self.sender_game_name.clone()
+        } else {
+            format!("{}#{}", self.sender_game_name, self.sender_game_tag)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecordedMatch {
     pub match_id: String,
     pub self_puuid: String,
@@ -1103,9 +1184,59 @@ pub struct RecordedMatch {
     pub self_assists: Option<u32>,
     #[serde(default)]
     pub self_rr_delta: Option<i32>,
+    #[serde(default)]
+    pub self_acs: Option<f64>,
+    #[serde(default)]
+    pub self_hs_pct: Option<f64>,
+    #[serde(default)]
+    pub self_adr: Option<f64>,
+    #[serde(default)]
+    pub self_first_bloods: Option<u32>,
+    #[serde(default)]
+    pub self_aces: Option<u32>,
+    #[serde(default)]
+    pub duration_secs: Option<u32>,
+    #[serde(default)]
+    pub surrendered: bool,
+    #[serde(default)]
+    pub season_id: String,
     pub started_at: i64,
     pub finalized: bool,
     pub players: Vec<RecordedMatchPlayer>,
+}
+
+impl Default for RecordedMatch {
+    fn default() -> Self {
+        Self {
+            match_id: String::new(),
+            self_puuid: String::new(),
+            self_riot_id: String::new(),
+            map_id: String::new(),
+            queue_id: String::new(),
+            server_label: String::new(),
+            is_ffa: false,
+            self_team: TeamSide::Unknown,
+            self_agent_id: String::new(),
+            outcome: MatchOutcome::Unknown,
+            ally_rounds: None,
+            enemy_rounds: None,
+            self_kills: None,
+            self_deaths: None,
+            self_assists: None,
+            self_rr_delta: None,
+            self_acs: None,
+            self_hs_pct: None,
+            self_adr: None,
+            self_first_bloods: None,
+            self_aces: None,
+            duration_secs: None,
+            surrendered: false,
+            season_id: String::new(),
+            started_at: 0,
+            finalized: false,
+            players: Vec::new(),
+        }
+    }
 }
 
 /// Active account restriction or queue penalty from `GET /restrictions/v3/penalties`.

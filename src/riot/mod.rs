@@ -128,6 +128,11 @@ pub enum RiotCommand {
         query: crate::filter::MatchFilterQuery,
         streamer_mode: bool,
     },
+    QueryChatMessages {
+        generation: u64,
+        query: crate::storage::ChatSearchQuery,
+        streamer_mode: bool,
+    },
     LoadPenalties,
     LoadFriendRequests,
     SendFriendRequest {
@@ -186,6 +191,7 @@ impl RiotCommand {
             | Self::Shutdown
             | Self::QueryMatchHistory { .. }
             | Self::QueryHistoryInsights { .. }
+            | Self::QueryChatMessages { .. }
             | Self::LoadPenalties
             | Self::LoadFriendRequests
             | Self::LoadParty
@@ -396,6 +402,15 @@ pub enum RiotEvent {
     HistoryInsightsFailed {
         generation: u64,
     },
+    ChatMessagesArchived,
+    ChatMessagesQueried {
+        generation: u64,
+        total: usize,
+        messages: Vec<crate::models::ChatMessageRecord>,
+    },
+    ChatMessagesFailed {
+        generation: u64,
+    },
     PenaltiesLoaded {
         puuid: String,
         penalties: Vec<crate::models::AccountPenalty>,
@@ -457,7 +472,21 @@ pub fn spawn_riot_service(
 
             let storage = Storage::open_default()
                 .ok()
-                .map(|s| Arc::new(Mutex::new(s)));
+                .map(|mut s| {
+                    if crate::runtime::dev_seed_enabled() {
+                        match crate::dev_seed::seed_dev_mock_data(&mut s, "", "") {
+                            Ok(summary) => tracing::info!(
+                                "dev_seed: merged {} mock matches, {} players, {} dodge entries, {} chat messages",
+                                summary.matches,
+                                summary.players,
+                                summary.dodge_entries,
+                                summary.chat_messages
+                            ),
+                            Err(err) => tracing::warn!("dev_seed: failed: {err}"),
+                        }
+                    }
+                    Arc::new(Mutex::new(s))
+                });
             let (
                 dodged_players,
                 all_players,
@@ -1963,21 +1992,51 @@ async fn run_service_loop(
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
                         let expected_lockfile = active_local.as_ref().map(|l| l.lockfile().clone());
+                        let merge_mock = crate::runtime::dev_seed_enabled();
                         let handle = session_tasks.spawn(async move {
                             let Ok(lf) = LockfileData::read_default() else {
-                                push_event(&events_c, &waker_c, RiotEvent::FriendsFailed);
+                                if merge_mock {
+                                    push_event(
+                                        &events_c,
+                                        &waker_c,
+                                        RiotEvent::FriendsLoaded(crate::dev_seed::mock_friends()),
+                                    );
+                                } else {
+                                    push_event(&events_c, &waker_c, RiotEvent::FriendsFailed);
+                                }
                                 return;
                             };
                             if expected_lockfile.as_ref().is_some_and(|exp| exp != &lf) {
                                 return;
                             }
                             let Ok(local) = LocalRiotClient::new(lf.clone()) else {
-                                push_event(&events_c, &waker_c, RiotEvent::FriendsFailed);
+                                if merge_mock {
+                                    push_event(
+                                        &events_c,
+                                        &waker_c,
+                                        RiotEvent::FriendsLoaded(crate::dev_seed::mock_friends()),
+                                    );
+                                } else {
+                                    push_event(&events_c, &waker_c, RiotEvent::FriendsFailed);
+                                }
                                 return;
                             };
-                            let event = load_friends_event(&local, &cat_c, &cap_c).await;
+                            let mut event = load_friends_event(&local, &cat_c, &cap_c).await;
                             if LockfileData::read_default().ok().as_ref() != Some(&lf) {
                                 return;
+                            }
+                            if merge_mock {
+                                match &mut event {
+                                    RiotEvent::FriendsLoaded(list) => {
+                                        list.extend(crate::dev_seed::mock_friends());
+                                    }
+                                    RiotEvent::FriendsFailed => {
+                                        event = RiotEvent::FriendsLoaded(
+                                            crate::dev_seed::mock_friends(),
+                                        );
+                                    }
+                                    _ => {}
+                                }
                             }
                             push_event(&events_c, &waker_c, event);
                         });
@@ -1992,6 +2051,56 @@ async fn run_service_loop(
                             .or_else(|| last_active_puuid.clone())
                             .unwrap_or_default();
                         let expected_lockfile = active_local.as_ref().map(|l| l.lockfile().clone());
+                        if crate::runtime::dev_seed_enabled() && crate::dev_seed::is_mock_id(&cid) {
+                            let friend_puuid = cid.split('@').next().unwrap_or(&cid).to_string();
+                            let friend_name = crate::dev_seed::mock_friends()
+                                .into_iter()
+                                .find(|f| f.puuid.eq_ignore_ascii_case(&friend_puuid))
+                                .map(|f| f.riot_id())
+                                .unwrap_or_else(|| "MockFriend".to_string());
+                            let mut msgs = crate::dev_seed::mock_whispers(
+                                &friend_puuid,
+                                &friend_name,
+                                &self_puuid,
+                                "You",
+                            );
+                            if let Ok(db) = storage.lock() {
+                                let q = crate::storage::ChatSearchQuery {
+                                    channels: vec![crate::models::ChatChannel::Whisper],
+                                    limit: 50,
+                                    sort: crate::storage::ChatSort::Oldest,
+                                    ..Default::default()
+                                };
+                                if let Ok((_, archived)) = db.query_chat_messages(&q, false) {
+                                    for m in archived {
+                                        if m.cid.eq_ignore_ascii_case(&cid)
+                                            && !msgs.iter().any(|x| x.id == m.id)
+                                        {
+                                            msgs.push(crate::models::WhisperMessage {
+                                                id: m.id.clone(),
+                                                cid: m.cid.clone(),
+                                                sender_puuid: m.sender_puuid.clone(),
+                                                sender_name: if m.is_self {
+                                                    "You".to_string()
+                                                } else {
+                                                    m.sender_riot_id()
+                                                },
+                                                body: m.body,
+                                                time_ms: m.sent_at_ms,
+                                                is_self: m.is_self,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            msgs.sort_by_key(|m| m.time_ms);
+                            push_event(
+                                &events_c,
+                                &waker_c,
+                                RiotEvent::WhisperLoaded { cid, messages: msgs },
+                            );
+                            continue;
+                        }
                         let handle = session_tasks.spawn(async move {
                             let lockfile = LockfileData::read_default();
                             if let Ok(ref lf) = lockfile
@@ -2014,6 +2123,36 @@ async fn run_service_loop(
                     RiotCommand::SendWhisper { cid, body } => {
                         let events_c = Arc::clone(&events);
                         let waker_c = waker.clone();
+                        if crate::runtime::dev_seed_enabled() && crate::dev_seed::is_mock_id(&cid) {
+                            let now_ms = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_millis() as i64)
+                                .unwrap_or(0);
+                            let self_puuid = active_auth
+                                .as_ref()
+                                .map(|a| a.self_puuid.clone())
+                                .or_else(|| last_active_puuid.clone())
+                                .unwrap_or_else(|| "dev-mock-self".to_string());
+                            let rec = crate::models::ChatMessageRecord {
+                                id: format!("dev-mock-whisper-sent-{now_ms}"),
+                                cid: cid.clone(),
+                                channel: crate::models::ChatChannel::Whisper,
+                                self_puuid: self_puuid.clone(),
+                                match_id: None,
+                                sender_puuid: self_puuid,
+                                sender_game_name: "You".to_string(),
+                                sender_game_tag: "DEV".to_string(),
+                                body: body.clone(),
+                                sent_at_ms: now_ms,
+                                is_self: true,
+                                sender_incognito: Some(false),
+                            };
+                            if let Ok(mut db) = storage.lock() {
+                                let _ = db.upsert_chat_messages(&[rec]);
+                            }
+                            push_event(&events_c, &waker_c, RiotEvent::WhisperSent { cid });
+                            continue;
+                        }
                         session_tasks.spawn(async move {
                             let client = LockfileData::read_default().and_then(LocalRiotClient::new);
                             let event = send_whisper_event(client, cid, body).await;
@@ -2215,6 +2354,31 @@ async fn run_service_loop(
                             }
                         });
                     }
+                    RiotCommand::QueryChatMessages {
+                        generation,
+                        query,
+                        streamer_mode,
+                    } => {
+                        let st = Arc::clone(&storage);
+                        let ev = Arc::clone(&events);
+                        let wk = waker.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let response = st.lock().ok().and_then(|db| {
+                                let (total, messages) =
+                                    db.query_chat_messages(&query, streamer_mode).ok()?;
+                                Some(RiotEvent::ChatMessagesQueried {
+                                    generation,
+                                    total,
+                                    messages,
+                                })
+                            });
+                            push_event(
+                                &ev,
+                                &wk,
+                                response.unwrap_or(RiotEvent::ChatMessagesFailed { generation }),
+                            );
+                        });
+                    }
                     RiotCommand::LoadPenalties => {
                         let Some(auth) = active_auth.clone() else {
                             continue;
@@ -2244,6 +2408,7 @@ async fn run_service_loop(
                         let ev = Arc::clone(&events);
                         let wk = waker.clone();
                         let expected_lockfile = active_local.as_ref().map(|l| l.lockfile().clone());
+                        let merge_mock = crate::runtime::dev_seed_enabled();
                         let handle = session_tasks.spawn(async move {
                             let lockfile = LockfileData::read_default();
                             if let Ok(ref lf) = lockfile
@@ -2262,8 +2427,20 @@ async fn run_service_loop(
                                 return;
                             }
                             match res {
-                                Ok(reqs) => {
+                                Ok(mut reqs) => {
+                                    if merge_mock {
+                                        reqs.extend(crate::dev_seed::mock_friend_requests());
+                                    }
                                     push_event(&ev, &wk, RiotEvent::FriendRequestsLoaded(reqs));
+                                }
+                                Err(_) if merge_mock => {
+                                    push_event(
+                                        &ev,
+                                        &wk,
+                                        RiotEvent::FriendRequestsLoaded(
+                                            crate::dev_seed::mock_friend_requests(),
+                                        ),
+                                    );
                                 }
                                 Err(local::LocalError::Status(code)) => {
                                     push_event(
@@ -3522,11 +3699,22 @@ async fn run_local_ws_listener(
                 && let Ok(msgs) =
                     serde_json::from_value::<Vec<local::LocalChatMessage>>(raw_msgs.clone())
             {
-                for mapped in map_whisper_messages(msgs, &auth.self_puuid) {
+                let archived = archive_local_chat_messages(&storage, &msgs, &auth.self_puuid, None);
+                if archived > 0 {
+                    push_event(&events, &waker, RiotEvent::ChatMessagesArchived);
+                }
+                let whisper_only: Vec<local::LocalChatMessage> = msgs
+                    .into_iter()
+                    .filter(|m| {
+                        classify_chat_channel(&m.cid, &m.msg_type)
+                            == crate::models::ChatChannel::Whisper
+                    })
+                    .collect();
+                for mapped in map_whisper_messages(whisper_only, &auth.self_puuid) {
                     push_event(&events, &waker, RiotEvent::WhisperMessageReceived(mapped));
                 }
             }
-            let _ = (&remote, &seasons, &storage, track_renames);
+            let _ = (&remote, &seasons, track_renames);
         }
 
         dev_capture.record_disconnect(CaptureDisconnectReason::WebsocketClosed);
@@ -4296,6 +4484,92 @@ async fn fetch_local_party_map(local: &LocalRiotClient) -> HashMap<String, Strin
     map
 }
 
+fn classify_chat_channel(cid: &str, msg_type: &str) -> crate::models::ChatChannel {
+    let lower_cid = cid.to_ascii_lowercase();
+    if lower_cid.contains("ares-pregame") {
+        return crate::models::ChatChannel::PreGame;
+    }
+    if lower_cid.contains("ares-parties") {
+        return crate::models::ChatChannel::Party;
+    }
+    if lower_cid.contains("ares-coregame") {
+        if lower_cid.contains("-all@") || lower_cid.contains("_all@") || lower_cid.contains(".all@")
+        {
+            return crate::models::ChatChannel::All;
+        }
+        return crate::models::ChatChannel::Team;
+    }
+    if msg_type.eq_ignore_ascii_case("groupchat") {
+        return crate::models::ChatChannel::Team;
+    }
+    crate::models::ChatChannel::Whisper
+}
+
+fn archive_local_chat_messages(
+    storage: &Arc<Mutex<Storage>>,
+    msgs: &[local::LocalChatMessage],
+    self_puuid: &str,
+    active_match_id: Option<&str>,
+) -> usize {
+    if msgs.is_empty() {
+        return 0;
+    }
+    let mut records = Vec::new();
+    for m in msgs {
+        let body = m.body.trim();
+        if body.is_empty() || m.msg_type.eq_ignore_ascii_case("system") {
+            continue;
+        }
+        let channel = classify_chat_channel(&m.cid, &m.msg_type);
+        let (game_name, game_tag) = m.resolved_name_tag();
+        let is_self = !self_puuid.is_empty() && m.puuid.eq_ignore_ascii_case(self_puuid);
+        let match_id = match channel {
+            crate::models::ChatChannel::PreGame
+            | crate::models::ChatChannel::Team
+            | crate::models::ChatChannel::All => {
+                active_match_id.map(str::to_string).or_else(|| {
+                    // Extract leading UUID from MUC cid if present (e.g. "<uuid>-blue@ares-coregame...").
+                    let prefix = m.cid.split('@').next().unwrap_or("");
+                    let candidate = prefix.get(..36)?;
+                    (candidate.chars().filter(|c| *c == '-').count() == 4)
+                        .then(|| candidate.to_string())
+                })
+            }
+            _ => None,
+        };
+        records.push(crate::models::ChatMessageRecord {
+            id: m.id.clone(),
+            cid: m.cid.clone(),
+            channel,
+            self_puuid: self_puuid.to_string(),
+            match_id,
+            sender_puuid: m.puuid.clone(),
+            sender_game_name: game_name,
+            sender_game_tag: game_tag,
+            body: body.to_string(),
+            sent_at_ms: m.timestamp_ms(),
+            is_self,
+            sender_incognito: None,
+        });
+    }
+    if records.is_empty() {
+        return 0;
+    }
+    if let Ok(mut db) = storage.lock() {
+        for r in &mut records {
+            if !r.is_self
+                && !r.sender_puuid.is_empty()
+                && let Ok(Some(pr)) = db.get_player_record(&r.sender_puuid)
+            {
+                r.sender_incognito = Some(pr.last_incognito);
+            }
+        }
+        db.upsert_chat_messages(&records).unwrap_or(0)
+    } else {
+        0
+    }
+}
+
 fn apply_finalized_details(rec: &mut RecordedMatch, raw_json: &[u8]) -> bool {
     let Some(details) = api::parse_recorded_match_details(raw_json, &rec.self_puuid) else {
         return false;
@@ -4304,6 +4578,16 @@ fn apply_finalized_details(rec: &mut RecordedMatch, raw_json: &[u8]) -> bool {
         rec.outcome = details.outcome;
         rec.ally_rounds = details.ally_rounds;
         rec.enemy_rounds = details.enemy_rounds;
+    }
+    rec.self_acs = details.self_acs.or(rec.self_acs);
+    rec.self_hs_pct = details.self_hs_pct.or(rec.self_hs_pct);
+    rec.self_adr = details.self_adr.or(rec.self_adr);
+    rec.self_first_bloods = details.self_first_bloods.or(rec.self_first_bloods);
+    rec.self_aces = details.self_aces.or(rec.self_aces);
+    rec.duration_secs = details.duration_secs.or(rec.duration_secs);
+    rec.surrendered = rec.surrendered || details.surrendered;
+    if !details.season_id.is_empty() {
+        rec.season_id = details.season_id;
     }
     let detail_by_puuid: HashMap<String, &api::FinalizedPlayerDetail> = details
         .players
@@ -4317,6 +4601,12 @@ fn apply_finalized_details(rec: &mut RecordedMatch, raw_json: &[u8]) -> bool {
             p.assists = d.assists;
             if d.party_id.is_some() {
                 p.party_id = d.party_id.clone();
+            }
+            if p.recorded_tier.is_none() {
+                p.recorded_tier = d.competitive_tier;
+            }
+            if p.account_level.is_none() {
+                p.account_level = d.account_level;
             }
             if p.is_self {
                 rec.self_kills = d.kills;

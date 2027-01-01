@@ -189,6 +189,7 @@ fn seed_unfinalized_match(storage: &mut Storage, match_id: &str, self_puuid: &st
             assists: None,
             party_id: None,
         }],
+        ..Default::default()
     };
     storage.upsert_recorded_match(&rec).unwrap();
 }

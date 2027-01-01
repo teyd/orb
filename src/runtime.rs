@@ -107,6 +107,15 @@ pub fn is_benchmark() -> bool {
     mode() == Mode::Bench
 }
 
+/// Returns true when Orb Dev was launched with `ORB_DEV_SEED=1` to merge 100 mock matches,
+/// players, chat messages, and social entries alongside live Riot data.
+pub fn dev_seed_enabled() -> bool {
+    is_dev()
+        && std::env::var("ORB_DEV_SEED")
+            .ok()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
 pub fn data_dir_name() -> &'static str {
     if isolated() { "OrbDev" } else { "Orb" }
 }

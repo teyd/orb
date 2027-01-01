@@ -1434,19 +1434,29 @@ pub struct FinalizedPlayerDetail {
     pub team_id: String,
     pub character_id: String,
     pub party_id: Option<String>,
+    pub competitive_tier: Option<u32>,
+    pub account_level: Option<u32>,
     pub kills: Option<u32>,
     pub deaths: Option<u32>,
     pub assists: Option<u32>,
 }
 
 /// Match-wide finalization data for updating a locally recorded match.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FinalizedMatchDetails {
     pub match_id: String,
     pub started_at: i64,
     pub outcome: MatchOutcome,
     pub ally_rounds: Option<u32>,
     pub enemy_rounds: Option<u32>,
+    pub self_acs: Option<f64>,
+    pub self_hs_pct: Option<f64>,
+    pub self_adr: Option<f64>,
+    pub self_first_bloods: Option<u32>,
+    pub self_aces: Option<u32>,
+    pub duration_secs: Option<u32>,
+    pub surrendered: bool,
+    pub season_id: String,
     pub players: Vec<FinalizedPlayerDetail>,
 }
 
@@ -1465,6 +1475,8 @@ pub fn parse_recorded_match_details(
         players: Vec<RawPlayer<'a>>,
         #[serde(borrow, default)]
         teams: Option<Vec<RawTeam<'a>>>,
+        #[serde(borrow, default)]
+        round_results: Vec<RawRoundResult<'a>>,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -1473,7 +1485,11 @@ pub fn parse_recorded_match_details(
         #[serde(default)]
         game_start_millis: i64,
         #[serde(default)]
+        game_length_millis: i64,
+        #[serde(default)]
         completion_state: &'a str,
+        #[serde(default)]
+        season_id: &'a str,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -1485,6 +1501,10 @@ pub fn parse_recorded_match_details(
         character_id: &'a str,
         #[serde(default)]
         party_id: &'a str,
+        #[serde(default)]
+        competitive_tier: u32,
+        #[serde(default)]
+        account_level: u32,
         stats: Option<RawStats>,
     }
     #[derive(Deserialize)]
@@ -1496,6 +1516,19 @@ pub fn parse_recorded_match_details(
         deaths: u32,
         #[serde(default)]
         assists: u32,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawRoundResult<'a> {
+        #[serde(borrow, default)]
+        player_stats: Vec<RawRoundPlayerStats<'a>>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawRoundPlayerStats<'a> {
+        subject: &'a str,
+        #[serde(default)]
+        kills: Vec<serde_json::Value>,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -1556,6 +1589,43 @@ pub fn parse_recorded_match_details(
         }
     }
 
+    let mut self_aces = 0u32;
+    for rr in &parsed.round_results {
+        if let Some(ps) = rr
+            .player_stats
+            .iter()
+            .find(|p| p.subject.eq_ignore_ascii_case(self_puuid))
+            && ps.kills.len() >= 5
+        {
+            self_aces += 1;
+        }
+    }
+
+    let summary = parse_match_summary(raw_json, self_puuid);
+    let self_acs = summary
+        .as_ref()
+        .and_then(|s| (s.rounds_played > 0).then_some(s.score as f64 / s.rounds_played as f64));
+    let self_adr = summary.as_ref().and_then(|s| {
+        (s.rounds_played > 0)
+            .then(|| s.damage.map(|d| d as f64 / s.rounds_played as f64))
+            .flatten()
+    });
+    let self_hs_pct = summary.as_ref().and_then(|s| {
+        let hs = s.headshots? as f64;
+        let bs = s.bodyshots.unwrap_or(0) as f64;
+        let ls = s.legshots.unwrap_or(0) as f64;
+        let total = hs + bs + ls;
+        (total > 0.0).then_some((hs / total) * 100.0)
+    });
+    let self_first_bloods = summary.as_ref().map(|s| s.combat.first_bloods);
+    let duration_secs = (parsed.match_info.game_length_millis > 0)
+        .then_some((parsed.match_info.game_length_millis / 1000) as u32);
+    let surrendered = parsed
+        .match_info
+        .completion_state
+        .eq_ignore_ascii_case("Surrendered");
+    let season_id = parsed.match_info.season_id.to_string();
+
     let players = parsed
         .players
         .into_iter()
@@ -1564,6 +1634,8 @@ pub fn parse_recorded_match_details(
             team_id: p.team_id.to_string(),
             character_id: p.character_id.to_string(),
             party_id: (!p.party_id.trim().is_empty()).then(|| p.party_id.trim().to_string()),
+            competitive_tier: (p.competitive_tier > 0).then_some(p.competitive_tier),
+            account_level: (p.account_level > 0).then_some(p.account_level),
             kills: p.stats.as_ref().map(|s| s.kills),
             deaths: p.stats.as_ref().map(|s| s.deaths),
             assists: p.stats.as_ref().map(|s| s.assists),
@@ -1576,6 +1648,14 @@ pub fn parse_recorded_match_details(
         outcome,
         ally_rounds,
         enemy_rounds,
+        self_acs,
+        self_hs_pct,
+        self_adr,
+        self_first_bloods,
+        self_aces: (!parsed.round_results.is_empty()).then_some(self_aces),
+        duration_secs,
+        surrendered,
+        season_id,
         players,
     })
 }

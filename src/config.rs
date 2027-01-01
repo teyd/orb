@@ -121,7 +121,7 @@ pub fn build_ai_agent_prompt(config_path: &str) -> String {
          - `dodge_list_enabled`: bool (show/hide Dodge List UI; saved entries stay in SQLite)\n\
          - `rename_history_enabled`: bool (track Riot ID changes by immutable PUUID)\n\
          - `dodge_toast_enabled`: bool (count-only Windows toast when a flagged player is in your match)\n\
-         - players_enabled, shop_enabled, friends_enabled, blocklist_enabled: bool (default true)\n\
+         - players_enabled, shop_enabled, friends_enabled, blocklist_enabled, chat_enabled: bool (default true)\n\
          - `bulk_open_ignore_self`: bool (default true; skip yourself in Open All / Open Team)\n\
          - `bulk_open_ignore_party`: bool (default true; skip your party members in Open All / Open Team)\n\
          \n\
