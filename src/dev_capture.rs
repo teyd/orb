@@ -48,25 +48,6 @@ pub enum CaptureEndpoint {
     PdNameService,
 }
 
-impl CaptureEndpoint {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::LocalEntitlements => "local_entitlements",
-            Self::LocalFriends => "local_friends",
-            Self::LocalPresences => "local_presences",
-            Self::LocalBlocklist => "local_blocklist",
-            Self::GlzSession => "glz_session",
-            Self::GlzPregame => "glz_pregame",
-            Self::GlzCoreGame => "glz_coregame",
-            Self::PdMatchHistory => "pd_match_history",
-            Self::PdMatchDetails => "pd_match_details",
-            Self::PdMmr => "pd_mmr",
-            Self::PdStorefront => "pd_storefront",
-            Self::PdNameService => "pd_name_service",
-        }
-    }
-}
-
 /// Allowlisted disconnect reasons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CaptureDisconnectReason {
@@ -75,18 +56,6 @@ pub enum CaptureDisconnectReason {
     AuthExpired,
     ChatStopped404,
     ChatUnavailable503,
-}
-
-impl CaptureDisconnectReason {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::LockfileRemoved => "lockfile_removed",
-            Self::WebsocketClosed => "websocket_closed",
-            Self::AuthExpired => "auth_expired",
-            Self::ChatStopped404 => "chat_stopped_404",
-            Self::ChatUnavailable503 => "chat_unavailable_503",
-        }
-    }
 }
 
 /// Allowlisted structured lifecycle events written to `dev_capture.db`.
@@ -183,7 +152,6 @@ pub fn outcome_label(outcome: MatchOutcome) -> &'static str {
 /// Separate local SQLite recorder (`dev_capture.db`).
 pub struct DevCaptureRecorder {
     conn: Connection,
-    path: PathBuf,
     pseudonyms: Pseudonymizer,
 }
 
@@ -230,17 +198,8 @@ impl DevCaptureRecorder {
         )?;
         Ok(Self {
             conn,
-            path: path.to_path_buf(),
             pseudonyms: Pseudonymizer::default(),
         })
-    }
-
-    pub fn db_path(&self) -> &Path {
-        &self.path
-    }
-
-    pub fn pseudonyms_mut(&mut self) -> &mut Pseudonymizer {
-        &mut self.pseudonyms
     }
 
     pub fn record_phase_transition(
@@ -394,6 +353,14 @@ impl DevCaptureSink {
         self.inner.lock().map(|g| g.is_some()).unwrap_or(false)
     }
 
+    fn with_recorder(&self, f: impl FnOnce(&mut DevCaptureRecorder) -> Result<()>) {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(rec) = guard.as_mut()
+        {
+            let _ = f(rec);
+        }
+    }
+
     pub fn set_enabled(&self, enabled: bool, path: &Path) {
         if let Ok(mut guard) = self.inner.lock() {
             if enabled {
@@ -410,11 +377,7 @@ impl DevCaptureSink {
     }
 
     pub fn checkpoint(&self) {
-        if let Ok(guard) = self.inner.lock()
-            && let Some(rec) = guard.as_ref()
-        {
-            let _ = rec.checkpoint();
-        }
+        self.with_recorder(|rec| rec.checkpoint());
     }
 
     pub fn record_phase_transition(
@@ -423,23 +386,19 @@ impl DevCaptureSink {
         to_phase: &str,
         raw_self_puuid: Option<&str>,
     ) {
-        if let Ok(mut guard) = self.inner.lock()
-            && let Some(rec) = guard.as_mut()
-        {
-            let _ = rec.record_phase_transition(
+        self.with_recorder(|rec| {
+            rec.record_phase_transition(
                 Utc::now().timestamp_millis(),
                 from_phase,
                 to_phase,
                 raw_self_puuid,
-            );
-        }
+            )
+        });
     }
 
     pub fn record_finalized_match(&self, match_rec: &RecordedMatch, surrendered: bool) {
-        if let Ok(mut guard) = self.inner.lock()
-            && let Some(rec) = guard.as_mut()
-        {
-            let _ = rec.record_match_lifecycle(
+        self.with_recorder(|rec| {
+            rec.record_match_lifecycle(
                 Utc::now().timestamp_millis(),
                 &match_rec.match_id,
                 &match_rec.queue_id,
@@ -451,8 +410,8 @@ impl DevCaptureSink {
                 match_rec.outcome,
                 surrendered,
                 match_rec.finalized,
-            );
-        }
+            )
+        });
     }
 
     pub fn record_http_outcome(
@@ -461,36 +420,24 @@ impl DevCaptureSink {
         status_code: u16,
         retry_after_secs: Option<u64>,
     ) {
-        if let Ok(mut guard) = self.inner.lock()
-            && let Some(rec) = guard.as_mut()
-        {
-            let _ = rec.record_http_outcome(
+        self.with_recorder(|rec| {
+            rec.record_http_outcome(
                 Utc::now().timestamp_millis(),
                 endpoint,
                 status_code,
                 retry_after_secs,
-            );
-        }
+            )
+        });
     }
 
     pub fn record_account_switch(&self, raw_from_puuid: Option<&str>, raw_to_puuid: &str) {
-        if let Ok(mut guard) = self.inner.lock()
-            && let Some(rec) = guard.as_mut()
-        {
-            let _ = rec.record_account_switch(
-                Utc::now().timestamp_millis(),
-                raw_from_puuid,
-                raw_to_puuid,
-            );
-        }
+        self.with_recorder(|rec| {
+            rec.record_account_switch(Utc::now().timestamp_millis(), raw_from_puuid, raw_to_puuid)
+        });
     }
 
     pub fn record_disconnect(&self, reason: CaptureDisconnectReason) {
-        if let Ok(mut guard) = self.inner.lock()
-            && let Some(rec) = guard.as_mut()
-        {
-            let _ = rec.record_disconnect(Utc::now().timestamp_millis(), reason);
-        }
+        self.with_recorder(|rec| rec.record_disconnect(Utc::now().timestamp_millis(), reason));
     }
 }
 

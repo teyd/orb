@@ -16,11 +16,6 @@ pub struct TrayHandle {
 }
 
 impl TrayHandle {
-    pub fn show_main_window(&self) {
-        #[cfg(windows)]
-        show_orb_window(true);
-    }
-
     pub fn hide_main_window(&self) {
         #[cfg(windows)]
         show_orb_window(false);

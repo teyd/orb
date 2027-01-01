@@ -49,6 +49,41 @@ impl TeamSide {
             Self::Unknown => "Team",
         }
     }
+
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Blue => "Blue",
+            Self::Red => "Red",
+            Self::Unknown => "Unknown",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "Blue" => Self::Blue,
+            "Red" => Self::Red,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// Format a Riot ID (`name#tag`, or `name` if tag is empty, or `""` if name is empty).
+pub fn format_riot_id(game_name: &str, tag_line: &str) -> String {
+    if game_name.is_empty() {
+        String::new()
+    } else if tag_line.is_empty() {
+        game_name.to_string()
+    } else {
+        format!("{game_name}#{tag_line}")
+    }
+}
+
+fn pct_rounded(num: usize, den: usize) -> u32 {
+    if den == 0 {
+        0
+    } else {
+        ((num as f64 / den as f64) * 100.0).round() as u32
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -196,11 +231,7 @@ pub struct AliasObservation {
 
 impl AliasObservation {
     pub fn riot_id(&self) -> String {
-        if self.tag_line.is_empty() {
-            self.game_name.clone()
-        } else {
-            format!("{}#{}", self.game_name, self.tag_line)
-        }
+        format_riot_id(&self.game_name, &self.tag_line)
     }
 }
 
@@ -217,23 +248,40 @@ pub struct PlayerRecord {
 
 impl PlayerRecord {
     pub fn riot_id(&self) -> String {
-        if self.game_name.is_empty() {
-            String::new()
-        } else if self.tag_line.is_empty() {
-            self.game_name.clone()
-        } else {
-            format!("{}#{}", self.game_name, self.tag_line)
-        }
+        format_riot_id(&self.game_name, &self.tag_line)
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum MatchOutcome {
     Win,
     Loss,
     Draw,
     Remake,
+    #[default]
     Unknown,
+}
+
+impl MatchOutcome {
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Win => "Win",
+            Self::Loss => "Loss",
+            Self::Draw => "Draw",
+            Self::Remake => "Remake",
+            Self::Unknown => "Unknown",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "Win" => Self::Win,
+            "Loss" => Self::Loss,
+            "Draw" => Self::Draw,
+            "Remake" => Self::Remake,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -529,12 +577,12 @@ const ALLOWED_TEMPLATE_VARS: &[&str] =
 
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
-/// RFC 3986 percent-encoding for UTF-8 bytes (spaces -> %20, # -> %23).
-pub fn percent_encode_rfc3986(input: &str) -> String {
+fn percent_encode(input: &str, space_as_plus: bool) -> String {
     let mut out = String::with_capacity(input.len() + 8);
     for &b in input.as_bytes() {
-        let is_unreserved = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
-        if is_unreserved {
+        if space_as_plus && b == b' ' {
+            out.push('+');
+        } else if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
             out.push(b as char);
         } else {
             out.push('%');
@@ -545,24 +593,14 @@ pub fn percent_encode_rfc3986(input: &str) -> String {
     out
 }
 
+/// RFC 3986 percent-encoding for UTF-8 bytes (spaces -> %20, # -> %23).
+pub fn percent_encode_rfc3986(input: &str) -> String {
+    percent_encode(input, false)
+}
+
 /// Same as RFC 3986 percent-encoding, except spaces become `+` and literal `+` stays `%2B`.
 pub fn percent_encode_plus(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 8);
-    for &b in input.as_bytes() {
-        if b == b' ' {
-            out.push('+');
-        } else {
-            let is_unreserved = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
-            if is_unreserved {
-                out.push(b as char);
-            } else {
-                out.push('%');
-                out.push(HEX_UPPER[(b >> 4) as usize] as char);
-                out.push(HEX_UPPER[(b & 0x0F) as usize] as char);
-            }
-        }
-    }
-    out
+    percent_encode(input, true)
 }
 
 /// Validate an external tool URL template (HTTPS only, fixed host, only known variables).
@@ -862,6 +900,16 @@ pub enum ParticipantRole {
     Observer,
 }
 
+impl ParticipantRole {
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Player => "Player",
+            Self::Coach => "Coach",
+            Self::Observer => "Observer",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedAccount {
     pub puuid: String,
@@ -881,11 +929,7 @@ pub struct SavedAccount {
 
 impl SavedAccount {
     pub fn riot_id(&self) -> String {
-        if self.tag_line.is_empty() {
-            self.game_name.clone()
-        } else {
-            format!("{}#{}", self.game_name, self.tag_line)
-        }
+        format_riot_id(&self.game_name, &self.tag_line)
     }
 }
 
@@ -972,11 +1016,7 @@ pub struct FriendEntry {
 
 impl FriendEntry {
     pub fn riot_id(&self) -> String {
-        if self.tag_line.is_empty() {
-            self.game_name.clone()
-        } else {
-            format!("{}#{}", self.game_name, self.tag_line)
-        }
+        format_riot_id(&self.game_name, &self.tag_line)
     }
 }
 
@@ -1003,11 +1043,7 @@ pub struct BlockedPlayer {
 
 impl BlockedPlayer {
     pub fn riot_id(&self) -> String {
-        if self.tag_line.is_empty() {
-            self.game_name.clone()
-        } else {
-            format!("{}#{}", self.game_name, self.tag_line)
-        }
+        format_riot_id(&self.game_name, &self.tag_line)
     }
 }
 
@@ -1155,17 +1191,11 @@ pub struct ChatMessageRecord {
 
 impl ChatMessageRecord {
     pub fn sender_riot_id(&self) -> String {
-        if self.sender_game_name.is_empty() {
-            String::new()
-        } else if self.sender_game_tag.is_empty() {
-            self.sender_game_name.clone()
-        } else {
-            format!("{}#{}", self.sender_game_name, self.sender_game_tag)
-        }
+        format_riot_id(&self.sender_game_name, &self.sender_game_tag)
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RecordedMatch {
     pub match_id: String,
     pub self_puuid: String,
@@ -1205,40 +1235,6 @@ pub struct RecordedMatch {
     pub players: Vec<RecordedMatchPlayer>,
 }
 
-impl Default for RecordedMatch {
-    fn default() -> Self {
-        Self {
-            match_id: String::new(),
-            self_puuid: String::new(),
-            self_riot_id: String::new(),
-            map_id: String::new(),
-            queue_id: String::new(),
-            server_label: String::new(),
-            is_ffa: false,
-            self_team: TeamSide::Unknown,
-            self_agent_id: String::new(),
-            outcome: MatchOutcome::Unknown,
-            ally_rounds: None,
-            enemy_rounds: None,
-            self_kills: None,
-            self_deaths: None,
-            self_assists: None,
-            self_rr_delta: None,
-            self_acs: None,
-            self_hs_pct: None,
-            self_adr: None,
-            self_first_bloods: None,
-            self_aces: None,
-            duration_secs: None,
-            surrendered: false,
-            season_id: String::new(),
-            started_at: 0,
-            finalized: false,
-            players: Vec::new(),
-        }
-    }
-}
-
 /// Active account restriction or queue penalty from `GET /restrictions/v3/penalties`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountPenalty {
@@ -1269,11 +1265,7 @@ pub struct FriendRequest {
 
 impl FriendRequest {
     pub fn riot_id(&self) -> String {
-        if self.tag_line.is_empty() {
-            self.game_name.clone()
-        } else {
-            format!("{}#{}", self.game_name, self.tag_line)
-        }
+        format_riot_id(&self.game_name, &self.tag_line)
     }
 }
 
@@ -1347,11 +1339,7 @@ impl MapInsight {
     }
 
     pub fn win_rate_pct(&self) -> u32 {
-        if self.games == 0 {
-            0
-        } else {
-            ((self.wins as f64 / self.games as f64) * 100.0).round() as u32
-        }
+        pct_rounded(self.wins, self.games)
     }
 }
 
@@ -1370,11 +1358,7 @@ pub struct AgentInsight {
 
 impl AgentInsight {
     pub fn win_rate_pct(&self) -> u32 {
-        if self.games == 0 {
-            0
-        } else {
-            ((self.wins as f64 / self.games as f64) * 100.0).round() as u32
-        }
+        pct_rounded(self.wins, self.games)
     }
 }
 
@@ -1393,11 +1377,7 @@ pub struct TeammateInsight {
 
 impl TeammateInsight {
     pub fn win_rate_pct(&self) -> u32 {
-        if self.games == 0 {
-            0
-        } else {
-            ((self.wins as f64 / self.games as f64) * 100.0).round() as u32
-        }
+        pct_rounded(self.wins, self.games)
     }
 
     pub fn context_label(&self) -> String {

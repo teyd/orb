@@ -676,11 +676,6 @@ pub fn seed_dev_mock_data(
     })
 }
 
-/// Remove every `dev-mock-*` record from SQLite while preserving 100% of real Riot data.
-pub fn clear_dev_mock_data(storage: &mut Storage) -> Result<usize> {
-    storage.clear_dev_mock_rows(MOCK_PREFIX)
-}
-
 /// Live-merged mock Friends list for Orb Dev so real Riot friends and mock friends appear side-by-side.
 pub fn mock_friends() -> Vec<FriendEntry> {
     type MockFriendRow = (

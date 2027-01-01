@@ -457,23 +457,6 @@ impl Storage {
                 VALUES ('delete', old.rowid, old.note, old.reason);
                 INSERT INTO dodge_fts(rowid, note, reason) VALUES (new.rowid, new.note, new.reason);
             END;
-
-            CREATE INDEX IF NOT EXISTS idx_rm_stats_cover
-                ON recorded_matches(
-                    started_at DESC, match_id, self_puuid,
-                    finalized, outcome, is_ffa, self_team,
-                    self_agent_id, self_kills, self_deaths, self_assists,
-                    self_party_size, ally_rounds, enemy_rounds, map_id, queue_id
-                );
-            CREATE INDEX IF NOT EXISTS idx_rmp_non_player_self
-                ON recorded_match_players(match_id, self_puuid)
-                WHERE is_self = 1 AND role != 'Player';
-            CREATE INDEX IF NOT EXISTS idx_rmp_teammate_cover
-                ON recorded_match_players(
-                    match_id, self_puuid, is_self, is_ally, team,
-                    player_puuid, riot_id, incognito, party_id
-                )
-                WHERE role = 'Player';
         ";
 
         let observed: i32 = self
@@ -511,6 +494,7 @@ impl Storage {
         }
         if current < 4 {
             tx.execute_batch(SCHEMA_V4)?;
+            tx.execute_batch(Self::PERF_INDEXES_SQL)?;
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
@@ -523,29 +507,29 @@ impl Storage {
         Ok(())
     }
 
+    const PERF_INDEXES_SQL: &str = "
+        CREATE INDEX IF NOT EXISTS idx_rm_stats_cover
+            ON recorded_matches(
+                started_at DESC, match_id, self_puuid,
+                finalized, outcome, is_ffa, self_team,
+                self_agent_id, self_kills, self_deaths, self_assists,
+                self_party_size, ally_rounds, enemy_rounds, map_id, queue_id
+            );
+        CREATE INDEX IF NOT EXISTS idx_rmp_non_player_self
+            ON recorded_match_players(match_id, self_puuid)
+            WHERE is_self = 1 AND role != 'Player';
+        CREATE INDEX IF NOT EXISTS idx_rmp_teammate_cover
+            ON recorded_match_players(
+                match_id, self_puuid, is_self, is_ally, team,
+                player_puuid, riot_id, incognito, party_id
+            )
+            WHERE role = 'Player';
+    ";
+
     /// Idempotently add performance covering/partial indexes to existing Schema v4 databases
     /// without bumping `user_version` (100% backwards-compatible with v4 readers).
     fn ensure_perf_indexes(&self) -> Result<()> {
-        self.conn.execute_batch(
-            "
-            CREATE INDEX IF NOT EXISTS idx_rm_stats_cover
-                ON recorded_matches(
-                    started_at DESC, match_id, self_puuid,
-                    finalized, outcome, is_ffa, self_team,
-                    self_agent_id, self_kills, self_deaths, self_assists,
-                    self_party_size, ally_rounds, enemy_rounds, map_id, queue_id
-                );
-            CREATE INDEX IF NOT EXISTS idx_rmp_non_player_self
-                ON recorded_match_players(match_id, self_puuid)
-                WHERE is_self = 1 AND role != 'Player';
-            CREATE INDEX IF NOT EXISTS idx_rmp_teammate_cover
-                ON recorded_match_players(
-                    match_id, self_puuid, is_self, is_ally, team,
-                    player_puuid, riot_id, incognito, party_id
-                )
-                WHERE role = 'Player';
-            ",
-        )?;
+        self.conn.execute_batch(Self::PERF_INDEXES_SQL)?;
         Ok(())
     }
 
@@ -629,44 +613,52 @@ impl Storage {
                 upd_party.execute(params![sz, match_id, self_puuid])?;
             }
             for p in &players {
-                let is_ally = crate::filter::team_is_ally(p.team, self_team, is_ffa);
-                let team_str = match p.team {
-                    TeamSide::Blue => "Blue",
-                    TeamSide::Red => "Red",
-                    TeamSide::Unknown => "Unknown",
-                };
-                let role_str = match p.role {
-                    crate::models::ParticipantRole::Player => "Player",
-                    crate::models::ParticipantRole::Coach => "Coach",
-                    crate::models::ParticipantRole::Observer => "Observer",
-                };
-                ins.execute(params![
-                    match_id,
-                    self_puuid,
-                    p.puuid.to_ascii_lowercase(),
-                    p.riot_id.as_deref().unwrap_or(""),
-                    p.incognito.map(i32::from),
-                    p.hide_account_level.map(i32::from),
-                    p.account_level.map(|v| v as i64),
-                    team_str,
-                    i32::from(is_ally),
-                    role_str,
-                    i32::from(p.is_self),
-                    p.character_id.to_ascii_lowercase(),
-                    p.party_id
-                        .as_deref()
-                        .unwrap_or("")
-                        .trim()
-                        .to_ascii_lowercase(),
-                    p.recorded_tier.map(|v| v as i64),
-                    p.recorded_rr.map(|v| v as i64),
-                    p.kills.map(|v| v as i64),
-                    p.deaths.map(|v| v as i64),
-                    p.assists.map(|v| v as i64),
-                ])?;
+                Self::exec_recorded_match_player_row(
+                    &mut ins,
+                    &match_id,
+                    &self_puuid,
+                    self_team,
+                    is_ffa,
+                    p,
+                )?;
             }
         }
         Ok(())
+    }
+
+    fn exec_recorded_match_player_row(
+        stmt: &mut rusqlite::Statement<'_>,
+        match_id: &str,
+        self_puuid: &str,
+        self_team: TeamSide,
+        is_ffa: bool,
+        p: &crate::models::RecordedMatchPlayer,
+    ) -> rusqlite::Result<usize> {
+        let is_ally = crate::filter::team_is_ally(p.team, self_team, is_ffa);
+        stmt.execute(params![
+            match_id,
+            self_puuid,
+            p.puuid.to_ascii_lowercase(),
+            p.riot_id.as_deref().unwrap_or(""),
+            p.incognito.map(i32::from),
+            p.hide_account_level.map(i32::from),
+            p.account_level.map(|v| v as i64),
+            p.team.as_db_str(),
+            i32::from(is_ally),
+            p.role.as_db_str(),
+            i32::from(p.is_self),
+            p.character_id.to_ascii_lowercase(),
+            p.party_id
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase(),
+            p.recorded_tier.map(|v| v as i64),
+            p.recorded_rr.map(|v| v as i64),
+            p.kills.map(|v| v as i64),
+            p.deaths.map(|v| v as i64),
+            p.assists.map(|v| v as i64),
+        ])
     }
 
     fn ensure_supported_schema_version(version: i32) -> Result<()> {
@@ -809,16 +801,37 @@ impl Storage {
             RETURNING puuid, note, created_at, updated_at
             ",
         )?;
-        stmt.query_row(params![puuid], |row| {
-            Ok(DodgeEntry {
-                puuid: row.get(0)?,
-                note: row.get(1)?,
-                created_at: row.get(2)?,
-                updated_at: row.get(3)?,
-            })
+        stmt.query_row(params![puuid], Self::map_dodge_row)
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    fn map_dodge_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DodgeEntry> {
+        Ok(DodgeEntry {
+            puuid: row.get(0)?,
+            note: row.get(1)?,
+            created_at: row.get(2)?,
+            updated_at: row.get(3)?,
         })
-        .optional()
-        .map_err(StorageError::from)
+    }
+
+    fn map_player_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlayerRecord> {
+        let puuid: String = row.get(0)?;
+        let dodge = row.get::<_, Option<String>>(5)?.map(|note| DodgeEntry {
+            puuid: puuid.clone(),
+            note,
+            created_at: row.get(6).unwrap_or(0),
+            updated_at: row.get(7).unwrap_or(0),
+        });
+        Ok(PlayerRecord {
+            puuid,
+            game_name: row.get(1)?,
+            tag_line: row.get(2)?,
+            last_incognito: row.get::<_, i32>(3)? != 0,
+            last_seen_at: row.get(4)?,
+            previous_aliases: Vec::new(),
+            dodge,
+        })
     }
 
     pub fn get_dodge(&self, puuid: &str) -> Result<Option<DodgeEntry>> {
@@ -826,16 +839,9 @@ impl Storage {
         let mut stmt = self.conn.prepare_cached(
             "SELECT puuid, note, created_at, updated_at FROM dodge_list WHERE puuid = ?1",
         )?;
-        stmt.query_row(params![puuid], |row| {
-            Ok(DodgeEntry {
-                puuid: row.get(0)?,
-                note: row.get(1)?,
-                created_at: row.get(2)?,
-                updated_at: row.get(3)?,
-            })
-        })
-        .optional()
-        .map_err(StorageError::from)
+        stmt.query_row(params![puuid], Self::map_dodge_row)
+            .optional()
+            .map_err(StorageError::from)
     }
 
     /// Fetch a full player record including previous aliases (excluding the current Riot ID) and Dodge List status.
@@ -913,23 +919,7 @@ impl Storage {
             ORDER BY d.updated_at DESC, p.puuid ASC
             ",
         )?;
-        let rows = stmt.query_map([], |row| {
-            let puuid: String = row.get(0)?;
-            Ok(PlayerRecord {
-                puuid: puuid.clone(),
-                game_name: row.get(1)?,
-                tag_line: row.get(2)?,
-                last_incognito: row.get::<_, i32>(3)? != 0,
-                last_seen_at: row.get(4)?,
-                previous_aliases: Vec::new(),
-                dodge: Some(DodgeEntry {
-                    puuid,
-                    note: row.get(5)?,
-                    created_at: row.get(6)?,
-                    updated_at: row.get(7)?,
-                }),
-            })
-        })?;
+        let rows = stmt.query_map([], Self::map_player_row)?;
         let mut records = Vec::new();
         for item in rows {
             records.push(item?);
@@ -949,25 +939,7 @@ impl Storage {
             LIMIT ?1
             ",
         )?;
-        let rows = stmt.query_map(params![limit as i64], |row| {
-            let puuid: String = row.get(0)?;
-            let dodge_note: Option<String> = row.get(5)?;
-            let dodge = dodge_note.map(|note| DodgeEntry {
-                puuid: puuid.clone(),
-                note,
-                created_at: row.get(6).unwrap_or(0),
-                updated_at: row.get(7).unwrap_or(0),
-            });
-            Ok(PlayerRecord {
-                puuid,
-                game_name: row.get(1)?,
-                tag_line: row.get(2)?,
-                last_incognito: row.get::<_, i32>(3)? != 0,
-                last_seen_at: row.get(4)?,
-                previous_aliases: Vec::new(),
-                dodge,
-            })
-        })?;
+        let rows = stmt.query_map(params![limit as i64], Self::map_player_row)?;
         let mut records = Vec::new();
         for item in rows {
             records.push(item?);
@@ -1454,41 +1426,14 @@ impl Storage {
                     OR recorded_match_players.assists IS NOT excluded.assists",
             )?;
             for p in &rec.players {
-                let is_ally = crate::filter::team_is_ally(p.team, rec.self_team, rec.is_ffa);
-                let p_team = match p.team {
-                    TeamSide::Blue => "Blue",
-                    TeamSide::Red => "Red",
-                    TeamSide::Unknown => "Unknown",
-                };
-                let role_str = match p.role {
-                    crate::models::ParticipantRole::Player => "Player",
-                    crate::models::ParticipantRole::Coach => "Coach",
-                    crate::models::ParticipantRole::Observer => "Observer",
-                };
-                ins.execute(params![
-                    rec.match_id,
-                    self_puuid,
-                    p.puuid.to_ascii_lowercase(),
-                    p.riot_id.as_deref().unwrap_or(""),
-                    p.incognito.map(i32::from),
-                    p.hide_account_level.map(i32::from),
-                    p.account_level.map(|v| v as i64),
-                    p_team,
-                    i32::from(is_ally),
-                    role_str,
-                    i32::from(p.is_self),
-                    p.character_id.to_ascii_lowercase(),
-                    p.party_id
-                        .as_deref()
-                        .unwrap_or("")
-                        .trim()
-                        .to_ascii_lowercase(),
-                    p.recorded_tier.map(|v| v as i64),
-                    p.recorded_rr.map(|v| v as i64),
-                    p.kills.map(|v| v as i64),
-                    p.deaths.map(|v| v as i64),
-                    p.assists.map(|v| v as i64),
-                ])?;
+                Self::exec_recorded_match_player_row(
+                    &mut ins,
+                    &rec.match_id,
+                    &self_puuid,
+                    rec.self_team,
+                    rec.is_ffa,
+                    p,
+                )?;
             }
         }
         tx.commit()?;
@@ -2015,22 +1960,6 @@ impl Storage {
             .conn
             .query_row("SELECT COUNT(*) FROM chat_messages", [], |r| r.get(0))?;
         Ok(count.max(0) as usize)
-    }
-
-    /// Delete all synthetic dev-mock rows matching `prefix` while leaving real Riot data intact.
-    pub fn clear_dev_mock_rows(&mut self, prefix: &str) -> Result<usize> {
-        let like = format!("{prefix}%");
-        let tx = self.conn.transaction()?;
-        let mut removed = 0usize;
-        removed += tx.execute("DELETE FROM chat_messages WHERE id LIKE ?1", params![like])?;
-        removed += tx.execute(
-            "DELETE FROM recorded_matches WHERE match_id LIKE ?1",
-            params![like],
-        )?;
-        removed += tx.execute("DELETE FROM dodge_list WHERE puuid LIKE ?1", params![like])?;
-        removed += tx.execute("DELETE FROM players WHERE puuid LIKE ?1", params![like])?;
-        tx.commit()?;
-        Ok(removed)
     }
 
     /// Query archived chat messages with FTS5 full-text search, channel/sender/date/match filters,

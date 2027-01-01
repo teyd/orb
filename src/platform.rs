@@ -161,25 +161,24 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
     }
 }
 
-/// Encrypt bytes using Windows DPAPI (`CryptProtectData`) bound to the current Windows user.
-pub fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::LocalFree;
-        use windows_sys::Win32::Security::Cryptography::{
-            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
-        };
+#[cfg(windows)]
+fn dpapi_transform(input: &[u8], protect: bool) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+    };
 
-        let in_blob = CRYPT_INTEGER_BLOB {
-            cbData: plain.len() as u32,
-            pbData: plain.as_ptr() as *mut u8,
-        };
-        let mut out_blob = CRYPT_INTEGER_BLOB {
-            cbData: 0,
-            pbData: std::ptr::null_mut(),
-        };
-        // SAFETY: Valid input slice; output buffer allocated by DPAPI is copied and freed with LocalFree.
-        let ok = unsafe {
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: input.len() as u32,
+        pbData: input.as_ptr() as *mut u8,
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    // SAFETY: Valid input slice; output buffer allocated by DPAPI is copied and freed with LocalFree.
+    let ok = unsafe {
+        if protect {
             CryptProtectData(
                 &in_blob,
                 std::ptr::null(),
@@ -189,17 +188,39 @@ pub fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
                 CRYPTPROTECT_UI_FORBIDDEN,
                 &mut out_blob,
             )
-        };
-        if ok == 0 || out_blob.pbData.is_null() {
-            return Err("DPAPI CryptProtectData failed".to_string());
+        } else {
+            CryptUnprotectData(
+                &in_blob,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
         }
-        let encrypted = unsafe {
-            let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
-            let vec = slice.to_vec();
-            LocalFree(out_blob.pbData as _);
-            vec
-        };
-        Ok(encrypted)
+    };
+    if ok == 0 || out_blob.pbData.is_null() {
+        return Err(if protect {
+            "DPAPI CryptProtectData failed"
+        } else {
+            "DPAPI CryptUnprotectData failed"
+        }
+        .to_string());
+    }
+    Ok(unsafe {
+        let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
+        let vec = slice.to_vec();
+        LocalFree(out_blob.pbData as _);
+        vec
+    })
+}
+
+/// Encrypt bytes using Windows DPAPI (`CryptProtectData`) bound to the current Windows user.
+pub fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
+    #[cfg(windows)]
+    {
+        dpapi_transform(plain, true)
     }
     #[cfg(not(windows))]
     {
@@ -211,45 +232,64 @@ pub fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
 pub fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::LocalFree;
-        use windows_sys::Win32::Security::Cryptography::{
-            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData,
-        };
-
-        let in_blob = CRYPT_INTEGER_BLOB {
-            cbData: cipher.len() as u32,
-            pbData: cipher.as_ptr() as *mut u8,
-        };
-        let mut out_blob = CRYPT_INTEGER_BLOB {
-            cbData: 0,
-            pbData: std::ptr::null_mut(),
-        };
-        // SAFETY: Valid input slice; output buffer allocated by DPAPI is copied and freed with LocalFree.
-        let ok = unsafe {
-            CryptUnprotectData(
-                &in_blob,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out_blob,
-            )
-        };
-        if ok == 0 || out_blob.pbData.is_null() {
-            return Err("DPAPI CryptUnprotectData failed".to_string());
-        }
-        let decrypted = unsafe {
-            let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
-            let vec = slice.to_vec();
-            LocalFree(out_blob.pbData as _);
-            vec
-        };
-        Ok(decrypted)
+        dpapi_transform(cipher, false)
     }
     #[cfg(not(windows))]
     {
         Ok(cipher.to_vec())
+    }
+}
+
+#[cfg(windows)]
+fn visit_matching_processes(
+    exe_names: &[&str],
+    mut on_match: impl FnMut(u32) -> std::ops::ControlFlow<()>,
+) {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    #[inline]
+    fn utf16_eq_ascii_ignore_case(wide: &[u16], ascii: &str) -> bool {
+        let bytes = ascii.as_bytes();
+        wide.len() == bytes.len()
+            && wide
+                .iter()
+                .zip(bytes.iter())
+                .all(|(&w, &b)| w <= 0x7F && (w as u8).eq_ignore_ascii_case(&b))
+    }
+
+    // SAFETY: Standard Win32 ToolHelp process enumeration; snapshot handle is always closed.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let wide = &entry.szExeFile[..len];
+                if exe_names
+                    .iter()
+                    .any(|&name| utf16_eq_ascii_ignore_case(wide, name))
+                    && on_match(entry.th32ProcessID).is_break()
+                {
+                    break;
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
     }
 }
 
@@ -258,65 +298,18 @@ pub fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
 pub fn is_any_process_running(exe_names: &[&str]) -> bool {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-            TH32CS_SNAPPROCESS,
-        };
-
-        #[inline]
-        fn utf16_eq_ascii_ignore_case(wide: &[u16], ascii: &str) -> bool {
-            let bytes = ascii.as_bytes();
-            if wide.len() != bytes.len() {
-                return false;
-            }
-            wide.iter()
-                .zip(bytes.iter())
-                .all(|(&w, &b)| w <= 0x7F && (w as u8).eq_ignore_ascii_case(&b))
-        }
-
-        // SAFETY: Standard Win32 ToolHelp process enumeration; snapshot handle is always closed.
-        unsafe {
-            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-            if snap == INVALID_HANDLE_VALUE {
-                return false;
-            }
-            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-            let mut found = false;
-            if Process32FirstW(snap, &mut entry) != 0 {
-                loop {
-                    let len = entry
-                        .szExeFile
-                        .iter()
-                        .position(|&c| c == 0)
-                        .unwrap_or(entry.szExeFile.len());
-                    let wide = &entry.szExeFile[..len];
-                    if exe_names
-                        .iter()
-                        .any(|&name| utf16_eq_ascii_ignore_case(wide, name))
-                    {
-                        found = true;
-                        break;
-                    }
-                    if Process32NextW(snap, &mut entry) == 0 {
-                        break;
-                    }
-                }
-            }
-            CloseHandle(snap);
-            found
-        }
+        let mut found = false;
+        visit_matching_processes(exe_names, |_| {
+            found = true;
+            std::ops::ControlFlow::Break(())
+        });
+        found
     }
     #[cfg(not(windows))]
     {
         let _ = exe_names;
         false
     }
-}
-
-pub fn is_process_running(exe_name: &str) -> bool {
-    is_any_process_running(&[exe_name])
 }
 
 pub fn is_valorant_running() -> bool {
@@ -334,13 +327,7 @@ pub fn riot_private_settings_path() -> std::path::PathBuf {
 }
 
 pub fn riot_lockfile_path() -> std::path::PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    base.join("Riot Games")
-        .join("Riot Client")
-        .join("Config")
-        .join("lockfile")
+    crate::riot::local::LockfileData::default_path()
 }
 
 const RIOT_CLIENT_PROCS: &[&str] = &[
@@ -471,57 +458,20 @@ pub fn resolve_riot_client_exe() -> std::path::PathBuf {
 pub fn terminate_processes_native(exe_names: &[&str]) {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-            TH32CS_SNAPPROCESS,
-        };
+        use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::{
             OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
             WaitForSingleObject,
         };
 
-        #[inline]
-        fn utf16_eq_ascii_ignore_case(wide: &[u16], ascii: &str) -> bool {
-            let bytes = ascii.as_bytes();
-            if wide.len() != bytes.len() {
-                return false;
-            }
-            wide.iter()
-                .zip(bytes.iter())
-                .all(|(&w, &b)| w <= 0x7F && (w as u8).eq_ignore_ascii_case(&b))
-        }
+        let mut pids = Vec::new();
+        visit_matching_processes(exe_names, |pid| {
+            pids.push(pid);
+            std::ops::ControlFlow::Continue(())
+        });
 
-        // SAFETY: Standard Win32 ToolHelp enumeration and process termination; all handles closed.
+        // SAFETY: Standard Win32 process termination; all opened handles are closed.
         unsafe {
-            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-            if snap == INVALID_HANDLE_VALUE {
-                return;
-            }
-            let mut pids = Vec::new();
-            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-            if Process32FirstW(snap, &mut entry) != 0 {
-                loop {
-                    let len = entry
-                        .szExeFile
-                        .iter()
-                        .position(|&c| c == 0)
-                        .unwrap_or(entry.szExeFile.len());
-                    let wide = &entry.szExeFile[..len];
-                    if exe_names
-                        .iter()
-                        .any(|&name| utf16_eq_ascii_ignore_case(wide, name))
-                    {
-                        pids.push(entry.th32ProcessID);
-                    }
-                    if Process32NextW(snap, &mut entry) == 0 {
-                        break;
-                    }
-                }
-            }
-            CloseHandle(snap);
-
             let mut handles = Vec::with_capacity(pids.len());
             for pid in pids {
                 let h = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
@@ -722,16 +672,21 @@ pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8]) -> Result<(), Strin
         }
         _ => decrypted_yaml.to_vec(),
     };
-    let tmp = target.with_extension("yaml.orb.tmp");
-    std::fs::write(&tmp, &merged_bytes)
-        .map_err(|e| format!("Failed to write temporary session file: {e}"))?;
-    if std::fs::rename(&tmp, &target).is_err() {
-        std::fs::copy(&tmp, &target)
-            .map_err(|e| format!("Failed to swap RiotGamesPrivateSettings.yaml: {e}"))?;
-        let _ = std::fs::remove_file(&tmp);
-    }
+    write_yaml_atomic(&target, &merged_bytes, "swap")?;
 
     launch_riot_client()
+}
+
+fn write_yaml_atomic(target: &std::path::Path, bytes: &[u8], action: &str) -> Result<(), String> {
+    let tmp = target.with_extension("yaml.orb.tmp");
+    std::fs::write(&tmp, bytes)
+        .map_err(|e| format!("Failed to write temporary Riot Client settings: {e}"))?;
+    if std::fs::rename(&tmp, target).is_err() {
+        std::fs::copy(&tmp, target)
+            .map_err(|e| format!("Failed to {action} RiotGamesPrivateSettings.yaml: {e}"))?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(())
 }
 
 /// Close Riot Client natively, clear only the per-account auth section in
@@ -753,14 +708,7 @@ pub fn prepare_clean_riot_login() -> Result<(), String> {
             .ok()
             .and_then(|raw| strip_psl_preserving_tdid(&raw));
         if let Some(cleaned) = preserved {
-            let tmp = target.with_extension("yaml.orb.tmp");
-            std::fs::write(&tmp, cleaned.as_bytes())
-                .map_err(|e| format!("Failed to write cleaned Riot Client settings: {e}"))?;
-            if std::fs::rename(&tmp, &target).is_err() {
-                std::fs::copy(&tmp, &target)
-                    .map_err(|e| format!("Failed to update RiotGamesPrivateSettings.yaml: {e}"))?;
-                let _ = std::fs::remove_file(&tmp);
-            }
+            write_yaml_atomic(&target, cleaned.as_bytes(), "update")?;
         } else {
             std::fs::remove_file(&target)
                 .map_err(|e| format!("Failed to clear local Riot Client session: {e}"))?;
