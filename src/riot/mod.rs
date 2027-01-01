@@ -234,6 +234,10 @@ fn read_only_rejection_event(cmd: RiotCommand) -> Option<RiotEvent> {
             tag_line,
             result: Err(READ_ONLY_COMMAND_MESSAGE.to_string()),
         }),
+        RiotCommand::UnblockPlayer { puuid, .. } => Some(RiotEvent::UnblockFinished {
+            puuid,
+            result: Err(READ_ONLY_COMMAND_MESSAGE.to_string()),
+        }),
         RiotCommand::SetRosterBlock { puuid, blocked, .. } => {
             Some(RiotEvent::RosterBlockFinished {
                 puuid,
@@ -353,6 +357,10 @@ pub enum RiotEvent {
     RosterBlockFinished {
         puuid: String,
         blocked: bool,
+        result: Result<(), String>,
+    },
+    UnblockFinished {
+        puuid: String,
         result: Result<(), String>,
     },
     BlocklistFailed,
@@ -2078,7 +2086,10 @@ async fn run_service_loop(
                                         push_event(
                                             &events_c,
                                             &waker_c,
-                                            RiotEvent::StatusMessage("Player unblocked".into()),
+                                            RiotEvent::UnblockFinished {
+                                                puuid: puuid.clone(),
+                                                result: Ok(()),
+                                            },
                                         );
                                         let event = load_blocklist_event(&local, &cap_c).await;
                                         push_event(&events_c, &waker_c, event);
@@ -2086,9 +2097,24 @@ async fn run_service_loop(
                                     Err(_) => push_event(
                                         &events_c,
                                         &waker_c,
-                                        RiotEvent::StatusMessage("Failed to unblock player".into()),
+                                        RiotEvent::UnblockFinished {
+                                            puuid: puuid.clone(),
+                                            result: Err("Failed to unblock player".into()),
+                                        },
                                     ),
                                 }
+                            } else {
+                                push_event(
+                                    &events_c,
+                                    &waker_c,
+                                    RiotEvent::UnblockFinished {
+                                        puuid: puuid.clone(),
+                                        result: Err(
+                                            "Connect to Riot Client to change your blocklist."
+                                                .into(),
+                                        ),
+                                    },
+                                );
                             }
                         });
                     }

@@ -560,6 +560,9 @@ fn view_party_card(s: &AppState, k: &Kit, m: DensityMetrics) -> Option<El> {
                                 crate::models::PartyAccessibility::Closed
                             };
                             if let Some(p) = &mut s.party {
+                                if s.optimistic_party_accessibility.is_none() {
+                                    s.optimistic_party_accessibility = p.accessibility;
+                                }
                                 p.accessibility = Some(next);
                             }
                             if !s.is_fixture_scene

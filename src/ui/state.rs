@@ -229,6 +229,10 @@ pub struct AppState {
     pub block_input: TextEdit,
     pub block_pending: bool,
     pub roster_block: Option<RosterBlock>,
+    pub optimistic_unblocks: HashMap<String, (usize, crate::models::BlockedPlayer)>,
+    pub optimistic_roster_block: Option<(String, Option<(usize, crate::models::BlockedPlayer)>)>,
+    pub optimistic_friend_requests: HashMap<String, (usize, crate::models::FriendRequest)>,
+    pub optimistic_party_accessibility: Option<crate::models::PartyAccessibility>,
     pub block_search: TextEdit,
     pub saved_accounts: Vec<SavedAccount>,
     pub valorant_running: bool,
@@ -415,6 +419,10 @@ impl AppState {
             block_input: TextEdit::default(),
             block_pending: false,
             roster_block: None,
+            optimistic_unblocks: HashMap::new(),
+            optimistic_roster_block: None,
+            optimistic_friend_requests: HashMap::new(),
+            optimistic_party_accessibility: None,
             block_search: TextEdit::default(),
             saved_accounts: Vec::new(),
             valorant_running: false,
@@ -707,6 +715,11 @@ impl AppState {
             return;
         }
         self.friend_request_pending_pids.insert(req.pid.clone());
+        if let Some(pos) = self.friend_requests.iter().position(|r| r.pid == req.pid) {
+            let removed = self.friend_requests.remove(pos);
+            self.optimistic_friend_requests
+                .insert(req.pid.clone(), (pos, removed));
+        }
         if let Some(tx) = &self.cmd_tx {
             let _ = tx.send(RiotCommand::AcceptFriendRequest {
                 pid: req.pid.clone(),
@@ -725,6 +738,11 @@ impl AppState {
             return;
         }
         self.friend_request_pending_pids.insert(pid.to_string());
+        if let Some(pos) = self.friend_requests.iter().position(|r| r.pid == pid) {
+            let removed = self.friend_requests.remove(pos);
+            self.optimistic_friend_requests
+                .insert(pid.to_string(), (pos, removed));
+        }
         if let Some(tx) = &self.cmd_tx {
             let _ = tx.send(RiotCommand::DeleteFriendRequest {
                 pid: pid.to_string(),
@@ -751,6 +769,7 @@ impl AppState {
         self.party_busy = false;
         self.party_invited_puuids.clear();
         self.party_inviting_puuids.clear();
+        self.optimistic_party_accessibility = None;
     }
 
     pub fn request_party(&mut self) {
@@ -1576,6 +1595,34 @@ impl AppState {
             .is_ok()
         }) {
             action.pending = true;
+            if blocked {
+                let (game_name, tag_line) = self
+                    .find_roster_player(puuid)
+                    .and_then(|p| p.record.as_ref())
+                    .map(|r| (r.game_name.clone(), r.tag_line.clone()))
+                    .unwrap_or_default();
+                self.optimistic_roster_block = Some((puuid.to_ascii_lowercase(), None));
+                if !self
+                    .blocked_players
+                    .iter()
+                    .any(|p| p.puuid.eq_ignore_ascii_case(puuid))
+                {
+                    self.blocked_players.push(crate::models::BlockedPlayer {
+                        puuid: puuid.to_string(),
+                        pid: String::new(),
+                        game_name,
+                        tag_line,
+                    });
+                }
+            } else if let Some(pos) = self
+                .blocked_players
+                .iter()
+                .position(|p| p.puuid.eq_ignore_ascii_case(puuid))
+            {
+                let removed = self.blocked_players.remove(pos);
+                self.optimistic_roster_block =
+                    Some((puuid.to_ascii_lowercase(), Some((pos, removed))));
+            }
         } else {
             self.roster_block = None;
             self.toast_message = Some("Connect to Riot Client to change your blocklist.".into());
@@ -1628,8 +1675,31 @@ impl AppState {
         if !self.settings.blocklist_enabled {
             return;
         }
+        let key = puuid.to_ascii_lowercase();
+        if self.optimistic_unblocks.contains_key(&key) {
+            return;
+        }
+        if let Some(pos) = self
+            .blocked_players
+            .iter()
+            .position(|p| p.puuid.eq_ignore_ascii_case(&puuid))
+        {
+            let removed = self.blocked_players.remove(pos);
+            self.optimistic_unblocks.insert(key.clone(), (pos, removed));
+        }
         if let Some(tx) = &self.cmd_tx {
-            let _ = tx.send(RiotCommand::UnblockPlayer { puuid, pid });
+            if tx.send(RiotCommand::UnblockPlayer { puuid, pid }).is_err() {
+                if let Some((pos, prev)) = self.optimistic_unblocks.remove(&key) {
+                    let at = pos.min(self.blocked_players.len());
+                    self.blocked_players.insert(at, prev);
+                }
+                self.toast_message =
+                    Some("Connect to Riot Client to change your blocklist.".into());
+            }
+        } else if let Some((pos, prev)) = self.optimistic_unblocks.remove(&key) {
+            let at = pos.min(self.blocked_players.len());
+            self.blocked_players.insert(at, prev);
+            self.toast_message = Some("Connect to Riot Client to change your blocklist.".into());
         }
     }
 
@@ -2383,6 +2453,7 @@ impl AppState {
         self.friend_request_error = None;
         self.friend_request_pending_pids.clear();
         self.friend_request_sending = false;
+        self.optimistic_friend_requests.clear();
     }
 
     fn clear_blocklist_state(&mut self) {
@@ -2390,6 +2461,8 @@ impl AppState {
         self.roster_block = None;
         self.blocked_players.clear();
         self.block_pending = false;
+        self.optimistic_unblocks.clear();
+        self.optimistic_roster_block = None;
         self.block_input = TextEdit::default();
         self.blocklist_status = FriendsStatus::Idle;
         self.block_search = TextEdit::default();
@@ -3006,6 +3079,7 @@ impl AppState {
                 | RiotEvent::BlocklistStopped
                 | RiotEvent::BlocklistUnavailable
                 | RiotEvent::BlocklistFailed
+                | RiotEvent::UnblockFinished { .. }
                     if !self.settings.blocklist_enabled =>
                 {
                     continue;
@@ -3161,6 +3235,7 @@ impl AppState {
                         continue;
                     }
                     self.roster_block = None;
+                    let optimistic = self.optimistic_roster_block.take();
                     self.toast_shown_at = None;
                     self.toast_message = Some(match result {
                         Ok(()) => {
@@ -3171,7 +3246,45 @@ impl AppState {
                                 "Player unblocked".into()
                             }
                         }
-                        Err(message) => message,
+                        Err(message) => {
+                            if let Some((opt_key, prev)) = optimistic
+                                && opt_key.eq_ignore_ascii_case(&puuid)
+                            {
+                                if blocked {
+                                    self.blocked_players
+                                        .retain(|p| !p.puuid.eq_ignore_ascii_case(&puuid));
+                                } else if let Some((pos, restored)) = prev
+                                    && !self
+                                        .blocked_players
+                                        .iter()
+                                        .any(|p| p.puuid.eq_ignore_ascii_case(&restored.puuid))
+                                {
+                                    let at = pos.min(self.blocked_players.len());
+                                    self.blocked_players.insert(at, restored);
+                                }
+                            }
+                            message
+                        }
+                    });
+                }
+                RiotEvent::UnblockFinished { puuid, result } => {
+                    let key = puuid.to_ascii_lowercase();
+                    let prev = self.optimistic_unblocks.remove(&key);
+                    self.toast_shown_at = None;
+                    self.toast_message = Some(match result {
+                        Ok(()) => "Player unblocked".into(),
+                        Err(message) => {
+                            if let Some((pos, restored)) = prev
+                                && !self
+                                    .blocked_players
+                                    .iter()
+                                    .any(|p| p.puuid.eq_ignore_ascii_case(&restored.puuid))
+                            {
+                                let at = pos.min(self.blocked_players.len());
+                                self.blocked_players.insert(at, restored);
+                            }
+                            message
+                        }
                     });
                 }
                 RiotEvent::BlocklistLoaded(list) => {
@@ -3320,6 +3433,14 @@ impl AppState {
                 } => {
                     if let Some(p) = pid {
                         self.friend_request_pending_pids.remove(&p);
+                        let prev = self.optimistic_friend_requests.remove(&p);
+                        if !ok
+                            && let Some((pos, restored)) = prev
+                            && !self.friend_requests.iter().any(|r| r.pid == restored.pid)
+                        {
+                            let at = pos.min(self.friend_requests.len());
+                            self.friend_requests.insert(at, restored);
+                        }
                     } else {
                         self.friend_request_sending = false;
                         if ok {
@@ -3365,6 +3486,7 @@ impl AppState {
                         self.party_loading = false;
                         self.party_busy = false;
                         self.party_error = None;
+                        self.optimistic_party_accessibility = None;
                         self.party_join_confirm_leave = false;
                         if self.party_join_open && self.party.is_some() {
                             self.party_join_input = TextEdit::default();
@@ -3376,6 +3498,11 @@ impl AppState {
                     if !self.party_available() {
                         self.clear_party_state();
                         continue;
+                    }
+                    if let Some(prev) = self.optimistic_party_accessibility.take()
+                        && let Some(party) = &mut self.party
+                    {
+                        party.accessibility = Some(prev);
                     }
                     self.party_loading = false;
                     self.party_busy = false;
@@ -5546,6 +5673,82 @@ mod whisper_tests {
         s.settings.bulk_open_ignore_party = false;
         assert!(!s.is_excluded_from_bulk_open(&me, Some("party-a")));
         assert!(!s.is_excluded_from_bulk_open(&duo, Some("party-a")));
+    }
+
+    #[test]
+    fn optimistic_unblock_and_friend_request_and_party_rollback_on_failure() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut s = AppState::from_settings(AppSettings::default(), String::new());
+        s.cmd_tx = Some(tx);
+        s.events = Some(Arc::clone(&events));
+        s.phase = GamePhase::Menu;
+        s.valorant_active = true;
+
+        // 1. Optimistic unblock + rollback on failure
+        s.blocked_players = vec![crate::models::BlockedPlayer {
+            puuid: "blk-1".into(),
+            pid: "blk-1@eu1.pvp.net".into(),
+            game_name: "Troll".into(),
+            tag_line: "EUW".into(),
+        }];
+        s.unblock_player("blk-1".into(), "blk-1@eu1.pvp.net".into());
+        assert!(s.blocked_players.is_empty());
+        assert!(rx.try_recv().is_ok());
+
+        events.lock().unwrap().push(RiotEvent::UnblockFinished {
+            puuid: "blk-1".into(),
+            result: Err("Failed to unblock player".into()),
+        });
+        s.drain_riot_events();
+        assert_eq!(s.blocked_players.len(), 1);
+        assert_eq!(s.blocked_players[0].puuid, "blk-1");
+
+        // 2. Optimistic friend request delete + rollback on failure
+        let req = crate::models::FriendRequest {
+            pid: "req-1@eu1.pvp.net".into(),
+            puuid: "req-1".into(),
+            game_name: "Duo".into(),
+            tag_line: "EUW".into(),
+            direction: crate::models::FriendRequestDirection::Incoming,
+        };
+        s.friend_requests = vec![req];
+        s.delete_friend_request("req-1@eu1.pvp.net");
+        assert!(s.friend_requests.is_empty());
+        assert!(rx.try_recv().is_ok());
+
+        events
+            .lock()
+            .unwrap()
+            .push(RiotEvent::FriendRequestMutationDone {
+                pid: Some("req-1@eu1.pvp.net".into()),
+                ok: false,
+                accepted: false,
+                error: Some("HTTP 503".into()),
+            });
+        s.drain_riot_events();
+        assert_eq!(s.friend_requests.len(), 1);
+        assert_eq!(s.friend_requests[0].pid, "req-1@eu1.pvp.net");
+
+        // 3. Optimistic party accessibility flip + rollback on PartyFailed
+        s.party = Some(crate::models::PartyState {
+            party_id: "party-1".into(),
+            accessibility: Some(crate::models::PartyAccessibility::Open),
+            queue_id: "competitive".into(),
+            max_size: Some(5),
+            can_manage: true,
+            invite_code: None,
+            members: Vec::new(),
+        });
+        s.optimistic_party_accessibility = Some(crate::models::PartyAccessibility::Closed);
+        events.lock().unwrap().push(RiotEvent::PartyFailed {
+            error: "HTTP 500".into(),
+        });
+        s.drain_riot_events();
+        assert_eq!(
+            s.party.as_ref().unwrap().accessibility,
+            Some(crate::models::PartyAccessibility::Closed)
+        );
     }
 
     #[test]

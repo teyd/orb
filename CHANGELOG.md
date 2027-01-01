@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Add optimistic UI updates with automatic rollback on failure for Unblock, Live Match Block/Unblock, Friend Requests (accept/decline/cancel), and Party Open/Closed toggles.
+
 - Treat HTTP 404 when loading whisper history for a new conversation as an empty chat instead of a load error.
 
 - Exclude the currently active live match from the `Seen` column so first-time players in a fresh lobby show `—` instead of `1×`.
