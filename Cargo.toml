@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/orb-setup"]
+members = [".", "crates/orb-setup", "crates/orb-pack"]
 default-members = ["."]
 
 [package]
@@ -104,8 +104,8 @@ opt-level = 0
 
 [profile.release]
 opt-level = "z"
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 2
 panic = "abort"
 strip = "symbols"
 

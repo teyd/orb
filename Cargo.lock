@@ -877,6 +877,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "orb-pack"
+version = "0.9.8"
+dependencies = [
+ "rune-update",
+]
+
+[[package]]
 name = "orb-setup"
 version = "0.9.8"
 dependencies = [

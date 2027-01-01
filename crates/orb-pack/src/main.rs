@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let [stub_exe, app_exe, bundle, output, scratch] = args.as_slice() else {
         return Err(
-            "usage: windows_setup orb-setup.exe orb.exe archive.tar.zst OrbSetup.exe scratch\n       windows_setup --verify-manifest latest.json <version>"
+            "usage: orb-pack orb-setup.exe orb.exe archive.tar.zst OrbSetup.exe scratch\n       orb-pack --verify-manifest latest.json <version>"
                 .into(),
         );
     };
@@ -66,6 +66,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn verify_manifest(path: &Path, expected_version: &str) -> Result<(), Box<dyn std::error::Error>> {
     let body = fs::read_to_string(path)?;
+    verify_manifest_body(&body, expected_version)
+}
+
+fn verify_manifest_body(
+    body: &str,
+    expected_version: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let feed =
         StaticJsonFeed::new("https://github.com/teyd/orb/releases/latest/download/latest.json");
     let transport = NoopTransport;
@@ -84,7 +91,7 @@ fn verify_manifest(path: &Path, expected_version: &str) -> Result<(), Box<dyn st
         preferred_targets: &[],
         cache: None,
     };
-    match feed.parse_body(&body, &ctx, false)? {
+    match feed.parse_body(body, &ctx, false)? {
         FeedOutcome::Available(cand) => {
             if cand.offer.version != expected_version {
                 return Err(format!(
@@ -102,5 +109,38 @@ fn verify_manifest(path: &Path, expected_version: &str) -> Result<(), Box<dyn st
             Ok(())
         }
         other => Err(format!("expected Available outcome, got {other:?}").into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verifies_valid_schema_v1_manifest_and_rejects_version_mismatch() {
+        let sha = "a".repeat(64);
+        let body = format!(
+            r#"{{
+  "schema": 1,
+  "app": "Orb",
+  "artifact": "orb",
+  "channel": "stable",
+  "sequence": 9008,
+  "release": {{
+    "version": "0.9.8",
+    "rollout_percent": 100,
+    "required": false,
+    "targets": {{
+      "windows-x86_64": {{
+        "url": "https://github.com/teyd/orb/releases/download/v0.9.8/orb-0.9.8-windows-x64.tar.zst",
+        "sha256": "{sha}",
+        "size": 14168195
+      }}
+    }}
+  }}
+}}"#
+        );
+        verify_manifest_body(&body, "0.9.8").expect("valid manifest should pass");
+        assert!(verify_manifest_body(&body, "0.9.9").is_err());
     }
 }
