@@ -3053,8 +3053,17 @@ async fn run_service_loop(
                     let waker_c = waker.clone();
                     let pending_c = Arc::clone(&pending_update_info);
                     tokio::spawn(async move {
+                        let already_staged = pending_c
+                            .lock()
+                            .ok()
+                            .is_some_and(|g| g.as_ref().is_some_and(|p| p.is_staged()));
+                        if already_staged {
+                            return;
+                        }
                         let (state, info) = crate::updater::check_for_updates(&http).await;
-                        if let Ok(mut guard) = pending_c.lock() {
+                        if let Ok(mut guard) = pending_c.lock()
+                            && !guard.as_ref().is_some_and(|p| p.is_staged())
+                        {
                             *guard = info;
                         }
                         if matches!(

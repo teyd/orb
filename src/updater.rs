@@ -62,7 +62,14 @@ impl UpdateState {
 #[derive(Clone)]
 pub struct PendingUpdate {
     pub version: String,
+    pub already_installed: bool,
     platform: Arc<dyn Platform>,
+}
+
+impl PendingUpdate {
+    pub fn is_staged(&self) -> bool {
+        self.already_installed || self.platform.has_staged()
+    }
 }
 
 /// Local data directory for `rune-update` state, staging, and apply handoff.
@@ -73,18 +80,25 @@ pub fn updater_data_dir() -> PathBuf {
     base.join(crate::runtime::data_dir_name()).join("updates")
 }
 
-fn build_platform() -> Option<Arc<dyn Platform>> {
-    let exe = std::env::current_exe().ok()?;
-    let trust = TrustPolicy {
-        signature_mode: SignatureMode::WhenPresent,
-        ..Default::default()
-    };
-    let config = UpdaterConfig::new("Orb", env!("CARGO_PKG_VERSION"))
-        .with_updates_dir(updater_data_dir())
-        .with_user_agent(format!("Orb/{}", env!("CARGO_PKG_VERSION")))
-        .with_trust(trust);
-    let feed = Arc::new(GitHubReleasesFeed::latest_download("teyd", "orb"));
-    PlatformBuilder::new(exe, config).feed(feed).build()
+/// Reuse one persistent `rune-update` platform instance for the process lifetime so background
+/// checks never discard an already-staged bundle held in memory.
+fn shared_platform() -> Option<Arc<dyn Platform>> {
+    static PLATFORM: std::sync::OnceLock<Option<Arc<dyn Platform>>> = std::sync::OnceLock::new();
+    PLATFORM
+        .get_or_init(|| {
+            let exe = std::env::current_exe().ok()?;
+            let trust = TrustPolicy {
+                signature_mode: SignatureMode::WhenPresent,
+                ..Default::default()
+            };
+            let config = UpdaterConfig::new("Orb", env!("CARGO_PKG_VERSION"))
+                .with_updates_dir(updater_data_dir())
+                .with_user_agent(format!("Orb/{}", env!("CARGO_PKG_VERSION")))
+                .with_trust(trust);
+            let feed = Arc::new(GitHubReleasesFeed::latest_download("teyd", "orb"));
+            PlatformBuilder::new(exe, config).feed(feed).build()
+        })
+        .clone()
 }
 
 #[derive(Deserialize)]
@@ -213,13 +227,17 @@ pub async fn check_for_updates(http: &reqwest::Client) -> (UpdateState, Option<P
         );
     }
     let native_res = tokio::task::spawn_blocking(|| {
-        let platform = build_platform()?;
+        let platform = shared_platform()?;
         match platform.check() {
             Ok(Some(rune_update::machine::Target::Installed(version))) => Some((
                 UpdateState::ReadyToRestart {
                     version: version.clone(),
                 },
-                Some(PendingUpdate { version, platform }),
+                Some(PendingUpdate {
+                    version,
+                    already_installed: true,
+                    platform,
+                }),
             )),
             Ok(Some(rune_update::machine::Target::Restart(version))) => {
                 if platform.has_staged() {
@@ -227,7 +245,11 @@ pub async fn check_for_updates(http: &reqwest::Client) -> (UpdateState, Option<P
                         UpdateState::ReadyToRestart {
                             version: version.clone(),
                         },
-                        Some(PendingUpdate { version, platform }),
+                        Some(PendingUpdate {
+                            version,
+                            already_installed: false,
+                            platform,
+                        }),
                     ))
                 } else {
                     Some((
@@ -235,7 +257,11 @@ pub async fn check_for_updates(http: &reqwest::Client) -> (UpdateState, Option<P
                             version: version.clone(),
                             installed: true,
                         },
-                        Some(PendingUpdate { version, platform }),
+                        Some(PendingUpdate {
+                            version,
+                            already_installed: false,
+                            platform,
+                        }),
                     ))
                 }
             }
@@ -295,6 +321,20 @@ pub fn apply_update_and_restart_blocking(info: Option<&PendingUpdate>) -> Result
     let Some(info) = info else {
         return Err("No downloaded update is ready to install.".to_string());
     };
+    if info.already_installed {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Failed to locate Orb executable for restart: {e}"))?;
+        std::process::Command::new(exe)
+            .spawn()
+            .map_err(|e| format!("Failed to relaunch Orb: {e}"))?;
+        std::process::exit(0);
+    }
+    if !info.platform.has_staged() {
+        let noop = |_: rune_update::platform::StageStep, _: u64, _: u64| {};
+        info.platform
+            .stage(&noop)
+            .map_err(|e| format!("Failed to prepare update before restart: {e}"))?;
+    }
     info.platform
         .install()
         .map_err(|e| format!("Failed to apply update: {e}"))?;

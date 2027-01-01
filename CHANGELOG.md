@@ -11,6 +11,10 @@
 - **Human-Language Search v3 & unified `Understood:` live preview:** Support symbolic operators (`>30% hs`, `>=25 kills`, `<10 deaths`), ranges (`15-25 kills`, `positive/negative rr`), calendar-aware dates (`today`, `yesterday`, `this week`, `last weekend`, `this month`), `OR` coalescing (`Ascent or Bind`), worst-metric sorts (`worst kd`, `lowest rr`), conversational filler stripping, removable live chips, and 1-click zero-result recovery (`Ignore "..."` / `Drop "..."`) across Match History and Chat Archive.
 - **Search bar keyboard & focus polish:** Preserve text input focus when pressing `Enter` or `Apply`, support `Space`/`Enter` on suggestion chips, and align committed filter chips with live preview chips.
 
+### fixes
+
+- **In-app auto-updater staging state:** Reuse a single `rune-update` platform instance across update checks, prevent background checks from clearing an already-staged update, and handle already-installed restarts without triggering `No staged update ready to install.`.
+
 ## Orb 0.9.6
 
 ### improvements
