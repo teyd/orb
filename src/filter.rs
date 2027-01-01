@@ -705,6 +705,151 @@ pub struct HistoryDomains {
     pub accounts: std::collections::BTreeSet<String>,
     pub maps: std::collections::BTreeSet<String>,
     pub queues: std::collections::BTreeSet<String>,
+    pub map_counts: std::collections::BTreeMap<String, usize>,
+    pub queue_counts: std::collections::BTreeMap<String, usize>,
+    pub agent_counts: std::collections::BTreeMap<String, usize>,
+    pub server_counts: std::collections::BTreeMap<String, usize>,
+    pub account_counts: std::collections::BTreeMap<String, usize>,
+    /// `[wins, losses, draws]`
+    pub outcome_counts: [usize; 3],
+    pub total_matches: usize,
+}
+
+pub struct HistoryDomainBucket<'a> {
+    pub server: &'a str,
+    pub account: &'a str,
+    pub map_id: &'a str,
+    pub queue_id: &'a str,
+    pub agent_id: &'a str,
+    pub outcome: &'a str,
+    pub count: usize,
+}
+
+impl HistoryDomains {
+    pub fn record_bucket(&mut self, b: HistoryDomainBucket<'_>) {
+        if b.count == 0 {
+            return;
+        }
+        self.total_matches += b.count;
+        let server = b.server.trim();
+        if !server.is_empty() {
+            self.servers.insert(server.to_string());
+            *self
+                .server_counts
+                .entry(server.to_ascii_lowercase())
+                .or_insert(0) += b.count;
+        }
+        let account = b.account.trim();
+        if !account.is_empty() {
+            self.accounts.insert(account.to_string());
+            *self
+                .account_counts
+                .entry(account.to_ascii_lowercase())
+                .or_insert(0) += b.count;
+        }
+        let map_id = b.map_id.trim();
+        if !map_id.is_empty() {
+            self.maps.insert(map_id.to_string());
+            *self
+                .map_counts
+                .entry(map_id.to_ascii_lowercase())
+                .or_insert(0) += b.count;
+        }
+        let queue_id = b.queue_id.trim();
+        if !queue_id.is_empty() {
+            self.queues.insert(queue_id.to_string());
+            *self
+                .queue_counts
+                .entry(queue_id.to_ascii_lowercase())
+                .or_insert(0) += b.count;
+        }
+        let agent_id = b.agent_id.trim();
+        if !agent_id.is_empty() {
+            *self
+                .agent_counts
+                .entry(agent_id.to_ascii_lowercase())
+                .or_insert(0) += b.count;
+        }
+        match b.outcome.trim().to_ascii_lowercase().as_str() {
+            "win" => self.outcome_counts[0] += b.count,
+            "loss" => self.outcome_counts[1] += b.count,
+            "draw" => self.outcome_counts[2] += b.count,
+            _ => {}
+        }
+    }
+
+    pub fn from_matches(matches: &[RecordedMatch]) -> Self {
+        let mut out = Self::default();
+        for m in matches {
+            out.record_bucket(HistoryDomainBucket {
+                server: &m.server_label,
+                account: &m.self_riot_id,
+                map_id: &m.map_id,
+                queue_id: &m.queue_id,
+                agent_id: &m.self_agent_id,
+                outcome: m.outcome.as_db_str(),
+                count: 1,
+            });
+        }
+        out
+    }
+
+    /// Return the live recorded-match count for a single-value facet rule when available.
+    pub fn count_for_rule(&self, rule: &FilterRule) -> Option<usize> {
+        if self.total_matches == 0 {
+            return None;
+        }
+        match rule {
+            FilterRule::Map {
+                map_ids, labels, ..
+            } => {
+                let id = map_ids.first()?;
+                self.map_counts
+                    .get(&id.to_ascii_lowercase())
+                    .or_else(|| {
+                        labels
+                            .first()
+                            .and_then(|l| self.map_counts.get(&l.to_ascii_lowercase()))
+                    })
+                    .copied()
+            }
+            FilterRule::Queue { queue_ids, .. } => self
+                .queue_counts
+                .get(&queue_ids.first()?.to_ascii_lowercase())
+                .copied(),
+            FilterRule::Agent {
+                relation: AgentRelation::Me,
+                agent_ids,
+                labels,
+                ..
+            } => {
+                let id = agent_ids.first()?;
+                self.agent_counts
+                    .get(&id.to_ascii_lowercase())
+                    .or_else(|| {
+                        labels
+                            .first()
+                            .and_then(|l| self.agent_counts.get(&l.to_ascii_lowercase()))
+                    })
+                    .copied()
+            }
+            FilterRule::Outcome { outcomes, .. } => match outcomes.first()? {
+                MatchOutcome::Win => Some(self.outcome_counts[0]),
+                MatchOutcome::Loss => Some(self.outcome_counts[1]),
+                MatchOutcome::Draw => Some(self.outcome_counts[2]),
+                _ => None,
+            },
+            FilterRule::Server { servers, .. } => self
+                .server_counts
+                .get(&servers.first()?.to_ascii_lowercase())
+                .copied(),
+            FilterRule::Account { accounts, .. } => self
+                .account_counts
+                .get(&accounts.first()?.to_ascii_lowercase())
+                .copied(),
+            _ => None,
+        }
+    }
 }
 
 /// Probe the last few conditions, newest first. Only suggest a removal proven to restore results.
@@ -1404,6 +1549,65 @@ fn coalesce_parsed_rules(input: Vec<FilterRule>) -> Vec<FilterRule> {
                     }
                 } else {
                     out.push(FilterRule::Outcome { op, outcomes });
+                }
+            }
+            FilterRule::Queue {
+                op,
+                queue_ids,
+                labels,
+            } => {
+                if let Some(FilterRule::Queue {
+                    queue_ids: existing_ids,
+                    labels: existing_labels,
+                    ..
+                }) = out
+                    .iter_mut()
+                    .find(|r| matches!(r, FilterRule::Queue { op: eo, .. } if *eo == op))
+                {
+                    for (id, lbl) in queue_ids.into_iter().zip(labels) {
+                        if !existing_ids.iter().any(|x| x.eq_ignore_ascii_case(&id)) {
+                            existing_ids.push(id);
+                            existing_labels.push(lbl);
+                        }
+                    }
+                } else {
+                    out.push(FilterRule::Queue {
+                        op,
+                        queue_ids,
+                        labels,
+                    });
+                }
+            }
+            FilterRule::Server { op, servers } => {
+                if let Some(FilterRule::Server {
+                    servers: existing, ..
+                }) = out
+                    .iter_mut()
+                    .find(|r| matches!(r, FilterRule::Server { op: eo, .. } if *eo == op))
+                {
+                    for s in servers {
+                        if !existing.iter().any(|x| x.eq_ignore_ascii_case(&s)) {
+                            existing.push(s);
+                        }
+                    }
+                } else {
+                    out.push(FilterRule::Server { op, servers });
+                }
+            }
+            FilterRule::Party { op, buckets } => {
+                if let Some(FilterRule::Party {
+                    buckets: existing, ..
+                }) = out
+                    .iter_mut()
+                    .find(|r| matches!(r, FilterRule::Party { op: eo, .. } if *eo == op))
+                {
+                    for b in buckets {
+                        if !existing.contains(&b) {
+                            existing.push(b);
+                        }
+                    }
+                } else {
+                    out.push(FilterRule::Party { op, buckets });
                 }
             }
             other => out.push(other),
@@ -2588,6 +2792,465 @@ fn match_dictionary(token_low: &str, entries: &DictSlice) -> Option<(String, Str
         }
     }
     best.map(|(_, id, label)| (id.to_owned(), label.to_owned()))
+}
+
+/// A zero-typing 1-click preset filter lens shown in Match History when no filters are active.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SmartLens {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub rule: FilterRule,
+}
+
+/// Curated 1-click lenses covering ~90% of everyday VALORANT match history workflows with zero typing.
+pub fn smart_history_lenses() -> Vec<SmartLens> {
+    vec![
+        SmartLens {
+            id: "today",
+            label: "Today",
+            rule: FilterRule::Date(DateFilter::LastDays(1)),
+        },
+        SmartLens {
+            id: "ranked",
+            label: "Ranked",
+            rule: FilterRule::Queue {
+                op: SetOp::IsAnyOf,
+                queue_ids: vec!["competitive".into()],
+                labels: vec!["Competitive".into()],
+            },
+        },
+        SmartLens {
+            id: "wins",
+            label: "Wins",
+            rule: FilterRule::Outcome {
+                op: SetOp::IsAnyOf,
+                outcomes: vec![MatchOutcome::Win],
+            },
+        },
+        SmartLens {
+            id: "stack",
+            label: "With Stack",
+            rule: FilterRule::Party {
+                op: SetOp::IsAnyOf,
+                buckets: vec![PartyBucket::AnyStack],
+            },
+        },
+        SmartLens {
+            id: "close",
+            label: "Close Games",
+            rule: FilterRule::Numeric {
+                metric: NumericMetric::ScoreDiff,
+                op: CmpOp::Lte(2.0),
+            },
+        },
+        SmartLens {
+            id: "flagged",
+            label: "Flagged",
+            rule: FilterRule::Dodge(DodgeFilter::AnyDodged),
+        },
+    ]
+}
+
+/// A Linear/Raycast-style "Type-to-Snap" structured completion that turns a partial word in the
+/// search bar directly into a typed `FilterRule` chip (or `HistorySort`) with an optional live count.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypedCompletion {
+    pub key: String,
+    pub prefix: &'static str,
+    pub label: String,
+    pub count: Option<usize>,
+    pub rule: Option<FilterRule>,
+    pub sort: Option<HistorySort>,
+}
+
+/// Remove the trailing word being completed from `input` after snapping a `TypedCompletion` into
+/// structured chips, cleaning up any trailing dangling preposition (`on`, `with`, `against`, …).
+pub fn strip_trailing_query_token(input: &str) -> String {
+    let mut tokens = split_query_tokens(input);
+    tokens.pop();
+    while let Some(last) = tokens.last() {
+        let low = strip_edge_punctuation(last).to_ascii_lowercase();
+        if matches!(
+            low.as_str(),
+            "on" | "in" | "at" | "as" | "with" | "against" | "vs" | "versus" | "and" | "or"
+        ) {
+            tokens.pop();
+        } else {
+            break;
+        }
+    }
+    tokens.join(" ")
+}
+
+/// Produce schema-driven, typed pill completions for the trailing token the user is typing
+/// (e.g. `"asc"` -> `[Map: Ascent · 14]`, `"jet"` -> `[My Agent: Jett · 11]` / `[Enemy: Jett]`,
+/// `"20"` -> `[Kills >= 20]` / `[Deaths <= 20]` / `[RR >= +20]`), strictly respecting `streamer_mode`.
+pub fn suggest_typed_completions(
+    input: &str,
+    domains: &HistoryDomains,
+    catalog: &StaticCatalog,
+    matches: &[RecordedMatch],
+    streamer_mode: bool,
+) -> Vec<TypedCompletion> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let tokens = split_query_tokens(trimmed);
+    let Some(last_raw) = tokens.last() else {
+        return Vec::new();
+    };
+    let last_clean = strip_edge_punctuation(last_raw);
+    let low = last_clean.to_ascii_lowercase();
+    if low.len() < 2 && !low.chars().all(|c| c.is_ascii_digit()) {
+        return Vec::new();
+    }
+
+    let mut out: Vec<TypedCompletion> = Vec::new();
+    let maps = build_map_dictionary(catalog);
+    let agents = build_agent_dictionary(catalog);
+
+    // 1. Numeric token ("20", "25+", "1.5", "30%"): propose typed metric pills immediately.
+    let num_str = low
+        .trim_start_matches(['>', '<', '=', '+'])
+        .trim_end_matches(['+', '%']);
+    if !num_str.is_empty()
+        && let Ok(val) = num_str.parse::<f64>()
+        && val.is_finite()
+        && val >= 0.0
+    {
+        if low.ends_with('%') {
+            out.push(TypedCompletion {
+                key: format!("snap-hs-{val}"),
+                prefix: "HS%",
+                label: format!(">= {val:.0}%"),
+                count: None,
+                rule: Some(FilterRule::Numeric {
+                    metric: NumericMetric::HsPct,
+                    op: CmpOp::Gte(val),
+                }),
+                sort: None,
+            });
+        } else if num_str.contains('.') || val <= 5.0 {
+            out.push(TypedCompletion {
+                key: format!("snap-kd-{val}"),
+                prefix: "K/D",
+                label: format!(">= {val:.2}"),
+                count: None,
+                rule: Some(FilterRule::Numeric {
+                    metric: NumericMetric::Kd,
+                    op: CmpOp::Gte(val),
+                }),
+                sort: None,
+            });
+        }
+        if (1.0..=60.0).contains(&val) && val.fract() == 0.0 {
+            out.push(TypedCompletion {
+                key: format!("snap-kills-{val}"),
+                prefix: "Kills",
+                label: format!(">= {val:.0}"),
+                count: None,
+                rule: Some(FilterRule::Numeric {
+                    metric: NumericMetric::Kills,
+                    op: CmpOp::Gte(val),
+                }),
+                sort: None,
+            });
+            out.push(TypedCompletion {
+                key: format!("snap-deaths-{val}"),
+                prefix: "Deaths",
+                label: format!("<= {val:.0}"),
+                count: None,
+                rule: Some(FilterRule::Numeric {
+                    metric: NumericMetric::Deaths,
+                    op: CmpOp::Lte(val),
+                }),
+                sort: None,
+            });
+            out.push(TypedCompletion {
+                key: format!("snap-rr-{val}"),
+                prefix: "RR",
+                label: format!(">= +{val:.0}"),
+                count: None,
+                rule: Some(FilterRule::Numeric {
+                    metric: NumericMetric::Rr,
+                    op: CmpOp::Gte(val),
+                }),
+                sort: None,
+            });
+        }
+        if (100.0..=600.0).contains(&val) && val.fract() == 0.0 {
+            out.push(TypedCompletion {
+                key: format!("snap-acs-{val}"),
+                prefix: "ACS",
+                label: format!(">= {val:.0}"),
+                count: None,
+                rule: Some(FilterRule::Numeric {
+                    metric: NumericMetric::Acs,
+                    op: CmpOp::Gte(val),
+                }),
+                sort: None,
+            });
+        }
+        out.truncate(5);
+        return out;
+    }
+
+    // 2. Maps (prefix match, ordered by live match count desc)
+    let mut map_hits: Vec<(&str, &str, Option<usize>)> = maps
+        .iter()
+        .filter(|(_, _, low_label)| low_label.starts_with(&low))
+        .map(|(id, label, _)| {
+            let rule = FilterRule::Map {
+                op: SetOp::IsAnyOf,
+                map_ids: vec![id.to_string()],
+                labels: vec![label.to_string()],
+            };
+            (id, label, domains.count_for_rule(&rule))
+        })
+        .collect();
+    map_hits.sort_by_key(|a| std::cmp::Reverse(a.2.unwrap_or(0)));
+    for (id, label, count) in map_hits.into_iter().take(2) {
+        out.push(TypedCompletion {
+            key: format!("snap-map-{label}"),
+            prefix: "Map",
+            label: label.to_string(),
+            count,
+            rule: Some(FilterRule::Map {
+                op: SetOp::IsAnyOf,
+                map_ids: vec![id.to_string()],
+                labels: vec![label.to_string()],
+            }),
+            sort: None,
+        });
+    }
+
+    // 3. Agents (explicit disambiguation: My Agent vs Enemy Agent)
+    let mut agent_hits: Vec<(&str, &str, Option<usize>)> = agents
+        .iter()
+        .filter(|(_, _, low_label)| low_label.starts_with(&low))
+        .map(|(id, label, _)| {
+            let rule = FilterRule::Agent {
+                relation: AgentRelation::Me,
+                op: SetOp::IsAnyOf,
+                agent_ids: vec![id.to_string()],
+                labels: vec![label.to_string()],
+            };
+            (id, label, domains.count_for_rule(&rule))
+        })
+        .collect();
+    agent_hits.sort_by_key(|a| std::cmp::Reverse(a.2.unwrap_or(0)));
+    if let Some((id, label, count)) = agent_hits.into_iter().next() {
+        out.push(TypedCompletion {
+            key: format!("snap-agent-me-{label}"),
+            prefix: "My Agent",
+            label: label.to_string(),
+            count,
+            rule: Some(FilterRule::Agent {
+                relation: AgentRelation::Me,
+                op: SetOp::IsAnyOf,
+                agent_ids: vec![id.to_string()],
+                labels: vec![label.to_string()],
+            }),
+            sort: None,
+        });
+        out.push(TypedCompletion {
+            key: format!("snap-agent-enemy-{label}"),
+            prefix: "Enemy",
+            label: label.to_string(),
+            count: None,
+            rule: Some(FilterRule::Agent {
+                relation: AgentRelation::Enemy,
+                op: SetOp::IsAnyOf,
+                agent_ids: vec![id.to_string()],
+                labels: vec![label.to_string()],
+            }),
+            sort: None,
+        });
+    }
+
+    // 4. Queues, Outcomes, Parties, Dates, Dodge, Overtime, Sorts
+    for (kw, qid, label) in [
+        ("ranked", "competitive", "Competitive"),
+        ("competitive", "competitive", "Competitive"),
+        ("unrated", "unrated", "Unrated"),
+        ("swiftplay", "swiftplay", "Swiftplay"),
+        ("deathmatch", "deathmatch", "Deathmatch"),
+        ("premier", "premier", "Premier"),
+    ] {
+        if kw.starts_with(&low) && !out.iter().any(|c| c.prefix == "Queue" && c.label == label) {
+            let rule = FilterRule::Queue {
+                op: SetOp::IsAnyOf,
+                queue_ids: vec![qid.to_string()],
+                labels: vec![label.to_string()],
+            };
+            out.push(TypedCompletion {
+                key: format!("snap-queue-{qid}"),
+                prefix: "Queue",
+                label: label.to_string(),
+                count: domains.count_for_rule(&rule),
+                rule: Some(rule),
+                sort: None,
+            });
+        }
+    }
+
+    for (kw, outcome, label) in [
+        ("wins", MatchOutcome::Win, "Win"),
+        ("losses", MatchOutcome::Loss, "Loss"),
+        ("draws", MatchOutcome::Draw, "Draw"),
+    ] {
+        if kw.starts_with(&low) {
+            let rule = FilterRule::Outcome {
+                op: SetOp::IsAnyOf,
+                outcomes: vec![outcome],
+            };
+            out.push(TypedCompletion {
+                key: format!("snap-outcome-{label}"),
+                prefix: "Outcome",
+                label: label.to_string(),
+                count: domains.count_for_rule(&rule),
+                rule: Some(rule),
+                sort: None,
+            });
+        }
+    }
+
+    for (kw, bucket) in [
+        ("solo", PartyBucket::Solo),
+        ("duo", PartyBucket::Duo),
+        ("trio", PartyBucket::Trio),
+        ("stack", PartyBucket::AnyStack),
+        ("5stack", PartyBucket::FiveStack),
+    ] {
+        if kw.starts_with(&low) {
+            out.push(TypedCompletion {
+                key: format!("snap-party-{kw}"),
+                prefix: "Party",
+                label: bucket.label().to_string(),
+                count: None,
+                rule: Some(FilterRule::Party {
+                    op: SetOp::IsAnyOf,
+                    buckets: vec![bucket],
+                }),
+                sort: None,
+            });
+        }
+    }
+
+    for (kw, days, label) in [
+        ("today", 1u32, "Last 24h"),
+        ("last", 7u32, "Last 7 days"),
+        ("week", 7u32, "Last 7 days"),
+        ("month", 30u32, "Last 30 days"),
+    ] {
+        if kw.starts_with(&low) && !out.iter().any(|c| c.prefix == "Date" && c.label == label) {
+            out.push(TypedCompletion {
+                key: format!("snap-date-{days}"),
+                prefix: "Date",
+                label: label.to_string(),
+                count: None,
+                rule: Some(FilterRule::Date(DateFilter::LastDays(days))),
+                sort: None,
+            });
+        }
+    }
+
+    if "overtime".starts_with(&low) || low == "ot" {
+        out.push(TypedCompletion {
+            key: "snap-ot".into(),
+            prefix: "Match",
+            label: "Overtime".into(),
+            count: None,
+            rule: Some(FilterRule::Overtime(true)),
+            sort: None,
+        });
+    }
+
+    if "flagged".starts_with(&low) || "dodged".starts_with(&low) {
+        out.push(TypedCompletion {
+            key: "snap-dodge".into(),
+            prefix: "Dodge List",
+            label: "Flagged player".into(),
+            count: None,
+            rule: Some(FilterRule::Dodge(DodgeFilter::AnyDodged)),
+            sort: None,
+        });
+    }
+
+    for (kw, sort) in [
+        ("best", HistorySort::Kd),
+        ("worst", HistorySort::WorstKd),
+        ("highest", HistorySort::Kills),
+        ("lowest", HistorySort::LowestRr),
+        ("oldest", HistorySort::Oldest),
+    ] {
+        if kw.starts_with(&low) {
+            out.push(TypedCompletion {
+                key: format!("snap-sort-{sort:?}"),
+                prefix: "Sort",
+                label: sort.label().to_string(),
+                count: None,
+                rule: None,
+                sort: Some(sort),
+            });
+        }
+    }
+
+    // 5. Servers from live domains
+    for server in &domains.servers {
+        if server.to_ascii_lowercase().starts_with(&low) {
+            let rule = FilterRule::Server {
+                op: SetOp::IsAnyOf,
+                servers: vec![server.clone()],
+            };
+            out.push(TypedCompletion {
+                key: format!("snap-server-{server}"),
+                prefix: "Server",
+                label: server.clone(),
+                count: domains.count_for_rule(&rule),
+                rule: Some(rule),
+                sort: None,
+            });
+            break;
+        }
+    }
+
+    // 6. Players from recorded matches (strictly respecting Streamer Mode!)
+    let mut seen_players = std::collections::HashSet::new();
+    for m in matches {
+        for p in &m.players {
+            if p.is_self || (streamer_mode && p.incognito != Some(false)) {
+                continue;
+            }
+            let Some(rid) = p.riot_id.as_deref().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let rid_low = rid.to_ascii_lowercase();
+            if rid_low.starts_with(&low) && seen_players.insert(rid_low) {
+                out.push(TypedCompletion {
+                    key: format!("snap-player-{rid}"),
+                    prefix: "Player",
+                    label: rid.to_string(),
+                    count: None,
+                    rule: Some(FilterRule::Player {
+                        relation: PlayerRelation::Any,
+                        query: rid.to_string(),
+                    }),
+                    sort: None,
+                });
+                if seen_players.len() >= 2 {
+                    break;
+                }
+            }
+        }
+        if seen_players.len() >= 2 {
+            break;
+        }
+    }
+
+    out.truncate(6);
+    out
 }
 
 /// An autocomplete or history-derived search suggestion shown below the Match History search bar.
@@ -3920,6 +4583,60 @@ mod tests {
         assert_eq!(chat.channels, vec![crate::models::ChatChannel::Whisper]);
         assert_eq!(chat.sender.as_deref(), Some("Alex"));
         assert_eq!(chat.text, "scrims");
+    }
+
+    #[test]
+    fn suggests_typed_completions_with_live_counts_and_strips_trailing_token() {
+        let catalog = StaticCatalog::default();
+        let mut domains = HistoryDomains::default();
+        domains.record_bucket(HistoryDomainBucket {
+            server: "Frankfurt",
+            account: "Nova#EUW",
+            map_id: "/game/maps/ascent/ascent",
+            queue_id: "competitive",
+            agent_id: "add6443a-41bd-e414-f6ad-e58d267f4e95",
+            outcome: "win",
+            count: 14,
+        });
+
+        let map_snaps = suggest_typed_completions("asc", &domains, &catalog, &[], true);
+        assert!(
+            map_snaps
+                .iter()
+                .any(|c| c.prefix == "Map" && c.label == "Ascent" && c.count == Some(14))
+        );
+
+        let agent_snaps = suggest_typed_completions("jet", &domains, &catalog, &[], true);
+        assert!(
+            agent_snaps
+                .iter()
+                .any(|c| c.prefix == "My Agent" && c.label == "Jett" && c.count == Some(14))
+        );
+        assert!(
+            agent_snaps
+                .iter()
+                .any(|c| c.prefix == "Enemy" && c.label == "Jett")
+        );
+
+        let num_snaps = suggest_typed_completions("20", &domains, &catalog, &[], true);
+        assert!(
+            num_snaps
+                .iter()
+                .any(|c| c.prefix == "Kills" && c.label == ">= 20")
+        );
+        assert!(
+            num_snaps
+                .iter()
+                .any(|c| c.prefix == "Deaths" && c.label == "<= 20")
+        );
+        assert!(
+            num_snaps
+                .iter()
+                .any(|c| c.prefix == "RR" && c.label == ">= +20")
+        );
+
+        assert_eq!(strip_trailing_query_token("ranked on asc"), "ranked");
+        assert_eq!(strip_trailing_query_token("jet"), "");
     }
 
     #[test]

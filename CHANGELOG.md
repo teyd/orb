@@ -1,5 +1,9 @@
 ## Unreleased
 
+### new
+
+- **Type-to-Snap filter autocomplete & 1-click Quick Filters:** Typing partial words or numbers in Match History (`asc`, `jet`, `20`, `duo`) now suggests typed pill completions with live match counts (`+ Map: Ascent 14`, `+ My Agent: Jett 11`, `+ Enemy: Jett`, `+ Kills >= 20`) that snap directly into filter chips, alongside 6 zero-typing Quick Filters (`Today`, `Ranked`, `Wins`, `With Stack`, `Close Games`, `Flagged`) and live per-option match counts inside `+ Filter`.
+
 ### improvements
 
 - **Account Manager reliability & remove button:** Preserve Riot Client's 30-day trusted device cookie (`rso-authenticator.tdid`) when adding or switching accounts, continuously capture Riot's hourly rotating refresh tokens while playing, prevent transient Riot Client startup errors from clearing saved sessions, and add a remove button for saved accounts.

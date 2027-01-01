@@ -322,10 +322,139 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     summary_strip = summary_strip.child(right_summary);
 
     let suggestions = cached_suggestions(s);
-    let suggestions_row = if suggestions.is_empty() {
+    let domains = s.effective_history_domains();
+    let typed_completions = if !s.history_search_edit.text.trim().is_empty() {
+        crate::filter::suggest_typed_completions(
+            &s.history_search_edit.text,
+            &domains,
+            &s.catalog,
+            &s.recorded_matches,
+            s.settings.streamer_mode,
+        )
+    } else {
+        Vec::new()
+    };
+
+    let suggestions_row = if !typed_completions.is_empty() {
+        // Linear/Raycast-style Type-to-Snap pill completions with live facet counts.
+        let mut srow = row()
+            .key("history-type-to-snap")
+            .flex_wrap()
+            .gap(6.0)
+            .center_y();
+        srow = srow.child(
+            text("Snap filter")
+                .font(ui_style(k, 11.5))
+                .color(k.c.text_faint),
+        );
+        for comp in typed_completions {
+            let rule_press = comp.rule.clone();
+            let sort_press = comp.sort;
+            let rule_key = comp.rule.clone();
+            let sort_key = comp.sort;
+            let mut pill = row()
+                .key(comp.key)
+                .h(26.0)
+                .px(9.0)
+                .gap(5.0)
+                .radius(k.radius.md)
+                .fill(k.c.layer_01)
+                .border(0.5, k.c.border_base)
+                .center_y()
+                .focusable(true)
+                .hover(k.c.info.bg)
+                .help("Click or press Enter to snap this filter into a chip")
+                .on_press(move |s: &mut AppState| {
+                    s.snap_history_completion(rule_press.clone(), sort_press);
+                })
+                .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
+                    if ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " ") {
+                        s.snap_history_completion(rule_key.clone(), sort_key);
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .child(
+                    text(format!("+ {}:", comp.prefix))
+                        .font(ui_style(k, 11.0))
+                        .color(k.c.text_accent),
+                )
+                .child(
+                    text(comp.label)
+                        .font(ui_medium_style(k, 11.5))
+                        .color(k.c.text_base),
+                );
+            if let Some(cnt) = comp.count {
+                pill = pill.child(
+                    text(cnt.to_string())
+                        .font(tabular_style(k, 11.0))
+                        .color(k.c.text_faint),
+                );
+            }
+            srow = srow.child(pill);
+        }
+        Some(srow)
+    } else if s.history_search_edit.text.trim().is_empty() && s.history_rules.is_empty() {
+        // Zero-typing 1-click Smart Lenses for everyday workflows.
+        let mut srow = row()
+            .key("history-smart-lenses")
+            .flex_wrap()
+            .gap(6.0)
+            .center_y();
+        srow = srow.child(
+            text("Quick filters")
+                .font(ui_style(k, 11.5))
+                .color(k.c.text_faint),
+        );
+        for lens in crate::filter::smart_history_lenses() {
+            let count = domains.count_for_rule(&lens.rule);
+            let rule_press = lens.rule.clone();
+            let rule_key = lens.rule;
+            let mut pill = row()
+                .key(format!("history-lens-{}", lens.id))
+                .h(26.0)
+                .px(9.0)
+                .gap(5.0)
+                .radius(k.radius.md)
+                .fill(k.c.layer_01)
+                .border(0.5, k.c.border_base)
+                .center_y()
+                .focusable(true)
+                .hover(k.c.layer_02)
+                .help("Apply quick filter")
+                .on_press(move |s: &mut AppState| s.toggle_smart_lens(rule_press.clone()))
+                .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
+                    if ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " ") {
+                        s.toggle_smart_lens(rule_key.clone());
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .child(
+                    text(lens.label)
+                        .font(ui_style(k, 11.5))
+                        .color(k.c.text_base),
+                );
+            if let Some(cnt) = count.filter(|&c| c > 0) {
+                pill = pill.child(
+                    text(cnt.to_string())
+                        .font(tabular_style(k, 11.0))
+                        .color(k.c.text_faint),
+                );
+            }
+            srow = srow.child(pill);
+        }
+        Some(srow)
+    } else if suggestions.is_empty() {
         None
     } else {
-        let mut srow = row().flex_wrap().gap(6.0).center_y();
+        let mut srow = row()
+            .key("history-suggestions")
+            .flex_wrap()
+            .gap(6.0)
+            .center_y();
         let heading = if s.history_search_edit.text.trim().is_empty() {
             "Suggestions"
         } else {
@@ -1659,11 +1788,25 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                 );
             } else {
                 first_option = options.first().map(|(_, r)| r.clone());
+                let domains = s.effective_history_domains();
                 for (label, rule) in options {
                     let checked = s.is_history_rule_selected(&rule);
+                    let live_count = domains.count_for_rule(&rule);
                     let rule_press = rule.clone();
                     let rule_key = rule.clone();
-                    let mut opt_row = row()
+                    let mut right_meta = row().gap(6.0).center_y();
+                    if let Some(cnt) = live_count {
+                        right_meta = right_meta.child(
+                            text(cnt.to_string())
+                                .font(tabular_style(k, 11.0))
+                                .color(k.c.text_faint),
+                        );
+                    }
+                    if checked {
+                        right_meta =
+                            right_meta.child(icon(&oc_icons::CHECK, 13.0).color(k.c.text_accent));
+                    }
+                    let opt_row = row()
                         .h(28.0)
                         .px(8.0)
                         .radius(k.radius.sm)
@@ -1688,11 +1831,8 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                                 .truncate()
                                 .font(ui_style(k, 12.5))
                                 .color(k.c.text_base),
-                        );
-                    if checked {
-                        opt_row =
-                            opt_row.child(icon(&oc_icons::CHECK, 13.0).color(k.c.text_accent));
-                    }
+                        )
+                        .child(right_meta);
                     list = list.child(opt_row);
                 }
             }

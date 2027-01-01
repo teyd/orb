@@ -1829,20 +1829,33 @@ impl Storage {
         })
     }
 
-    /// Facets use the entire database, including matches outside the recent roster cache.
+    /// Facets and live match counts across the entire database, including matches outside the recent roster cache.
     pub fn history_domains(&self) -> Result<crate::filter::HistoryDomains> {
         let mut domains = crate::filter::HistoryDomains::default();
         let mut stmt = self.conn.prepare_cached(
-            "SELECT DISTINCT trim(server_label), self_riot_id, map_id, queue_id FROM recorded_matches"
+            "SELECT trim(server_label), self_riot_id, map_id, queue_id, self_agent_id, outcome, COUNT(*)
+             FROM recorded_matches
+             GROUP BY trim(server_label), self_riot_id, map_id, queue_id, self_agent_id, outcome",
         )?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
-            domains.servers.insert(row.get(0)?);
-            domains.accounts.insert(row.get(1)?);
-            domains.maps.insert(row.get(2)?);
-            domains.queues.insert(row.get(3)?);
+            let server: String = row.get(0)?;
+            let account: String = row.get(1)?;
+            let map_id: String = row.get(2)?;
+            let queue_id: String = row.get(3)?;
+            let agent_id: String = row.get(4)?;
+            let outcome: String = row.get(5)?;
+            let count: i64 = row.get(6)?;
+            domains.record_bucket(crate::filter::HistoryDomainBucket {
+                server: &server,
+                account: &account,
+                map_id: &map_id,
+                queue_id: &queue_id,
+                agent_id: &agent_id,
+                outcome: &outcome,
+                count: count.max(0) as usize,
+            });
         }
-        domains.servers.remove("");
         Ok(domains)
     }
 

@@ -926,6 +926,47 @@ impl AppState {
         self.trigger_history_query();
     }
 
+    /// Snap a Type-to-Snap completion directly into `history_rules` (or `history_sort`) and
+    /// remove only the completed trailing token from the search bar, preserving input focus.
+    pub fn snap_history_completion(
+        &mut self,
+        rule: Option<crate::filter::FilterRule>,
+        sort: Option<crate::filter::HistorySort>,
+    ) {
+        let cleaned = crate::filter::strip_trailing_query_token(&self.history_search_edit.text);
+        self.history_search_edit.replace_text(cleaned);
+        if let Some(sort) = sort {
+            self.history_sort = sort;
+        }
+        if let Some(rule) = rule
+            && !self.is_history_rule_selected(&rule)
+        {
+            self.history_rules.push(rule);
+        }
+        self.trigger_history_query();
+    }
+
+    /// Toggle a 1-click Smart Lens rule directly in `history_rules`.
+    pub fn toggle_smart_lens(&mut self, rule: crate::filter::FilterRule) {
+        if let Some(pos) = self.history_rules.iter().position(|r| r == &rule) {
+            self.history_rules.remove(pos);
+        } else {
+            self.history_rules.push(rule);
+        }
+        self.trigger_history_query();
+    }
+
+    /// Live facet domains with match counts, falling back to the loaded match slice in offline scenes.
+    pub fn effective_history_domains(&self) -> std::borrow::Cow<'_, crate::filter::HistoryDomains> {
+        if self.history_domains.total_matches > 0 {
+            std::borrow::Cow::Borrowed(&self.history_domains)
+        } else {
+            std::borrow::Cow::Owned(crate::filter::HistoryDomains::from_matches(
+                &self.recorded_matches,
+            ))
+        }
+    }
+
     pub fn send_cmd(&self, cmd: RiotCommand) -> bool {
         self.cmd_tx.as_ref().is_some_and(|tx| tx.send(cmd).is_ok())
     }
