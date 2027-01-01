@@ -643,9 +643,10 @@ pub fn spawn_riot_service(
     (cmd_tx, event_queue)
 }
 
-const MMR_CACHE_TTL: Duration = Duration::from_secs(60);
-const HTTP2_CONCURRENCY_LIMIT: usize = 2;
-const PD_MIN_REQUEST_GAP_MS: u64 = 160;
+// Keep ally MMR warm across full Agent Select (~85s) + loading screen so In-Game only fetches enemies.
+const MMR_CACHE_TTL: Duration = Duration::from_secs(300);
+const HTTP2_CONCURRENCY_LIMIT: usize = 4;
+const PD_MIN_REQUEST_GAP_MS: u64 = 90;
 
 /// Shared monotonic cooldown & pacing gate so outgoing Riot PD requests stay under rate limits
 /// and any `429 Retry-After` pauses all concurrent HTTP/2 tasks cleanly.
@@ -1432,6 +1433,7 @@ async fn run_service_loop(
     let mut last_core_match_id: Option<String> = None;
     let mmr_cache = MmrTtlCache::default();
     let rate_limiter = SharedRateLimiter::new();
+    let phase_wake = Arc::new(tokio::sync::Notify::new());
     let mut cleared_deadline = 0;
     let match_deduper = MatchInFlightDeduper::default();
 
@@ -1739,11 +1741,14 @@ async fn run_service_loop(
                         GamePhase::PreGame => {
                             if let Ok(mid) = remote.get_pregame_match_id(&auth).await {
                                 active_pregame_id = Some(mid.clone());
-                                if let Ok(pg) = remote.get_pregame_match(&auth, &mid).await {
+                                let (pg_res, local_parties) = tokio::join!(
+                                    remote.get_pregame_match(&auth, &mid),
+                                    fetch_local_party_map(&local),
+                                );
+                                if let Ok(pg) = pg_res {
                                     if !pg.queue_id.is_empty() {
                                         last_queue_id = pg.queue_id.clone();
                                     }
-                                    let local_parties = fetch_local_party_map(&local).await;
                                     let snap = build_pregame_snapshot(
                                         &pg,
                                         &auth.self_puuid,
@@ -1776,8 +1781,11 @@ async fn run_service_loop(
                         GamePhase::InGame => {
                             if let Ok(mid) = remote.get_coregame_match_id(&auth).await {
                                 last_core_match_id = Some(mid.clone());
-                                if let Ok(cg) = remote.get_coregame_match(&auth, &mid).await {
-                                    let local_parties = fetch_local_party_map(&local).await;
+                                let (cg_res, local_parties) = tokio::join!(
+                                    remote.get_coregame_match(&auth, &mid),
+                                    fetch_local_party_map(&local),
+                                );
+                                if let Ok(cg) = cg_res {
                                     let snap = build_coregame_snapshot(
                                         &cg,
                                         &auth.self_puuid,
@@ -1840,9 +1848,16 @@ async fn run_service_loop(
                     let ws_waker = waker.clone();
                     let ws_storage = Arc::clone(&storage);
                     let ws_cap = dev_capture.clone();
+                    let ws_phase_wake = Arc::clone(&phase_wake);
                     session_tasks.spawn(async move {
                         run_local_ws_listener(
-                            ws_lf, ws_auth, ws_storage, ws_cap, ws_events, ws_waker,
+                            ws_lf,
+                            ws_auth,
+                            ws_storage,
+                            ws_cap,
+                            ws_phase_wake,
+                            ws_events,
+                            ws_waker,
                         )
                         .await;
                     });
@@ -1908,6 +1923,11 @@ async fn run_service_loop(
             deadline = rate_limiter.next_expiry(cleared_deadline) => {
                 cleared_deadline = deadline;
                 push_event(&events, &waker, RiotEvent::RateLimitNotice(None));
+            }
+            () = phase_wake.notified(), if active_auth.is_some() => {
+                // Local WebSocket observed a phase transition; poll immediately instead of
+                // waiting up to 3s for the periodic timer.
+                reconnect_sleep.as_mut().reset(tokio::time::Instant::now());
             }
             Some(result) = session_tasks.join_next(), if !session_tasks.is_empty() => {
                 if result.is_err_and(|e| !e.is_cancelled()) {
@@ -3426,14 +3446,19 @@ async fn run_service_loop(
                 if let (Some(auth), Some(match_id)) = (&active_auth, &active_pregame_id)
                     && let Some(remote) = get_remote(&mut remote_slot)
                 {
-                    if let Ok(pg) = remote.get_pregame_match(auth, match_id).await {
+                    let (pg_res, local_parties) = tokio::join!(
+                        remote.get_pregame_match(auth, match_id),
+                        async {
+                            match &active_local {
+                                Some(l) => fetch_local_party_map(l).await,
+                                None => HashMap::new(),
+                            }
+                        }
+                    );
+                    if let Ok(pg) = pg_res {
                         if !pg.queue_id.is_empty() {
                             last_queue_id = pg.queue_id.clone();
                         }
-                        let local_parties = match &active_local {
-                            Some(l) => fetch_local_party_map(l).await,
-                            None => HashMap::new(),
-                        };
                         let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &mmr_cache, &storage, &local_parties);
                         push_event(&events, &waker, RiotEvent::MatchUpdated(snap));
                     } else {
@@ -3504,11 +3529,14 @@ async fn run_service_loop(
                                     });
                                     if let Ok(mid) = remote.get_pregame_match_id(auth).await {
                                         active_pregame_id = Some(mid.clone());
-                                        if let Ok(pg) = remote.get_pregame_match(auth, &mid).await {
+                                        let (pg_res, local_parties) = tokio::join!(
+                                            remote.get_pregame_match(auth, &mid),
+                                            fetch_local_party_map(local),
+                                        );
+                                        if let Ok(pg) = pg_res {
                                             if !pg.queue_id.is_empty() {
                                                 last_queue_id = pg.queue_id.clone();
                                             }
-                                            let local_parties = fetch_local_party_map(local).await;
                                             let snap = build_pregame_snapshot(&pg, &auth.self_puuid, &mmr_cache, &storage, &local_parties);
                                             dispatch_live_snapshot(
                                                 snap,
@@ -3551,8 +3579,11 @@ async fn run_service_loop(
                                     });
                                     if let Ok(mid) = remote.get_coregame_match_id(auth).await {
                                         last_core_match_id = Some(mid.clone());
-                                        if let Ok(cg) = remote.get_coregame_match(auth, &mid).await {
-                                            let local_parties = fetch_local_party_map(local).await;
+                                        let (cg_res, local_parties) = tokio::join!(
+                                            remote.get_coregame_match(auth, &mid),
+                                            fetch_local_party_map(local),
+                                        );
+                                        if let Ok(cg) = cg_res {
                                             let snap = build_coregame_snapshot(&cg, &auth.self_puuid, &last_queue_id, &mmr_cache, &storage, &local_parties);
                                             dispatch_live_snapshot(
                                                 snap,
@@ -3977,6 +4008,7 @@ async fn run_local_ws_listener(
     auth: RiotSessionAuth,
     storage: Arc<Mutex<Storage>>,
     dev_capture: DevCaptureSink,
+    phase_wake: Arc<tokio::sync::Notify>,
     events: Arc<Mutex<Vec<RiotEvent>>>,
     waker: rune::Waker,
 ) {
@@ -4100,6 +4132,7 @@ async fn run_local_ws_listener(
                                     self_riot_id: None,
                                 },
                             );
+                            phase_wake.notify_one();
                         }
                     }
                 }
@@ -4973,10 +5006,10 @@ fn enrich_players(
             }
         };
 
-        // Always resolve Riot IDs FIRST (1–2 lightweight requests) so players never appear as
-        // `Unknown` before MMR fetching begins.
-        names_fut.await;
-        mmr_fut.await;
+        // Overlap name-service batch resolution and concurrent MMR fetching on the shared HTTP/2
+        // pool: `names_fut` is polled first so the single batch PUT claims the first pacing slot,
+        // while MMR requests start immediately behind it without waiting for local fallback/DB I/O.
+        tokio::join!(names_fut, mmr_fut);
 
         // Lightweight 1-last-match party heuristic for non-FFA matches (runs after MMR so
         // ranks always appear first, paced via the shared rate limiter + match_cache).
