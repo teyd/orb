@@ -566,9 +566,12 @@ fn fresh_install_creates_v2_schema_indexes_and_reopens() {
             "idx_rm_account_started",
             "idx_rm_queue_map_started",
             "idx_rm_started_outcome",
+            "idx_rm_stats_cover",
             "idx_rmp_agent_match",
             "idx_rmp_match_party",
+            "idx_rmp_non_player_self",
             "idx_rmp_player_match",
+            "idx_rmp_teammate_cover",
         ]
     );
     let journal_mode: String = conn
@@ -632,7 +635,7 @@ fn fresh_install_creates_v2_schema_indexes_and_reopens() {
 
     let conn = Connection::open(tmp.path()).expect("raw reopen");
     assert_eq!(user_version(&conn), 4);
-    assert_eq!(index_names(&conn).len(), 14);
+    assert_eq!(index_names(&conn).len(), 17);
     assert_integrity(&conn);
 }
 
@@ -690,9 +693,12 @@ fn upgrades_v1_to_v2_preserving_all_data_and_reopens_idempotently() {
             "idx_rm_account_started",
             "idx_rm_queue_map_started",
             "idx_rm_started_outcome",
+            "idx_rm_stats_cover",
             "idx_rmp_agent_match",
             "idx_rmp_match_party",
+            "idx_rmp_non_player_self",
             "idx_rmp_player_match",
+            "idx_rmp_teammate_cover",
         ]
     );
     drop(conn);
@@ -709,7 +715,7 @@ fn upgrades_v1_to_v2_preserving_all_data_and_reopens_idempotently() {
     assert_eq!(user_version(&conn), 4);
     assert_integrity(&conn);
     assert_v1_seed_intact(&conn);
-    assert_eq!(index_names(&conn).len(), 14);
+    assert_eq!(index_names(&conn).len(), 17);
 }
 
 #[test]
@@ -781,9 +787,12 @@ fn upgrades_unversioned_v0_legacy_database_to_v2() {
             "idx_rm_account_started",
             "idx_rm_queue_map_started",
             "idx_rm_started_outcome",
+            "idx_rm_stats_cover",
             "idx_rmp_agent_match",
             "idx_rmp_match_party",
+            "idx_rmp_non_player_self",
             "idx_rmp_player_match",
+            "idx_rmp_teammate_cover",
         ]
     );
     let note: String = conn

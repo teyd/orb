@@ -457,6 +457,23 @@ impl Storage {
                 VALUES ('delete', old.rowid, old.note, old.reason);
                 INSERT INTO dodge_fts(rowid, note, reason) VALUES (new.rowid, new.note, new.reason);
             END;
+
+            CREATE INDEX IF NOT EXISTS idx_rm_stats_cover
+                ON recorded_matches(
+                    started_at DESC, match_id, self_puuid,
+                    finalized, outcome, is_ffa, self_team,
+                    self_agent_id, self_kills, self_deaths, self_assists,
+                    self_party_size, ally_rounds, enemy_rounds, map_id, queue_id
+                );
+            CREATE INDEX IF NOT EXISTS idx_rmp_non_player_self
+                ON recorded_match_players(match_id, self_puuid)
+                WHERE is_self = 1 AND role != 'Player';
+            CREATE INDEX IF NOT EXISTS idx_rmp_teammate_cover
+                ON recorded_match_players(
+                    match_id, self_puuid, is_self, is_ally, team,
+                    player_puuid, riot_id, incognito, party_id
+                )
+                WHERE role = 'Player';
         ";
 
         let observed: i32 = self
@@ -465,6 +482,7 @@ impl Storage {
         Self::ensure_supported_schema_version(observed)?;
         if observed == SCHEMA_VERSION {
             self.ensure_rr_delta_column()?;
+            self.ensure_perf_indexes()?;
             self.conn.execute_batch("PRAGMA journal_mode = WAL;")?;
             return Ok(());
         }
@@ -501,6 +519,33 @@ impl Storage {
         // rejecting a newer schema above also happens before any write.
         self.conn.execute_batch("PRAGMA journal_mode = WAL;")?;
         self.ensure_rr_delta_column()?;
+        self.ensure_perf_indexes()?;
+        Ok(())
+    }
+
+    /// Idempotently add performance covering/partial indexes to existing Schema v4 databases
+    /// without bumping `user_version` (100% backwards-compatible with v4 readers).
+    fn ensure_perf_indexes(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "
+            CREATE INDEX IF NOT EXISTS idx_rm_stats_cover
+                ON recorded_matches(
+                    started_at DESC, match_id, self_puuid,
+                    finalized, outcome, is_ffa, self_team,
+                    self_agent_id, self_kills, self_deaths, self_assists,
+                    self_party_size, ally_rounds, enemy_rounds, map_id, queue_id
+                );
+            CREATE INDEX IF NOT EXISTS idx_rmp_non_player_self
+                ON recorded_match_players(match_id, self_puuid)
+                WHERE is_self = 1 AND role != 'Player';
+            CREATE INDEX IF NOT EXISTS idx_rmp_teammate_cover
+                ON recorded_match_players(
+                    match_id, self_puuid, is_self, is_ally, team,
+                    player_puuid, riot_id, incognito, party_id
+                )
+                WHERE role = 'Player';
+            ",
+        )?;
         Ok(())
     }
 
@@ -1503,6 +1548,10 @@ impl Storage {
                     })
                 })?;
 
+        if stats.total_matches == 0 {
+            return Ok((stats, Vec::new()));
+        }
+
         let limit_idx = compiled.params.len() + 1;
         let offset_idx = compiled.params.len() + 2;
         let order_by = crate::filter::compile_history_order_by(query.sort);
@@ -1584,9 +1633,9 @@ impl Storage {
             let mut rows = summary_stmt.query(params_from_iter(compiled.params.iter()))?;
             while let Some(r) = rows.next()? {
                 decided_games += 1;
-                let map_id: String = r.get(0)?;
-                let agent_id: String = r.get(1)?;
-                let outcome: String = r.get(2)?;
+                let map_id = r.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+                let agent_id = r.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+                let outcome = r.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
                 let sk: Option<i64> = r.get(3)?;
                 let sd: Option<i64> = r.get(4)?;
                 let sa: Option<i64> = r.get(5)?;
@@ -1596,7 +1645,11 @@ impl Storage {
                     _ => None,
                 };
                 if !map_id.is_empty() {
-                    let e = map_acc.entry(map_id).or_default();
+                    let e = if let Some(existing) = map_acc.get_mut(map_id) {
+                        existing
+                    } else {
+                        map_acc.entry(map_id.to_owned()).or_default()
+                    };
                     e.games += 1;
                     if is_win {
                         e.wins += 1;
@@ -1609,7 +1662,11 @@ impl Storage {
                     }
                 }
                 if !agent_id.is_empty() {
-                    let e = agent_acc.entry(agent_id).or_default();
+                    let e = if let Some(existing) = agent_acc.get_mut(agent_id) {
+                        existing
+                    } else {
+                        agent_acc.entry(agent_id.to_owned()).or_default()
+                    };
                     e.games += 1;
                     if is_win {
                         e.wins += 1;
@@ -1728,10 +1785,10 @@ impl Storage {
         {
             let mut rows = mate_stmt.query(params_from_iter(compiled.params.iter()))?;
             while let Some(r) = rows.next()? {
-                let puuid: String = r.get(0)?;
-                let riot_id: String = r.get(1)?;
+                let puuid = r.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+                let riot_id = r.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
                 let incognito: Option<i32> = r.get(2)?;
-                let outcome: String = r.get(3)?;
+                let outcome = r.get_ref(3)?.as_str().map_err(rusqlite::Error::from)?;
                 let started_at: i64 = r.get(4)?;
                 let sk: Option<i64> = r.get(5)?;
                 let sd: Option<i64> = r.get(6)?;
@@ -1739,24 +1796,29 @@ impl Storage {
                 let party_sz: Option<i64> = r.get(8)?;
 
                 let masked_now = riot_id.trim().is_empty() || incognito != Some(0);
-                let entry = by_puuid.entry(puuid).or_insert_with(|| MateAcc {
-                    latest_ts: i64::MIN,
-                    display_name: String::new(),
-                    any_masked_or_unknown: false,
-                    games: 0,
-                    wins: 0,
-                    losses: 0,
-                    duo_games: 0,
-                    party_games: 0,
-                    kd_sum: 0.0,
-                    kd_count: 0,
-                });
+                let entry = if let Some(existing) = by_puuid.get_mut(puuid) {
+                    existing
+                } else {
+                    by_puuid.entry(puuid.to_owned()).or_insert_with(|| MateAcc {
+                        latest_ts: i64::MIN,
+                        display_name: String::new(),
+                        any_masked_or_unknown: false,
+                        games: 0,
+                        wins: 0,
+                        losses: 0,
+                        duo_games: 0,
+                        party_games: 0,
+                        kd_sum: 0.0,
+                        kd_count: 0,
+                    })
+                };
                 if masked_now {
                     entry.any_masked_or_unknown = true;
                 }
                 if !riot_id.trim().is_empty() && started_at >= entry.latest_ts {
                     entry.latest_ts = started_at;
-                    entry.display_name = riot_id;
+                    entry.display_name.clear();
+                    entry.display_name.push_str(riot_id);
                 }
                 entry.games += 1;
                 if outcome == "Win" {

@@ -1,6 +1,7 @@
 //! Structured Match History filter AST, deterministic English query-bar lexer,
 //! and parameterized SQLite Schema v3 compiler.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use chrono::Utc;
@@ -746,13 +747,19 @@ pub fn parse_history_sort(input: &str) -> (Option<HistorySort>, String) {
 ///
 /// Unrecognized bare words (such as player Riot IDs) stay in `quick_text`.
 pub fn parse_query_bar(input: &str, catalog: &StaticCatalog) -> (Vec<FilterRule>, String) {
+    let maps = build_map_dictionary(catalog);
+    let agents = build_agent_dictionary(catalog);
+    parse_query_bar_with_dicts(input, &maps, &agents)
+}
+
+fn parse_query_bar_with_dicts(
+    input: &str,
+    maps: &DictSlice,
+    agents: &DictSlice,
+) -> (Vec<FilterRule>, String) {
     let raw_tokens = split_query_tokens(input);
     let mut rules: Vec<FilterRule> = Vec::new();
     let mut leftover: Vec<String> = Vec::new();
-
-    // Pre-collect dynamic map & agent dictionaries from StaticCatalog (plus built-in fallbacks).
-    let maps = build_map_dictionary(catalog);
-    let agents = build_agent_dictionary(catalog);
 
     let mut i = 0usize;
     let mut negated = false;
@@ -1046,7 +1053,7 @@ pub fn parse_query_bar(input: &str, catalog: &StaticCatalog) -> (Vec<FilterRule>
 
         // 12. Dynamic Map match (exact or typo-tolerant) — skip if token contains `#` (Riot ID)
         if !raw.contains('#')
-            && let Some((map_id, label)) = match_dictionary(&low, &maps)
+            && let Some((map_id, label)) = match_dictionary(&low, maps)
         {
             rules.push(FilterRule::Map {
                 op: set_op(negated),
@@ -1061,7 +1068,7 @@ pub fn parse_query_bar(input: &str, catalog: &StaticCatalog) -> (Vec<FilterRule>
 
         // 13. Dynamic Agent match (exact or typo-tolerant) — skip if token contains `#` (Riot ID)
         if !raw.contains('#')
-            && let Some((agent_id, label)) = match_dictionary(&low, &agents)
+            && let Some((agent_id, label)) = match_dictionary(&low, agents)
         {
             let relation = match relation_hint {
                 Some(RelationHint::Enemy) => AgentRelation::Enemy,
@@ -1205,12 +1212,13 @@ fn is_dangling_filler(raw: &str) -> bool {
     )
 }
 
-fn history_query_parts(
+fn history_query_parts_with_dicts(
     text: &str,
-    catalog: &StaticCatalog,
+    maps: &DictSlice,
+    agents: &DictSlice,
 ) -> (Option<HistorySort>, Vec<FilterRule>, String) {
     let (sort, remainder) = parse_history_sort(text);
-    let (rules, quick) = parse_query_bar(&remainder, catalog);
+    let (rules, quick) = parse_query_bar_with_dicts(&remainder, maps, agents);
     (sort, rules, quick)
 }
 
@@ -1219,7 +1227,8 @@ fn history_query_parts(
 fn trim_dangling_tail(
     tokens: &mut Vec<String>,
     expected: &(Option<HistorySort>, Vec<FilterRule>, String),
-    catalog: &StaticCatalog,
+    maps: &DictSlice,
+    agents: &DictSlice,
 ) {
     while let Some(last) = tokens.last() {
         if !(is_dangling_filler(last) || is_history_neg_word(last)) {
@@ -1227,7 +1236,7 @@ fn trim_dangling_tail(
         }
         let mut trial = tokens.clone();
         trial.pop();
-        if history_query_parts(&trial.join(" "), catalog) == *expected {
+        if history_query_parts_with_dicts(&trial.join(" "), maps, agents) == *expected {
             *tokens = trial;
         } else {
             break;
@@ -1248,7 +1257,7 @@ fn trim_dangling_tail(
         }
         let mut trial = tokens.clone();
         trial.remove(i);
-        if history_query_parts(&trial.join(" "), catalog) == *expected {
+        if history_query_parts_with_dicts(&trial.join(" "), maps, agents) == *expected {
             *tokens = trial;
         }
     }
@@ -1261,7 +1270,9 @@ pub fn strip_history_quick_text(input: &str, catalog: &StaticCatalog) -> String 
     if tokens.is_empty() {
         return String::new();
     }
-    let expected = history_query_parts(input, catalog);
+    let maps = build_map_dictionary(catalog);
+    let agents = build_agent_dictionary(catalog);
+    let expected = history_query_parts_with_dicts(input, &maps, &agents);
     if expected.2.trim().is_empty() {
         return input.trim().to_string();
     }
@@ -1278,7 +1289,7 @@ pub fn strip_history_quick_text(input: &str, catalog: &StaticCatalog) -> String 
                 let mut trial = Vec::with_capacity(tokens.len() - len);
                 trial.extend_from_slice(&tokens[..start]);
                 trial.extend_from_slice(&tokens[end..]);
-                let (s, r, q) = history_query_parts(&trial.join(" "), catalog);
+                let (s, r, q) = history_query_parts_with_dicts(&trial.join(" "), &maps, &agents);
                 if s == expected.0 && r == expected.1 && q != cur_quick {
                     tokens = trial;
                     cur_quick = q;
@@ -1299,14 +1310,14 @@ pub fn strip_history_quick_text(input: &str, catalog: &StaticCatalog) -> String 
         }
         let mut trial = tokens.clone();
         trial.remove(i);
-        let parsed = history_query_parts(&trial.join(" "), catalog);
+        let parsed = history_query_parts_with_dicts(&trial.join(" "), &maps, &agents);
         if parsed.0 == expected.0 && parsed.1 == expected.1 && parsed.2.trim().is_empty() {
             tokens = trial;
         }
     }
 
-    let clean_expected = (expected.0, expected.1.clone(), String::new());
-    trim_dangling_tail(&mut tokens, &clean_expected, catalog);
+    let clean_expected = (expected.0, expected.1, String::new());
+    trim_dangling_tail(&mut tokens, &clean_expected, &maps, &agents);
     tokens.join(" ")
 }
 
@@ -1319,11 +1330,13 @@ pub fn strip_history_rule(
     catalog: &StaticCatalog,
 ) -> Option<String> {
     let tokens = split_query_tokens(input);
-    let (base_sort, base_rules, base_quick) = history_query_parts(input, catalog);
+    let maps = build_map_dictionary(catalog);
+    let agents = build_agent_dictionary(catalog);
+    let (base_sort, base_rules, base_quick) = history_query_parts_with_dicts(input, &maps, &agents);
     if target_idx >= base_rules.len() {
         return None;
     }
-    let mut expected_rules = base_rules.clone();
+    let mut expected_rules = base_rules;
     expected_rules.remove(target_idx);
 
     for len in 1..=tokens.len() {
@@ -1332,11 +1345,10 @@ pub fn strip_history_rule(
             let mut trial = Vec::with_capacity(tokens.len() - len);
             trial.extend_from_slice(&tokens[..start]);
             trial.extend_from_slice(&tokens[end..]);
-            if history_query_parts(&trial.join(" "), catalog)
-                == (base_sort, expected_rules.clone(), base_quick.clone())
-            {
-                let clean_expected = (base_sort, expected_rules.clone(), base_quick.clone());
-                trim_dangling_tail(&mut trial, &clean_expected, catalog);
+            let (ts, tr, tq) = history_query_parts_with_dicts(&trial.join(" "), &maps, &agents);
+            if ts == base_sort && tr == expected_rules && tq == base_quick {
+                let clean_expected = (base_sort, expected_rules, base_quick);
+                trim_dangling_tail(&mut trial, &clean_expected, &maps, &agents);
                 return Some(trial.join(" "));
             }
         }
@@ -2118,6 +2130,39 @@ pub fn canonical_queue(input: &str) -> Option<(&'static str, &'static str)> {
 
 /// Damerau-Levenshtein edit distance (supports adjacent character transpositions like `Hvaen` -> `Haven`).
 pub fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    if a.is_ascii() && b.is_ascii() && a.len() <= 32 && b.len() <= 32 {
+        let ab = a.as_bytes();
+        let bb = b.as_bytes();
+        let m = ab.len();
+        let n = bb.len();
+        if m == 0 {
+            return n;
+        }
+        if n == 0 {
+            return m;
+        }
+        let mut prev2 = [0usize; 33];
+        let mut prev1 = [0usize; 33];
+        let mut curr = [0usize; 33];
+        for (j, cell) in prev1.iter_mut().take(n + 1).enumerate() {
+            *cell = j;
+        }
+        for i in 1..=m {
+            curr[0] = i;
+            for j in 1..=n {
+                let cost = usize::from(ab[i - 1] != bb[j - 1]);
+                let mut best = (prev1[j] + 1).min(curr[j - 1] + 1).min(prev1[j - 1] + cost);
+                if i > 1 && j > 1 && ab[i - 1] == bb[j - 2] && ab[i - 2] == bb[j - 1] {
+                    best = best.min(prev2[j - 2] + 1);
+                }
+                curr[j] = best;
+            }
+            prev2[..=n].copy_from_slice(&prev1[..=n]);
+            prev1[..=n].copy_from_slice(&curr[..=n]);
+        }
+        return prev1[n];
+    }
+
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
     let m = a.len();
@@ -2161,98 +2206,152 @@ fn fuzzy_eq(input: &str, target: &str, max_dist: usize) -> bool {
     damerau_levenshtein(input, target) <= max_dist
 }
 
-/// Build dynamic map lookup table `(id, display_name)` from `StaticCatalog`, with built-in
-/// fallbacks when the catalog has not been hydrated yet.
-fn build_map_dictionary(catalog: &StaticCatalog) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = catalog
+enum DictSlice {
+    Static(&'static [(&'static str, &'static str, &'static str)]),
+    Dynamic(Vec<(String, String, String)>),
+}
+
+impl DictSlice {
+    fn iter(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        let (s, d) = match self {
+            Self::Static(slice) => (*slice, [].as_slice()),
+            Self::Dynamic(vec) => ([].as_slice(), vec.as_slice()),
+        };
+        s.iter().copied().chain(
+            d.iter()
+                .map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str())),
+        )
+    }
+}
+
+fn normalize_alnum_lower(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+const FALLBACK_MAPS: &[(&str, &str, &str)] = &[
+    ("/game/maps/ascent/ascent", "Ascent", "ascent"),
+    ("/game/maps/duality/duality", "Bind", "bind"),
+    ("/game/maps/foxtrot/foxtrot", "Breeze", "breeze"),
+    ("/game/maps/canyon/canyon", "Fracture", "fracture"),
+    ("/game/maps/triad/triad", "Haven", "haven"),
+    ("/game/maps/port/port", "Icebox", "icebox"),
+    ("/game/maps/jam/jam", "Lotus", "lotus"),
+    ("/game/maps/pitt/pitt", "Pearl", "pearl"),
+    ("/game/maps/bonsai/bonsai", "Split", "split"),
+    ("/game/maps/juliett/juliett", "Sunset", "sunset"),
+    ("/game/maps/infinity/infinity", "Abyss", "abyss"),
+    ("/game/maps/rook/rook", "Corrode", "corrode"),
+];
+
+const FALLBACK_AGENTS: &[(&str, &str, &str)] = &[
+    ("add6443a-41bd-e414-f6ad-e58d267f4e95", "Jett", "jett"),
+    ("a3bfb853-43b2-7238-a4f1-ad90e9e46bcc", "Reyna", "reyna"),
+    ("8e253930-4c05-31dd-1b6c-968525494517", "Omen", "omen"),
+    ("569fdd95-4d10-43ab-ca70-79becc718b46", "Sage", "sage"),
+    ("320b2a48-4d9b-a075-30f1-1f93a9b638fa", "Sova", "sova"),
+    ("117ed9e3-49f3-6512-3ccf-0cada7e3823b", "Cypher", "cypher"),
+    ("f94c3b30-42be-e959-889c-5aa313dba261", "Raze", "raze"),
+    ("22697a3d-45bf-8dd7-4fec-84a9e28c69d7", "Chamber", "chamber"),
+    ("707eab51-4836-f488-046a-cda6bf494859", "Viper", "viper"),
+    ("6f2a04ca-43e0-be17-7f36-b3908627744d", "Skye", "skye"),
+    (
+        "9f0d8ba9-4140-b941-57d3-a7ad57c6b417",
+        "Brimstone",
+        "brimstone",
+    ),
+    ("eb93336a-449b-9c1b-0a54-a891f7921d69", "Phoenix", "phoenix"),
+    ("5f8d3a7f-467b-97f3-062c-13acf203c006", "Breach", "breach"),
+    ("1e58de9c-4950-5125-93e9-a0aee9f98746", "Killjoy", "killjoy"),
+    ("7f94d92c-4234-0a36-9646-3a87eb8b5c89", "Yoru", "yoru"),
+    ("41fb69c1-4189-7b37-f117-bcaf1e96f1bf", "Astra", "astra"),
+    ("601dbbe7-43ce-be57-2a40-4abd24953621", "KAY/O", "kayo"),
+    ("bb2a4828-46eb-8cd1-e765-15848195d751", "Neon", "neon"),
+    ("dade69b4-4f5a-8528-247b-219e5a1facd6", "Fade", "fade"),
+    ("95b78ed7-4637-86d9-7e41-71ba8c293152", "Harbor", "harbor"),
+    ("e370fa57-4757-3604-3648-499e1f642d3f", "Gekko", "gekko"),
+    (
+        "cc8b64c8-4b25-4ff9-6e7f-37b4da43d235",
+        "Deadlock",
+        "deadlock",
+    ),
+    ("0e38b510-41a8-5780-5e8f-568b2a4f2d6c", "Iso", "iso"),
+    ("1dbf2edd-4729-0984-3115-daa5eed44993", "Clove", "clove"),
+    ("efba5359-4016-a1e5-7626-b1ae76895940", "Vyse", "vyse"),
+    ("b444168c-4e35-8076-db47-ef9bf368f384", "Tejo", "tejo"),
+    ("df1cb487-4902-002e-5c17-d28e83e78588", "Waylay", "waylay"),
+];
+
+/// Build dynamic map lookup table `(id, display_name, norm)` from `StaticCatalog`, with zero-alloc
+/// built-in fallbacks when the catalog has not been hydrated yet.
+fn build_map_dictionary(catalog: &StaticCatalog) -> DictSlice {
+    if catalog.maps_by_url.is_empty() {
+        return DictSlice::Static(FALLBACK_MAPS);
+    }
+    let out: Vec<(String, String, String)> = catalog
         .maps_by_url
         .iter()
         .filter(|(_, a)| !a.display_name.is_empty())
-        .map(|(url, a)| (url.to_ascii_lowercase(), a.display_name.clone()))
+        .map(|(url, a)| {
+            (
+                url.to_ascii_lowercase(),
+                a.display_name.clone(),
+                normalize_alnum_lower(&a.display_name),
+            )
+        })
         .collect();
     if out.is_empty() {
-        for (id, name) in [
-            ("/game/maps/ascent/ascent", "Ascent"),
-            ("/game/maps/duality/duality", "Bind"),
-            ("/game/maps/foxtrot/foxtrot", "Breeze"),
-            ("/game/maps/canyon/canyon", "Fracture"),
-            ("/game/maps/triad/triad", "Haven"),
-            ("/game/maps/port/port", "Icebox"),
-            ("/game/maps/jam/jam", "Lotus"),
-            ("/game/maps/pitt/pitt", "Pearl"),
-            ("/game/maps/bonsai/bonsai", "Split"),
-            ("/game/maps/juliett/juliett", "Sunset"),
-            ("/game/maps/infinity/infinity", "Abyss"),
-            ("/game/maps/rook/rook", "Corrode"),
-        ] {
-            out.push((id.to_string(), name.to_string()));
-        }
+        DictSlice::Static(FALLBACK_MAPS)
+    } else {
+        DictSlice::Dynamic(out)
     }
-    out
 }
 
-/// Build dynamic agent lookup table `(uuid, display_name)` from `StaticCatalog`, with built-in
-/// fallbacks when the catalog has not been hydrated yet.
-fn build_agent_dictionary(catalog: &StaticCatalog) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = catalog
+/// Build dynamic agent lookup table `(uuid, display_name, norm)` from `StaticCatalog`, with
+/// zero-alloc built-in fallbacks when the catalog has not been hydrated yet.
+fn build_agent_dictionary(catalog: &StaticCatalog) -> DictSlice {
+    if catalog.agents.is_empty() {
+        return DictSlice::Static(FALLBACK_AGENTS);
+    }
+    let out: Vec<(String, String, String)> = catalog
         .agents
         .iter()
         .filter(|(_, a)| !a.display_name.is_empty())
-        .map(|(uuid, a)| (uuid.to_ascii_lowercase(), a.display_name.clone()))
+        .map(|(uuid, a)| {
+            (
+                uuid.to_ascii_lowercase(),
+                a.display_name.clone(),
+                normalize_alnum_lower(&a.display_name),
+            )
+        })
         .collect();
     if out.is_empty() {
-        for (id, name) in [
-            ("add6443a-41bd-e414-f6ad-e58d267f4e95", "Jett"),
-            ("a3bfb853-43b2-7238-a4f1-ad90e9e46bcc", "Reyna"),
-            ("8e253930-4c05-31dd-1b6c-968525494517", "Omen"),
-            ("569fdd95-4d10-43ab-ca70-79becc718b46", "Sage"),
-            ("320b2a48-4d9b-a075-30f1-1f93a9b638fa", "Sova"),
-            ("117ed9e3-49f3-6512-3ccf-0cada7e3823b", "Cypher"),
-            ("f94c3b30-42be-e959-889c-5aa313dba261", "Raze"),
-            ("22697a3d-45bf-8dd7-4fec-84a9e28c69d7", "Chamber"),
-            ("707eab51-4836-f488-046a-cda6bf494859", "Viper"),
-            ("6f2a04ca-43e0-be17-7f36-b3908627744d", "Skye"),
-            ("9f0d8ba9-4140-b941-57d3-a7ad57c6b417", "Brimstone"),
-            ("eb93336a-449b-9c1b-0a54-a891f7921d69", "Phoenix"),
-            ("5f8d3a7f-467b-97f3-062c-13acf203c006", "Breach"),
-            ("1e58de9c-4950-5125-93e9-a0aee9f98746", "Killjoy"),
-            ("7f94d92c-4234-0a36-9646-3a87eb8b5c89", "Yoru"),
-            ("41fb69c1-4189-7b37-f117-bcaf1e96f1bf", "Astra"),
-            ("601dbbe7-43ce-be57-2a40-4abd24953621", "KAY/O"),
-            ("bb2a4828-46eb-8cd1-e765-15848195d751", "Neon"),
-            ("dade69b4-4f5a-8528-247b-219e5a1facd6", "Fade"),
-            ("95b78ed7-4637-86d9-7e41-71ba8c293152", "Harbor"),
-            ("e370fa57-4757-3604-3648-499e1f642d3f", "Gekko"),
-            ("cc8b64c8-4b25-4ff9-6e7f-37b4da43d235", "Deadlock"),
-            ("0e38b510-41a8-5780-5e8f-568b2a4f2d6c", "Iso"),
-            ("1dbf2edd-4729-0984-3115-daa5eed44993", "Clove"),
-            ("efba5359-4016-a1e5-7626-b1ae76895940", "Vyse"),
-            ("b444168c-4e35-8076-db47-ef9bf368f384", "Tejo"),
-            ("df1cb487-4902-002e-5c17-d28e83e78588", "Waylay"),
-        ] {
-            out.push((id.to_string(), name.to_string()));
-        }
+        DictSlice::Static(FALLBACK_AGENTS)
+    } else {
+        DictSlice::Dynamic(out)
     }
-    out
 }
 
-fn match_dictionary(token_low: &str, entries: &[(String, String)]) -> Option<(String, String)> {
+fn match_dictionary(token_low: &str, entries: &DictSlice) -> Option<(String, String)> {
     // Pass 1: exact normalized match (also handles "kayo" -> "KAY/O")
-    let norm_in: String = token_low
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
+    let norm_in: Cow<'_, str> = if token_low.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        Cow::Borrowed(token_low)
+    } else {
+        Cow::Owned(
+            token_low
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .collect(),
+        )
+    };
     if norm_in.len() < 3 {
         return None;
     }
-    for (id, label) in entries {
-        let norm_label: String = label
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
-        if norm_in == norm_label {
-            return Some((id.clone(), label.clone()));
+    for (id, label, norm_label) in entries.iter() {
+        if norm_in.as_ref() == norm_label {
+            return Some((id.to_owned(), label.to_owned()));
         }
     }
     // Pass 2: typo-tolerant Damerau-Levenshtein match (min 4 chars)
@@ -2260,12 +2359,7 @@ fn match_dictionary(token_low: &str, entries: &[(String, String)]) -> Option<(St
         return None;
     }
     let mut best: Option<(usize, &str, &str)> = None;
-    for (id, label) in entries {
-        let norm_label: String = label
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
+    for (id, label, norm_label) in entries.iter() {
         if norm_label.len() < 4 {
             continue;
         }
@@ -2273,12 +2367,12 @@ fn match_dictionary(token_low: &str, entries: &[(String, String)]) -> Option<(St
         if norm_in.len().abs_diff(norm_label.len()) > max_dist {
             continue;
         }
-        let d = damerau_levenshtein(&norm_in, &norm_label);
+        let d = damerau_levenshtein(&norm_in, norm_label);
         if d <= max_dist && best.is_none_or(|(bd, _, _)| d < bd) {
-            best = Some((d, id.as_str(), label.as_str()));
+            best = Some((d, id, label));
         }
     }
-    best.map(|(_, id, label)| (id.to_string(), label.to_string()))
+    best.map(|(_, id, label)| (id.to_owned(), label.to_owned()))
 }
 
 /// An autocomplete or history-derived search suggestion shown below the Match History search bar.
@@ -2309,16 +2403,16 @@ pub fn suggest_history_queries(
         let mut ally_counts: std::collections::HashMap<&str, usize> = Default::default();
 
         for m in matches {
-            if let Some((_, name)) = maps.iter().find(|(id, label)| {
+            if let Some((_, name, _)) = maps.iter().find(|(id, label, _)| {
                 id.eq_ignore_ascii_case(&m.map_id) || label.eq_ignore_ascii_case(&m.map_id)
             }) {
-                *map_counts.entry(name.as_str()).or_insert(0) += 1;
+                *map_counts.entry(name).or_insert(0) += 1;
             }
-            if let Some((_, name)) = agents.iter().find(|(id, label)| {
+            if let Some((_, name, _)) = agents.iter().find(|(id, label, _)| {
                 id.eq_ignore_ascii_case(&m.self_agent_id)
                     || label.eq_ignore_ascii_case(&m.self_agent_id)
             }) {
-                *agent_counts.entry(name.as_str()).or_insert(0) += 1;
+                *agent_counts.entry(name).or_insert(0) += 1;
             }
             for p in &m.players {
                 if p.is_self || !team_is_ally(p.team, m.self_team, m.is_ffa) {
@@ -2419,15 +2513,13 @@ pub fn suggest_history_queries(
         }
     };
 
-    for (_, name) in &maps {
-        let n_low = name.to_ascii_lowercase();
-        if n_low.starts_with(&last_low) || (last_low.len() >= 4 && fuzzy_eq(&last_low, &n_low, 1)) {
+    for (_, name, n_low) in maps.iter() {
+        if n_low.starts_with(&last_low) || (last_low.len() >= 4 && fuzzy_eq(&last_low, n_low, 1)) {
             push_completion(&mut out, name, "Map");
         }
     }
-    for (_, name) in &agents {
-        let n_low = name.to_ascii_lowercase();
-        if n_low.starts_with(&last_low) || (last_low.len() >= 4 && fuzzy_eq(&last_low, &n_low, 1)) {
+    for (_, name, n_low) in agents.iter() {
+        if n_low.starts_with(&last_low) || (last_low.len() >= 4 && fuzzy_eq(&last_low, n_low, 1)) {
             push_completion(&mut out, name, "Agent");
         }
     }
@@ -2776,7 +2868,8 @@ pub fn compile_match_filter(
                 let pat = b.bind(escape_like(query.trim()));
                 let rel_cond = match relation {
                     PlayerRelation::WithAlly => {
-                        "AND rmp.is_ally = 1 AND rmp.is_self = 0 AND m.is_ffa = 0"
+                        b.push("m.is_ffa = 0");
+                        "AND rmp.is_ally = 1 AND rmp.is_self = 0"
                     }
                     PlayerRelation::AgainstEnemy => "AND rmp.is_ally = 0 AND rmp.is_self = 0",
                     PlayerRelation::Any => "AND rmp.is_self = 0",
@@ -2787,15 +2880,19 @@ pub fn compile_match_filter(
                     ""
                 };
                 b.push(format!(
-                    "EXISTS (SELECT 1 FROM recorded_match_players rmp \
-                     WHERE rmp.match_id = m.match_id AND rmp.self_puuid = m.self_puuid \
-                       AND rmp.role = 'Player' {rel_cond} {privacy_cond} \
-                       AND (rmp.riot_id LIKE {pat} ESCAPE '\\' \
-                            OR rmp.player_puuid LIKE {pat} ESCAPE '\\' \
-                            OR rmp.player_puuid IN (
-                                SELECT lower(puuid) FROM players WHERE game_name || '#' || tag_line LIKE {pat} ESCAPE '\\'
-                                UNION ALL
-                                SELECT lower(puuid) FROM riot_id_history WHERE game_name || '#' || tag_line LIKE {pat} ESCAPE '\\')))"
+                    "(m.match_id, m.self_puuid) IN (
+                        SELECT rmp.match_id, rmp.self_puuid FROM recorded_match_players rmp
+                        WHERE rmp.role = 'Player' {rel_cond} {privacy_cond}
+                          AND (rmp.riot_id LIKE {pat} ESCAPE '\\' OR rmp.player_puuid LIKE {pat} ESCAPE '\\')
+                        UNION
+                        SELECT rmp.match_id, rmp.self_puuid FROM recorded_match_players rmp
+                        WHERE rmp.role = 'Player' {rel_cond} {privacy_cond}
+                          AND rmp.player_puuid IN (
+                              SELECT lower(puuid) FROM players WHERE game_name || '#' || tag_line LIKE {pat} ESCAPE '\\'
+                              UNION ALL
+                              SELECT lower(puuid) FROM riot_id_history WHERE game_name || '#' || tag_line LIKE {pat} ESCAPE '\\'
+                          )
+                    )"
                 ));
             }
             FilterRule::Dodge(df) => {
@@ -2908,15 +3005,19 @@ pub fn compile_match_filter(
             "(lower(m.map_id) LIKE {pat} ESCAPE '\\' \
               OR lower(m.self_riot_id) LIKE {pat} ESCAPE '\\' \
               OR lower(m.server_label) LIKE {pat} ESCAPE '\\' \
-              OR (m.match_id,m.self_puuid) IN (SELECT rmp.match_id,rmp.self_puuid FROM recorded_match_players rmp
-                         WHERE rmp.role = 'Player' {privacy_cond}
-                           AND (rmp.riot_id LIKE {pat} ESCAPE '\\'
-                                OR lower(rmp.player_puuid) LIKE {pat} ESCAPE '\\'
-                                OR rmp.player_puuid IN (
-                                    SELECT h.puuid FROM riot_id_history h
-                                    WHERE lower(h.game_name || '#' || h.tag_line) LIKE {pat} ESCAPE '\\'
-                                       OR lower(h.game_name) LIKE {pat} ESCAPE '\\'
-                                ))))"
+              OR (m.match_id,m.self_puuid) IN (
+                  SELECT rmp.match_id, rmp.self_puuid FROM recorded_match_players rmp
+                  WHERE rmp.role = 'Player' {privacy_cond}
+                    AND (rmp.riot_id LIKE {pat} ESCAPE '\\'
+                         OR rmp.player_puuid LIKE {pat} ESCAPE '\\')
+                  UNION
+                  SELECT rmp.match_id, rmp.self_puuid FROM recorded_match_players rmp
+                  WHERE rmp.role = 'Player' {privacy_cond}
+                    AND rmp.player_puuid IN (
+                        SELECT h.puuid FROM riot_id_history h
+                        WHERE h.game_name || '#' || h.tag_line LIKE {pat} ESCAPE '\\'
+                    )
+              ))"
         ));
     }
 
