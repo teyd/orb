@@ -1,5 +1,9 @@
 use rune::{El, ScrollSpec, col, el, row, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, ScrollBar};
+use rune_kit::{
+    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
+    ScrollBar,
+};
+use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{GamePhase, SavedAccount, tier_short_name};
 use crate::riot::RiotCommand;
@@ -62,7 +66,7 @@ fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         .color(k.c.text_base),
                 )
                 .child(
-                    text("Local Riot Client sessions encrypted locally on this PC. Use Add Account instead of Sign Out.")
+                    text("Encrypted local Riot sessions. Keep Orb running while playing and switch here instead of signing out in Riot Client.")
                         .font(ui_style(k, 12.0))
                         .color(k.c.text_faint),
                 ),
@@ -214,6 +218,7 @@ fn account_row(s: &AppState, acct: &SavedAccount, k: &Kit, m: DensityMetrics) ->
     };
 
     let puuid_switch = acct.puuid.clone();
+    let puuid_delete = acct.puuid.clone();
     let can_switch = acct.has_session && !is_current && !s.valorant_running;
     let action_btn = if can_switch {
         Button::new("Switch")
@@ -226,9 +231,23 @@ fn account_row(s: &AppState, acct: &SavedAccount, k: &Kit, m: DensityMetrics) ->
                 }
             })
             .build(k)
+            .key(format!("acct-switch-{}", acct.puuid))
     } else {
-        el()
+        el().key(format!("acct-switch-empty-{}", acct.puuid))
     };
+
+    let remove_btn = IconButton::new(&oc_icons::CLOSE)
+        .control_size(ControlSize::Small)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Remove saved account")
+        .help("Remove this account from Orb's saved list (does not affect Riot Client or Match History)")
+        .on_press(move |s: &mut AppState| {
+            if let Some(tx) = &s.cmd_tx {
+                let _ = tx.send(RiotCommand::DeleteSavedAccount(puuid_delete.clone()));
+            }
+        })
+        .build(k)
+        .key(format!("acct-del-{}", acct.puuid));
 
     row()
         .key(format!("acct-{}", acct.puuid))
@@ -271,5 +290,13 @@ fn account_row(s: &AppState, acct: &SavedAccount, k: &Kit, m: DensityMetrics) ->
             ),
         )
         .child(el().w(96.0).child(status_badge))
-        .child(el().w(84.0).child(action_btn))
+        .child(
+            row()
+                .w(116.0)
+                .gap(6.0)
+                .center_y()
+                .justify_end()
+                .child(action_btn)
+                .child(remove_btn),
+        )
 }

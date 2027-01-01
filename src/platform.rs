@@ -598,7 +598,108 @@ pub fn relaunch_riot_client() -> Result<(), String> {
     launch_riot_client()
 }
 
+/// Lightweight `(byte_len, modified)` fingerprint of `RiotGamesPrivateSettings.yaml` so the
+/// Riot worker can detect hourly `refresh_token` rotations without reading unchanged files.
+pub fn riot_private_settings_fingerprint() -> Option<(u64, std::time::SystemTime)> {
+    let meta = std::fs::metadata(riot_private_settings_path()).ok()?;
+    let modified = meta.modified().ok()?;
+    Some((meta.len(), modified))
+}
+
+fn is_riot_auth_section(key: &str) -> bool {
+    key.eq_ignore_ascii_case("psl") || key.eq_ignore_ascii_case("riot-login")
+}
+
+/// Split a top-level YAML document (`RiotGamesPrivateSettings.yaml`) into `(key, raw_block)` pairs
+/// while preserving Riot Client's exact indentation, quoting, and line endings byte-for-byte.
+fn split_yaml_top_sections(yaml: &str) -> (String, Vec<(String, String)>) {
+    let mut preamble = String::new();
+    let mut sections: Vec<(String, String)> = Vec::new();
+    for line in yaml.split_inclusive('\n') {
+        let is_top_key = !line.is_empty()
+            && !line.starts_with([' ', '\t', '-', '#', '\r', '\n'])
+            && line.contains(':');
+        if is_top_key {
+            let key = line
+                .split_once(':')
+                .map(|(k, _)| k.trim().to_string())
+                .unwrap_or_default();
+            sections.push((key, line.to_string()));
+        } else if let Some((_, block)) = sections.last_mut() {
+            block.push_str(line);
+        } else {
+            preamble.push_str(line);
+        }
+    }
+    (preamble, sections)
+}
+
+/// Remove only per-account auth sections (`psl`, `riot-login`) while keeping machine-wide
+/// `rso-authenticator` (`tdid`, "Remember this app for 30 days") and any other namespaces intact.
+/// Returns `None` if no non-auth sections remain.
+pub fn strip_psl_preserving_tdid(yaml: &str) -> Option<String> {
+    let (preamble, sections) = split_yaml_top_sections(yaml);
+    let kept: Vec<&str> = sections
+        .iter()
+        .filter(|(k, _)| !is_riot_auth_section(k))
+        .map(|(_, block)| block.as_str())
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    let mut out = preamble;
+    for block in kept {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(block);
+    }
+    Some(out)
+}
+
+/// Combine the target account's auth sections (`psl`, `riot-login`) from `target_yaml` with the
+/// machine's current live `rso-authenticator` (`tdid`) and non-auth sections from `live_yaml`
+/// so switching accounts never clobbers the live 30-day trusted device cookie.
+pub fn merge_target_psl_with_live_tdid(target_yaml: &str, live_yaml: &str) -> String {
+    let (target_pre, target_sections) = split_yaml_top_sections(target_yaml);
+    let (_, live_sections) = split_yaml_top_sections(live_yaml);
+
+    let mut out = target_pre;
+    // 1. Auth sections come from the target account snapshot.
+    for (key, block) in &target_sections {
+        if is_riot_auth_section(key) {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(block);
+        }
+    }
+    // 2. Non-auth sections (including `rso-authenticator.tdid`) prefer the live on-disk file.
+    let mut emitted_non_auth: Vec<String> = Vec::new();
+    for (key, block) in &live_sections {
+        if !is_riot_auth_section(key) {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(block);
+            emitted_non_auth.push(key.to_ascii_lowercase());
+        }
+    }
+    // 3. Fall back to target's non-auth sections only if absent from the live file.
+    for (key, block) in &target_sections {
+        if !is_riot_auth_section(key) && !emitted_non_auth.contains(&key.to_ascii_lowercase()) {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(block);
+        }
+    }
+    out
+}
+
 /// Switch accounts and open Riot Client. Refuses to run if VALORANT is currently active.
+/// Preserves the machine's live `rso-authenticator.tdid` ("Remember this app for 30 days")
+/// while swapping only the per-account `psl` / `riot-login` auth sections.
 pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8]) -> Result<(), String> {
     if crate::runtime::isolated() {
         return Err("Switching Riot accounts is disabled in Orb Dev read-only mode.".to_string());
@@ -614,8 +715,15 @@ pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8]) -> Result<(), Strin
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to prepare Riot Client Data directory: {e}"))?;
     }
+    let merged_bytes: Vec<u8> = match std::fs::read_to_string(&target) {
+        Ok(live_yaml) if !live_yaml.trim().is_empty() => {
+            let target_str = String::from_utf8_lossy(decrypted_yaml);
+            merge_target_psl_with_live_tdid(&target_str, &live_yaml).into_bytes()
+        }
+        _ => decrypted_yaml.to_vec(),
+    };
     let tmp = target.with_extension("yaml.orb.tmp");
-    std::fs::write(&tmp, decrypted_yaml)
+    std::fs::write(&tmp, &merged_bytes)
         .map_err(|e| format!("Failed to write temporary session file: {e}"))?;
     if std::fs::rename(&tmp, &target).is_err() {
         std::fs::copy(&tmp, &target)
@@ -626,9 +734,9 @@ pub fn switch_riot_account_and_launch(decrypted_yaml: &[u8]) -> Result<(), Strin
     launch_riot_client()
 }
 
-/// Close Riot Client natively, clear only the local `RiotGamesPrivateSettings.yaml` (never
-/// clicking Sign Out so the previous account's server-side session stays valid), and open Riot
-/// Client at the sign-in screen to add another account.
+/// Close Riot Client natively, clear only the per-account auth section in
+/// `RiotGamesPrivateSettings.yaml` while preserving `rso-authenticator.tdid` ("Remember this
+/// app for 30 days"), and open Riot Client at the sign-in screen to add another account.
 pub fn prepare_clean_riot_login() -> Result<(), String> {
     if crate::runtime::isolated() {
         return Err("Adding Riot accounts is disabled in Orb Dev read-only mode.".to_string());
@@ -641,8 +749,22 @@ pub fn prepare_clean_riot_login() -> Result<(), String> {
 
     let target = riot_private_settings_path();
     if target.exists() {
-        std::fs::remove_file(&target)
-            .map_err(|e| format!("Failed to clear local Riot Client session: {e}"))?;
+        let preserved = std::fs::read_to_string(&target)
+            .ok()
+            .and_then(|raw| strip_psl_preserving_tdid(&raw));
+        if let Some(cleaned) = preserved {
+            let tmp = target.with_extension("yaml.orb.tmp");
+            std::fs::write(&tmp, cleaned.as_bytes())
+                .map_err(|e| format!("Failed to write cleaned Riot Client settings: {e}"))?;
+            if std::fs::rename(&tmp, &target).is_err() {
+                std::fs::copy(&tmp, &target)
+                    .map_err(|e| format!("Failed to update RiotGamesPrivateSettings.yaml: {e}"))?;
+                let _ = std::fs::remove_file(&tmp);
+            }
+        } else {
+            std::fs::remove_file(&target)
+                .map_err(|e| format!("Failed to clear local Riot Client session: {e}"))?;
+        }
     }
 
     launch_riot_client()
@@ -799,5 +921,41 @@ psl:
 
         let signed_out = "psl:\n  authorization:\n    riot-client:\n      refresh_token: \"\"\n";
         assert!(!has_persisted_riot_session(signed_out));
+    }
+
+    #[test]
+    fn preserves_live_tdid_on_clean_login_and_account_switch() {
+        let live = concat!(
+            "psl:\n",
+            "    authorization:\n",
+            "        riot-client:\n",
+            "            refresh_token: \"live-account-a-token\"\n",
+            "rso-authenticator:\n",
+            "    tdid:\n",
+            "        id: \"live-trusted-device-999\"\n",
+        );
+        let target = concat!(
+            "psl:\n",
+            "    authorization:\n",
+            "        riot-client:\n",
+            "            refresh_token: \"target-account-b-token\"\n",
+            "rso-authenticator:\n",
+            "    tdid:\n",
+            "        id: \"stale-old-device-111\"\n",
+        );
+
+        // Clean login drops `psl:` while keeping `rso-authenticator.tdid` intact.
+        let cleaned = strip_psl_preserving_tdid(live).expect("tdid section should be preserved");
+        assert!(!has_persisted_riot_session(&cleaned));
+        assert!(cleaned.contains("live-trusted-device-999"));
+        assert!(!cleaned.contains("live-account-a-token"));
+
+        // Account switch uses target's `psl:` + machine's live `rso-authenticator.tdid`.
+        let merged = merge_target_psl_with_live_tdid(target, live);
+        assert!(has_persisted_riot_session(&merged));
+        assert!(merged.contains("target-account-b-token"));
+        assert!(merged.contains("live-trusted-device-999"));
+        assert!(!merged.contains("stale-old-device-111"));
+        assert!(!merged.contains("live-account-a-token"));
     }
 }

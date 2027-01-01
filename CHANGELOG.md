@@ -1,5 +1,9 @@
 ## Unreleased
 
+### improvements
+
+- **Account Manager reliability & remove button:** Preserve Riot Client's 30-day trusted device cookie (`rso-authenticator.tdid`) when adding or switching accounts, continuously capture Riot's hourly rotating refresh tokens while playing, prevent transient Riot Client startup errors from clearing saved sessions, and add a remove button for saved accounts.
+
 ## Orb 0.9.8
 
 ### improvements

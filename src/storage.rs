@@ -1113,9 +1113,9 @@ impl Storage {
     }
 
     pub fn get_account_session_blob(&self, puuid: &str) -> Result<Option<Vec<u8>>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT session_blob_dpapi FROM accounts WHERE puuid = ?1")?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT session_blob_dpapi FROM accounts WHERE LOWER(puuid) = LOWER(?1)",
+        )?;
         stmt.query_row(params![puuid], |row| row.get(0))
             .optional()
             .map(|opt| opt.flatten())
@@ -1125,7 +1125,7 @@ impl Storage {
     pub fn delete_saved_account(&self, puuid: &str) -> Result<()> {
         let mut stmt = self
             .conn
-            .prepare_cached("DELETE FROM accounts WHERE puuid = ?1")?;
+            .prepare_cached("DELETE FROM accounts WHERE LOWER(puuid) = LOWER(?1)")?;
         stmt.execute(params![puuid])?;
         Ok(())
     }

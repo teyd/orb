@@ -1237,6 +1237,8 @@ async fn run_service_loop(
         Arc::new(Mutex::new(None));
     let mut last_active_puuid: Option<String> = None;
     let mut pending_switch: Option<(String, Instant)> = None;
+    let mut last_private_settings_fp: Option<(u64, std::time::SystemTime)> = None;
+    let mut unauthenticated_since: Option<Instant> = None;
 
     // Adaptive disconnected polling: 3s while connected; when disconnected and the Riot Config
     // directory is watched, rely on OS file events with a 30s fallback; otherwise back off 5->15->30s.
@@ -1686,11 +1688,14 @@ async fn run_service_loop(
                         auth_wait_logged = true;
                     }
                     // Riot Client is running (lockfile readable), yet no active session exists.
-                    // If the disk YAML was also cleared, the user signed out or a restored token
-                    // was rejected (401 invalid_grant) — invalidate the stale DB snapshot.
+                    // Wait for PSLProvider startup (~2-4s of transient HTTP 400s) to settle
+                    // before ever treating a missing disk session as a genuine sign-out or
+                    // expired token (`401 invalid_grant`).
+                    let unauth_started = *unauthenticated_since.get_or_insert_with(Instant::now);
                     if !isolated
                         && account_manager_enabled
                         && !platform::has_persisted_riot_session_on_disk()
+                        && unauth_started.elapsed() >= Duration::from_secs(15)
                     {
                         if let Some(puuid) = last_active_puuid.take()
                             && let Ok(db) = storage.lock()
@@ -1708,7 +1713,7 @@ async fn run_service_loop(
                             );
                         }
                         if let Some((target_puuid, started_at)) = &pending_switch
-                            && started_at.elapsed() >= Duration::from_secs(4)
+                            && started_at.elapsed() >= Duration::from_secs(15)
                         {
                             let target = target_puuid.clone();
                             pending_switch = None;
@@ -3245,8 +3250,31 @@ async fn run_service_loop(
                         reset_session = true;
                         continue;
                     };
+                    unauthenticated_since = None;
                     auth.access_token = ent.access_token;
                     auth.entitlements_jwt = ent.token;
+                    // Continuously capture Riot Client's ~59-minute rotating `refresh_token`
+                    // writes in `RiotGamesPrivateSettings.yaml` without reading unchanged files.
+                    if !isolated && account_manager_enabled {
+                        let fp = platform::riot_private_settings_fingerprint();
+                        if fp.is_some() && fp != last_private_settings_fp {
+                            if let Ok(raw) =
+                                platform::snapshot_riot_private_settings(Some(&auth.self_puuid))
+                                && let Ok(blob) = platform::dpapi_protect(&raw)
+                                && let Ok(db) = storage.lock()
+                                && db
+                                    .update_account_session_if_saved(
+                                        &auth.self_puuid,
+                                        &blob,
+                                        Utc::now().timestamp(),
+                                    )
+                                    .unwrap_or(false)
+                            {
+                                debug!("captured rotated Riot Client session token");
+                            }
+                            last_private_settings_fp = fp;
+                        }
+                    }
                     let session = remote.get_session(auth).await;
                     if let Ok(sess) = session {
                         if !valorant_active {
