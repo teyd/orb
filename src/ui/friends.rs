@@ -332,10 +332,9 @@ fn friend_rows_card(items: &[&FriendEntry], s: &AppState, k: &Kit, m: DensityMet
     for (idx, f) in items.iter().enumerate() {
         if idx > 0 {
             card = card.child(
-                el().key(format!("friend-sep-{}", f.puuid))
-                    .h(0.5)
-                    .mx(m.cell_inset)
-                    .fill(k.c.border_muted),
+                super::theme::divider_h(k)
+                    .key(format!("friend-sep-{}", f.puuid))
+                    .mx(m.cell_inset),
             );
         }
         let selected = s
@@ -579,10 +578,9 @@ fn view_friend_requests(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             for (idx, req) in incoming.iter().enumerate() {
                 if idx > 0 {
                     card = card.child(
-                        el().key(format!("freq-in-sep-{}", req.pid))
-                            .h(0.5)
-                            .mx(m.cell_inset)
-                            .fill(k.c.border_muted),
+                        super::theme::divider_h(k)
+                            .key(format!("freq-in-sep-{}", req.pid))
+                            .mx(m.cell_inset),
                     );
                 }
                 let busy = s.friend_request_pending_pids.contains(&req.pid);
@@ -664,10 +662,9 @@ fn view_friend_requests(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
             for (idx, req) in outgoing.iter().enumerate() {
                 if idx > 0 {
                     card = card.child(
-                        el().key(format!("freq-out-sep-{}", req.pid))
-                            .h(0.5)
-                            .mx(m.cell_inset)
-                            .fill(k.c.border_muted),
+                        super::theme::divider_h(k)
+                            .key(format!("freq-out-sep-{}", req.pid))
+                            .mx(m.cell_inset),
                     );
                 }
                 let busy = s.friend_request_pending_pids.contains(&req.pid);
@@ -884,7 +881,7 @@ pub fn view_whisper_panel(w: &ActiveWhisperState, k: &Kit, _m: DensityMetrics) -
         .min_h(0.0)
         .fill(k.c.bg_base)
         .child(header)
-        .child(el().h(0.5).fill(k.c.border_muted))
+        .child(super::theme::divider_h(k))
         .child(
             col()
                 .key("whisper-transcript-scroll")
@@ -894,6 +891,6 @@ pub fn view_whisper_panel(w: &ActiveWhisperState, k: &Kit, _m: DensityMetrics) -
                 .child(msg_list)
                 .scroll_bar(k),
         )
-        .child(el().h(0.5).fill(k.c.border_muted))
+        .child(super::theme::divider_h(k))
         .child(composer)
 }

@@ -90,33 +90,36 @@ pub fn clear_box_button(
         .key(key)
 }
 
-#[allow(clippy::too_many_arguments)]
+pub struct LiveChipProps<'a> {
+    pub key: String,
+    pub prefix: &'a str,
+    pub value: String,
+    pub fg: Color,
+    pub value_fg: Color,
+    pub bg: Color,
+    pub border: Color,
+    pub help: &'a str,
+}
+
 pub fn live_chip(
-    key: String,
-    prefix: String,
-    value: String,
-    fg: Color,
-    value_fg: Color,
-    bg: Color,
-    border: Color,
-    help: impl Into<String>,
+    props: LiveChipProps<'_>,
     on_press: impl Fn(&mut AppState) + 'static,
     k: &Kit,
 ) -> El {
     let cb: Rc<dyn Fn(&mut AppState)> = Rc::new(on_press);
     let cb_key = cb.clone();
     let mut r = row()
-        .key(key)
+        .key(props.key)
         .h(26.0)
         .px(9.0)
         .gap(5.0)
         .radius(k.radius.md)
-        .fill(bg)
-        .border(0.5, border)
+        .fill(props.bg)
+        .border(0.5, props.border)
         .center_y()
         .focusable(true)
-        .hover(bg.mix(fg, 0.1))
-        .help(help)
+        .hover(props.bg.mix(props.fg, 0.1))
+        .help(props.help)
         .on_press(move |s: &mut AppState| cb(s))
         .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
             if ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " ") {
@@ -126,9 +129,17 @@ pub fn live_chip(
                 false
             }
         });
-    if !prefix.is_empty() {
-        r = r.child(text(prefix).font(ui_style(k, 11.0)).color(fg.alpha(0.88)));
+    if !props.prefix.is_empty() {
+        r = r.child(
+            text(props.prefix)
+                .font(ui_style(k, 11.0))
+                .color(props.fg.alpha(0.88)),
+        );
     }
-    r.child(text(value).font(ui_medium_style(k, 11.5)).color(value_fg))
-        .child(icon(&oc_icons::CLOSE, 11.0).color(fg.alpha(0.8)))
+    r.child(
+        text(props.value)
+            .font(ui_medium_style(k, 11.5))
+            .color(props.value_fg),
+    )
+    .child(icon(&oc_icons::CLOSE, 11.0).color(props.fg.alpha(0.8)))
 }

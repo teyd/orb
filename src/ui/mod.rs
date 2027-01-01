@@ -15,7 +15,7 @@ mod sync;
 pub mod theme;
 
 use rune::{
-    Anim, Color, Cx, El, Icon, ImageCache, Key, KeyEvent, Tx, Waker, WindowBackdrop, col, el, icon,
+    Anim, Color, Cx, El, Icon, ImageCache, Key, KeyEvent, Tx, Waker, WindowBackdrop, col, icon,
     row, text,
 };
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit};
@@ -37,7 +37,7 @@ use crate::ui::shop::view_shop;
 use crate::ui::state::{AppState, Route, SettingsCategory};
 use crate::ui::theme::{
     DensityMetrics, ICON_ACCOUNTS, ICON_BLOCK, ICON_FLAG, ICON_FRIENDS, ICON_HISTORY, ICON_LIVE,
-    ICON_SHOP, ICON_USERS, app_kit, tabular_style, ui_medium_style, ui_style,
+    ICON_SHOP, ICON_USERS, app_kit, divider_h, divider_v, tabular_style, ui_medium_style, ui_style,
 };
 
 /// Sample only frames Rune already decided to draw. No polling timer or extra redraws.
@@ -376,19 +376,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             && let Some(ins) = &s.inspector
         {
             panel_body = panel_body
-                .child(
-                    el().key("orb-inspector-divider")
-                        .w(0.5)
-                        .fill(k.c.border_muted),
-                )
+                .child(divider_v(k).key("orb-inspector-divider"))
                 .child(view_inspector(s, ins, k, m));
         } else if let Some(w) = &s.active_whisper {
             panel_body = panel_body
-                .child(
-                    el().key("orb-whisper-divider")
-                        .w(0.5)
-                        .fill(k.c.border_muted),
-                )
+                .child(divider_v(k).key("orb-whisper-divider"))
                 .child(view_whisper_panel(w, k, m));
         }
     } else if s.route != Route::LiveMatch
@@ -396,11 +388,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         && let Some(ins) = &s.inspector
     {
         panel_body = panel_body
-            .child(
-                el().key("orb-inspector-divider")
-                    .w(0.5)
-                    .fill(k.c.border_muted),
-            )
+            .child(divider_v(k).key("orb-inspector-divider"))
             .child(view_inspector(s, ins, k, m));
     }
 
@@ -417,7 +405,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .border(0.5, k.c.border_muted)
         .clip_soft(0.0)
         .child(panel_header)
-        .child(el().key("orb-panel-divider").h(0.5).fill(k.c.border_muted));
+        .child(divider_h(k).key("orb-panel-divider"));
 
     if let Some(secs) = s.rate_limit_banner {
         panel = panel.child(
@@ -562,7 +550,8 @@ fn view_panel_header(s: &AppState, k: &Kit, link_menu: &mut Option<El>) -> El {
                     .key("back-to-match-history"),
             )
             .child(
-                el().key("header-detail-sep")
+                divider_v(k)
+                    .key("header-detail-sep")
                     .w(1.0)
                     .h(14.0)
                     .fill(k.c.border_base),

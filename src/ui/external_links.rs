@@ -1,4 +1,4 @@
-use rune::{El, col, el};
+use rune::{El, col};
 use rune_kit::{Button, ButtonVariant, Kit, ScrollBar};
 
 use super::state::{AppState, InspectorState, Route, SettingsCategory};
@@ -111,7 +111,7 @@ pub(super) fn picker(s: &AppState, k: &Kit, menu_slot: &mut Option<El>, target: 
                     .build(k),
             );
         }
-        menu = menu.child(el().h(0.5).fill(k.c.border_muted)).child(
+        menu = menu.child(super::theme::divider_h(k)).child(
             Button::new("Manage external links…")
                 .variant(ButtonVariant::Ghost)
                 .on_press(manage)

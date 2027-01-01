@@ -13,8 +13,8 @@ use crate::riot::{RiotCommand, RosterPlayer};
 use crate::ui::state::{AppState, FriendsStatus, Route};
 use crate::ui::theme::{
     DensityMetrics, ICON_BLOCK, ICON_FLAG, ICON_LIVE, agent_portrait, agent_portrait_pregame,
-    blue_team, disconnected_state_block, party_badge, rank_icon, red_team, split_action_pill,
-    tabular_style, ui_medium_style, ui_style,
+    blue_team, disconnected_state_block, divider_h, party_badge, rank_icon, red_team,
+    split_action_pill, tabular_style, ui_medium_style, ui_style,
 };
 
 pub fn view_live_match(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
@@ -480,13 +480,11 @@ fn view_party_card(s: &AppState, k: &Kit, m: DensityMetrics) -> Option<El> {
                     .color(k.c.danger.fg),
             );
         }
-        card = card
-            .child(el().h(0.5).fill(k.c.border_muted))
-            .child(join_box);
+        card = card.child(divider_h(k)).child(join_box);
     }
 
     if s.party_manage_open {
-        card = card.child(el().h(0.5).fill(k.c.border_muted));
+        card = card.child(divider_h(k));
 
         // 1. Members list
         let mut members_col = col().gap(4.0);
@@ -1147,7 +1145,7 @@ fn coach_observer_row(s: &AppState, p: &RosterPlayer, k: &Kit, m: DensityMetrics
 }
 
 fn row_divider(k: &Kit, inset: f32) -> El {
-    el().h(0.5).mx(inset).fill(k.c.border_muted)
+    divider_h(k).mx(inset)
 }
 
 fn team_section_header(

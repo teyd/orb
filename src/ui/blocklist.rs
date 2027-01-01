@@ -5,7 +5,7 @@ use crate::models::{BlockedPlayer, GamePhase};
 use crate::riot::RiotCommand;
 use crate::ui::state::{AppState, FriendsStatus};
 use crate::ui::theme::{
-    DensityMetrics, ICON_BLOCK, disconnected_state_block, ui_medium_style, ui_style,
+    DensityMetrics, ICON_BLOCK, disconnected_state_block, divider_h, ui_medium_style, ui_style,
 };
 
 pub fn view_blocklist(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
@@ -140,10 +140,9 @@ pub fn view_blocklist(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         for (idx, b) in filtered.iter().enumerate() {
             if idx > 0 {
                 card = card.child(
-                    el().key(format!("blocked-sep-{}", b.puuid))
-                        .h(0.5)
-                        .mx(m.cell_inset)
-                        .fill(k.c.border_muted),
+                    divider_h(k)
+                        .key(format!("blocked-sep-{}", b.puuid))
+                        .mx(m.cell_inset),
                 );
             }
             let puuid = b.puuid.clone();

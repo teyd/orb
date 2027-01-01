@@ -4,7 +4,9 @@ use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{PlayerRecord, ProjectedIdentity};
 use crate::ui::state::AppState;
-use crate::ui::theme::{DensityMetrics, ICON_FLAG, selected_row_bg, ui_medium_style, ui_style};
+use crate::ui::theme::{
+    DensityMetrics, ICON_FLAG, divider_h, selected_row_bg, ui_medium_style, ui_style,
+};
 
 pub fn view_dodge_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     let query = s.search_edit.text.trim().to_ascii_lowercase();
@@ -38,7 +40,7 @@ pub fn view_dodge_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         .child(text("Remove").font(ui_style(k, 11.0)).color(k.c.text_faint)),
                 ),
         )
-        .child(el().h(0.5).fill(k.c.border_muted));
+        .child(divider_h(k));
 
     if filtered.is_empty() {
         let empty_msg = if s.dodged_players.is_empty() {
@@ -57,10 +59,9 @@ pub fn view_dodge_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         for (idx, rec) in filtered.iter().enumerate() {
             if idx > 0 {
                 list = list.child(
-                    el().key(format!("dodge-sep-{}", rec.puuid))
-                        .h(0.5)
-                        .mx(m.cell_inset)
-                        .fill(k.c.border_muted),
+                    divider_h(k)
+                        .key(format!("dodge-sep-{}", rec.puuid))
+                        .mx(m.cell_inset),
                 );
             }
             list = list.child(dodge_row(s, rec, k, m));
@@ -153,7 +154,7 @@ pub fn view_players_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                         .child(text("Flag").font(ui_style(k, 11.0)).color(k.c.text_faint)),
                 ),
         )
-        .child(el().h(0.5).fill(k.c.border_muted));
+        .child(divider_h(k));
 
     if filtered.is_empty() {
         let msg = if s.all_players.is_empty() {
@@ -169,10 +170,9 @@ pub fn view_players_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         for (idx, rec) in filtered.iter().enumerate() {
             if idx > 0 {
                 list = list.child(
-                    el().key(format!("hist-sep-{}", rec.puuid))
-                        .h(0.5)
-                        .mx(m.cell_inset)
-                        .fill(k.c.border_muted),
+                    divider_h(k)
+                        .key(format!("hist-sep-{}", rec.puuid))
+                        .mx(m.cell_inset),
                 );
             }
             list = list.child(history_row(s, rec, k, m));

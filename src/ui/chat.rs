@@ -5,26 +5,27 @@
 use std::rc::Rc;
 
 use rune::{Color, El, Key, KeyEvent, Span, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, TextInput};
+use rune_kit::{Badge, Button, ButtonVariant, ControlSize, Kit, ScrollBar, TextInput};
 use rune_theme_opencode::icons as oc_icons;
 
 use crate::filter::ChatFilterPart;
 use crate::models::{ChatChannel, ChatMessageRecord, ProjectedIdentity};
 use crate::storage::ChatSort;
 
-use super::live_preview::{clear_box_button, live_chip, understood_card};
+use super::live_preview::{LiveChipProps, clear_box_button, live_chip, understood_card};
 use super::state::{AppState, Route};
-use super::theme::{DensityMetrics, tabular_style, ui_medium_style, ui_style};
+use super::theme::{
+    DensityMetrics, divider_h, divider_v, tabular_style, ui_medium_style, ui_style,
+};
 
 fn pill_badge(label: String, fg: Color, bg: Color, border: Color, k: &Kit) -> El {
-    row()
+    Badge::new(label)
+        .colors(bg, fg, Some(border))
+        .font(ui_medium_style(k, 11.0))
+        .build(k)
         .h(20.0)
         .px(7.0)
         .radius(k.radius.sm)
-        .fill(bg)
-        .border(0.5, border)
-        .center_y()
-        .child(text(label).font(ui_medium_style(k, 11.0)).color(fg))
 }
 
 fn pressable_pill(
@@ -126,14 +127,16 @@ fn chat_removable_chip(
         fg
     };
     live_chip(
-        key,
-        prefix.to_string(),
-        value,
-        fg,
-        value_fg,
-        bg,
-        border,
-        help,
+        LiveChipProps {
+            key,
+            prefix,
+            value,
+            fg,
+            value_fg,
+            bg,
+            border,
+            help,
+        },
         move |s: &mut AppState| s.remove_chat_filter_part(part),
         k,
     )
@@ -261,8 +264,8 @@ pub fn view_chat_archive(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     }
 
     pills = pills.child(
-        el().key("chat-pills-sep")
-            .w(0.5)
+        divider_v(k)
+            .key("chat-pills-sep")
             .h(18.0)
             .mx(4.0)
             .fill(k.c.border_base),
@@ -427,7 +430,7 @@ pub fn view_chat_archive(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(toolbar)
-        .child(el().key("chat-toolbar-sep").h(0.5).fill(k.c.border_muted));
+        .child(divider_h(k).key("chat-toolbar-sep"));
 
     if s.chat_query_failed {
         page = page.child(

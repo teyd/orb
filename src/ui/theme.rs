@@ -1,7 +1,9 @@
 use std::sync::OnceLock;
 
 use rune::{Color, El, Family, Icon, Image, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
-use rune_kit::{ButtonVariant, CopyButton, CopyButtonState, IconButtonVariant, Kit};
+use rune_kit::{
+    Badge, ButtonVariant, CopyButton, CopyButtonState, Divider, IconButtonVariant, Kit,
+};
 use rune_theme_opencode::icons as oc_icons;
 
 use crate::models::{UiDensity, UiFont};
@@ -477,6 +479,16 @@ pub fn disconnected_state_block(
     col().grow(1.0).min_h(260.0).center().child(card)
 }
 
+/// Accessible 0.5px horizontal divider built on `rune_kit::Divider` (`role="separator"`).
+pub fn divider_h(k: &Kit) -> El {
+    Divider::horizontal().build(k).h(0.5).fill(k.c.border_muted)
+}
+
+/// Accessible 0.5px vertical divider built on `rune_kit::Divider` (`role="separator"`).
+pub fn divider_v(k: &Kit) -> El {
+    Divider::vertical().build(k).w(0.5).fill(k.c.border_muted)
+}
+
 /// Unified split-button pill: shared outer border & radius, matching 28px height, 0.5px inner divider.
 pub fn split_action_pill<S: 'static>(
     k: &Kit,
@@ -518,7 +530,7 @@ pub fn split_action_pill<S: 'static>(
             .on_press(on_dropdown)
             .child(icon(&oc_icons::CHEVRON_DOWN, 13.0).color(k.c.text_muted));
         pill = pill
-            .child(el().w(0.5).h(18.0).fill(k.c.border_base))
+            .child(divider_v(k).h(18.0).fill(k.c.border_base))
             .child(chevron);
     }
     pill
@@ -533,17 +545,14 @@ pub fn party_badge(k: &Kit, group: u8, size: usize) -> El {
         4 => Color::srgb(0x3FB950), // Mint green
         _ => Color::srgb(0xFF7B72), // Coral
     };
-    el().px(5.0)
-        .py(1.0)
+    Badge::new(format!("P{group}"))
+        .colors(accent.alpha(0.16), accent, Some(accent.alpha(0.45)))
+        .font(tabular_style(k, 10.0))
+        .build(k)
+        .h(16.0)
+        .px(5.0)
         .radius(4.0)
-        .fill(accent.alpha(0.16))
-        .border(0.5, accent.alpha(0.45))
         .help(format!("Party {group} · {size} players queued together"))
-        .child(
-            text(format!("P{group}"))
-                .font(tabular_style(k, 10.0))
-                .color(accent),
-        )
 }
 
 /// Format a signed Competitive RR delta (`+19 RR`, `-14 RR`, `0 RR`) with semantic color.

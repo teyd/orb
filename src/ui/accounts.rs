@@ -4,7 +4,9 @@ use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit, ScrollBar};
 use crate::models::{GamePhase, SavedAccount, tier_short_name};
 use crate::riot::RiotCommand;
 use crate::ui::state::AppState;
-use crate::ui::theme::{DensityMetrics, rank_icon, tabular_style, ui_medium_style, ui_style};
+use crate::ui::theme::{
+    DensityMetrics, divider_h, rank_icon, tabular_style, ui_medium_style, ui_style,
+};
 
 pub fn view_accounts(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     col()
@@ -111,10 +113,9 @@ fn view_accounts_section(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     for (idx, acct) in s.saved_accounts.iter().enumerate() {
         if idx > 0 {
             list = list.child(
-                el().key(format!("acct-sep-{}", acct.puuid))
-                    .h(0.5)
-                    .mx(12.0)
-                    .fill(k.c.border_muted),
+                divider_h(k)
+                    .key(format!("acct-sep-{}", acct.puuid))
+                    .mx(12.0),
             );
         }
         let is_cur = !matches!(s.phase, GamePhase::WaitingForRiot)

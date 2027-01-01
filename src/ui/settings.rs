@@ -1252,7 +1252,7 @@ fn settings_card(title: &str, k: &Kit, m: DensityMetrics, children: Vec<El>) -> 
         .gap(12.0);
     for (idx, c) in children.into_iter().enumerate() {
         if idx > 0 {
-            inner = inner.child(el().h(0.5).fill(k.c.border_muted));
+            inner = inner.child(crate::ui::theme::divider_h(k));
         }
         inner = inner.child(c);
     }

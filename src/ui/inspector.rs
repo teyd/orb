@@ -11,7 +11,7 @@ use crate::ui::live_match::outcome_mark;
 use crate::ui::match_history::match_key as recorded_match_key;
 use crate::ui::state::{AppState, InspectorState, Route};
 use crate::ui::theme::{
-    CopyTarget, agent_portrait, copy_button, tabular_style, ui_medium_style, ui_style,
+    CopyTarget, agent_portrait, copy_button, divider_h, tabular_style, ui_medium_style, ui_style,
 };
 
 fn format_date_short(ts: i64) -> String {
@@ -383,10 +383,9 @@ pub fn view_inspector(
         for (idx, (rec, p, relation)) in encounters.iter().enumerate() {
             if idx > 0 {
                 list = list.child(
-                    el().key(format!("enc-sep-{}", rec.match_id))
-                        .h(0.5)
-                        .mx(10.0)
-                        .fill(k.c.border_muted),
+                    divider_h(k)
+                        .key(format!("enc-sep-{}", rec.match_id))
+                        .mx(10.0),
                 );
             }
             let map_name = s
@@ -469,6 +468,6 @@ pub fn view_inspector(
         .min_w(420.0)
         .fill(k.c.bg_base)
         .child(header)
-        .child(el().h(0.5).fill(k.c.border_muted))
+        .child(divider_h(k))
         .child(body.scroll_bar(k))
 }

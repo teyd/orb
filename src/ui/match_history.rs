@@ -17,11 +17,11 @@ use crate::models::{
     MatchOutcome, ParticipantRole, ProjectedIdentity, RecordedMatch, RecordedMatchPlayer, TeamSide,
     compute_party_groups,
 };
-use crate::ui::live_preview::{enter_pin_hint, live_chip, understood_card};
+use crate::ui::live_preview::{LiveChipProps, enter_pin_hint, live_chip, understood_card};
 use crate::ui::state::{AppState, HistoryFilterFacet, HistoryFilterStep, Route};
 use crate::ui::theme::{
-    DensityMetrics, agent_portrait, blue_team, party_badge, rank_icon, red_team, selected_row_bg,
-    tabular_style, ui_medium_style, ui_style,
+    DensityMetrics, agent_portrait, blue_team, divider_h, divider_v, party_badge, rank_icon,
+    red_team, selected_row_bg, tabular_style, ui_medium_style, ui_style,
 };
 
 pub fn view_match_history(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
@@ -376,14 +376,16 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         for (idx, (summary, can_strip)) in preview.rules.into_iter().enumerate() {
             if can_strip {
                 chips.push(live_chip(
-                    format!("history-live-rule-{idx}"),
-                    String::new(),
-                    summary,
-                    k.c.info.fg,
-                    k.c.info.fg,
-                    k.c.info.bg,
-                    k.c.info.border,
-                    "Remove this filter from the search bar",
+                    LiveChipProps {
+                        key: format!("history-live-rule-{idx}"),
+                        prefix: "",
+                        value: summary,
+                        fg: k.c.info.fg,
+                        value_fg: k.c.info.fg,
+                        bg: k.c.info.bg,
+                        border: k.c.info.border,
+                        help: "Remove this filter from the search bar",
+                    },
                     move |s: &mut AppState| s.remove_live_history_rule(idx),
                     k,
                 ));
@@ -407,14 +409,16 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         }
         if let Some(sort) = preview.sort {
             chips.push(live_chip(
-                "history-live-sort".to_string(),
-                "Sort: ".to_string(),
-                sort.label().to_string(),
-                k.c.text_accent,
-                k.c.text_accent,
-                k.c.layer_02,
-                k.c.border_base,
-                "Remove this sort phrase from the search bar",
+                LiveChipProps {
+                    key: "history-live-sort".to_string(),
+                    prefix: "Sort: ",
+                    value: sort.label().to_string(),
+                    fg: k.c.text_accent,
+                    value_fg: k.c.text_accent,
+                    bg: k.c.layer_02,
+                    border: k.c.border_base,
+                    help: "Remove this sort phrase from the search bar",
+                },
                 |s: &mut AppState| s.remove_live_history_sort(),
                 k,
             ));
@@ -431,14 +435,16 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 "Ignore this unrecognized text and keep your structured filters"
             };
             chips.push(live_chip(
-                "history-live-leftover".to_string(),
-                prefix.to_string(),
-                format!("\"{}\"", preview.leftover.trim()),
-                k.c.text_muted,
-                k.c.text_base,
-                k.c.layer_02,
-                k.c.border_base,
-                help,
+                LiveChipProps {
+                    key: "history-live-leftover".to_string(),
+                    prefix,
+                    value: format!("\"{}\"", preview.leftover.trim()),
+                    fg: k.c.text_muted,
+                    value_fg: k.c.text_base,
+                    bg: k.c.layer_02,
+                    border: k.c.border_base,
+                    help,
+                },
                 |s: &mut AppState| s.drop_history_quick_text(),
                 k,
             ));
@@ -577,10 +583,9 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         for (idx, rec) in filtered.iter().enumerate() {
             if idx > 0 {
                 card = card.child(
-                    el().key(format!("history-separator-{idx}"))
-                        .h(0.5)
-                        .mx(10.0)
-                        .fill(k.c.border_muted),
+                    divider_h(k)
+                        .key(format!("history-separator-{idx}"))
+                        .mx(10.0),
                 );
             }
             card = card.child(recorded_match_row(s, rec, now_ts, k));
@@ -751,8 +756,11 @@ fn view_history_insights(s: &AppState, has_active_filters: bool, k: &Kit, m: Den
                     .clip_soft(0.0);
                 for (idx, item) in ins.maps.iter().take(show_count).enumerate() {
                     if idx > 0 {
-                        rows_card =
-                            rows_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                        rows_card = rows_card.child(
+                            divider_h(k)
+                                .key(format!("insight-map-sep-{}", item.map_id))
+                                .mx(m.cell_inset),
+                        );
                     }
                     let small = item.games < 3;
                     if small {
@@ -783,41 +791,45 @@ fn view_history_insights(s: &AppState, has_active_filters: bool, k: &Kit, m: Den
                         .map(|v| format!("{v:.2}"))
                         .unwrap_or_else(|| "—".to_string());
                     rows_card = rows_card.child(insights_ledger_row(
-                        format!("insight-map-{}", item.map_id),
-                        text(map_name)
-                            .min_w(0.0)
-                            .shrink()
-                            .truncate()
-                            .font(ui_medium_style(k, 13.0))
-                            .color(if small { k.c.text_muted } else { k.c.text_base }),
-                        track,
-                        item.games,
-                        item.wins,
-                        item.losses,
-                        item.win_rate_pct(),
-                        kd_txt,
-                        small,
-                        Some(Box::new(move |s: &mut AppState| {
-                            drill_into_insights_rule(
-                                s,
-                                FilterRule::Map {
-                                    op: SetOp::IsAnyOf,
-                                    map_ids: vec![map_id_drill.clone()],
-                                    labels: vec![map_lbl_drill.clone()],
-                                },
-                            );
-                        })),
+                        InsightsLedgerRowProps {
+                            key: format!("insight-map-{}", item.map_id),
+                            leading: text(map_name)
+                                .min_w(0.0)
+                                .shrink()
+                                .truncate()
+                                .font(ui_medium_style(k, 13.0))
+                                .color(if small { k.c.text_muted } else { k.c.text_base }),
+                            context: track,
+                            games: item.games,
+                            wins: item.wins,
+                            losses: item.losses,
+                            wr_pct: item.win_rate_pct(),
+                            kd_txt,
+                            small,
+                            on_drill: Some(Box::new(move |s: &mut AppState| {
+                                drill_into_insights_rule(
+                                    s,
+                                    FilterRule::Map {
+                                        op: SetOp::IsAnyOf,
+                                        map_ids: vec![map_id_drill.clone()],
+                                        labels: vec![map_lbl_drill.clone()],
+                                    },
+                                );
+                            })),
+                        },
                         k,
                         m,
                     ));
                 }
                 scroll_inner = scroll_inner.child(insights_section_block(
-                    "Maps",
-                    "Win rate",
-                    total,
-                    s.insights_expand_maps,
+                    InsightsSectionProps {
+                        title: "Maps",
+                        context_col: "Win rate",
+                        total,
+                        expanded: s.insights_expand_maps,
+                        card: rows_card,
+                    },
                     |s: &mut AppState| s.insights_expand_maps = !s.insights_expand_maps,
-                    rows_card,
                     k,
                     m,
                 ));
@@ -838,8 +850,11 @@ fn view_history_insights(s: &AppState, has_active_filters: bool, k: &Kit, m: Den
                     .clip_soft(0.0);
                 for (idx, item) in ins.agents.iter().take(show_count).enumerate() {
                     if idx > 0 {
-                        rows_card =
-                            rows_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                        rows_card = rows_card.child(
+                            divider_h(k)
+                                .key(format!("insight-agent-sep-{}", item.agent_id))
+                                .mx(m.cell_inset),
+                        );
                     }
                     let small = item.games < 3;
                     if small {
@@ -879,39 +894,43 @@ fn view_history_insights(s: &AppState, has_active_filters: bool, k: &Kit, m: Den
                                 .color(if small { k.c.text_muted } else { k.c.text_base }),
                         );
                     rows_card = rows_card.child(insights_ledger_row(
-                        format!("insight-agent-{}", item.agent_id),
-                        leading,
-                        text(kda_txt)
-                            .font(tabular_style(k, 12.0))
-                            .color(k.c.text_muted),
-                        item.games,
-                        item.wins,
-                        item.losses,
-                        item.win_rate_pct(),
-                        kd_txt,
-                        small,
-                        Some(Box::new(move |s: &mut AppState| {
-                            drill_into_insights_rule(
-                                s,
-                                FilterRule::Agent {
-                                    relation: AgentRelation::Me,
-                                    op: SetOp::IsAnyOf,
-                                    agent_ids: vec![agent_id_drill.clone()],
-                                    labels: vec![agent_lbl_drill.clone()],
-                                },
-                            );
-                        })),
+                        InsightsLedgerRowProps {
+                            key: format!("insight-agent-{}", item.agent_id),
+                            leading,
+                            context: text(kda_txt)
+                                .font(tabular_style(k, 12.0))
+                                .color(k.c.text_muted),
+                            games: item.games,
+                            wins: item.wins,
+                            losses: item.losses,
+                            wr_pct: item.win_rate_pct(),
+                            kd_txt,
+                            small,
+                            on_drill: Some(Box::new(move |s: &mut AppState| {
+                                drill_into_insights_rule(
+                                    s,
+                                    FilterRule::Agent {
+                                        relation: AgentRelation::Me,
+                                        op: SetOp::IsAnyOf,
+                                        agent_ids: vec![agent_id_drill.clone()],
+                                        labels: vec![agent_lbl_drill.clone()],
+                                    },
+                                );
+                            })),
+                        },
                         k,
                         m,
                     ));
                 }
                 scroll_inner = scroll_inner.child(insights_section_block(
-                    "Agents",
-                    "Avg K/D/A",
-                    total,
-                    s.insights_expand_agents,
+                    InsightsSectionProps {
+                        title: "Agents",
+                        context_col: "Avg K/D/A",
+                        total,
+                        expanded: s.insights_expand_agents,
+                        card: rows_card,
+                    },
                     |s: &mut AppState| s.insights_expand_agents = !s.insights_expand_agents,
-                    rows_card,
                     k,
                     m,
                 ));
@@ -942,8 +961,11 @@ fn view_history_insights(s: &AppState, has_active_filters: bool, k: &Kit, m: Den
                     .clip_soft(0.0);
                 for (idx, item) in ins.teammates.iter().take(show_count).enumerate() {
                     if idx > 0 {
-                        rows_card =
-                            rows_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                        rows_card = rows_card.child(
+                            divider_h(k)
+                                .key(format!("insight-mate-sep-{}", item.puuid))
+                                .mx(m.cell_inset),
+                        );
                     }
                     let small = item.games < 3;
                     if small {
@@ -954,23 +976,25 @@ fn view_history_insights(s: &AppState, has_active_filters: bool, k: &Kit, m: Den
                         .map(|v| format!("{v:.2}"))
                         .unwrap_or_else(|| "—".to_string());
                     rows_card = rows_card.child(insights_ledger_row(
-                        format!("insight-mate-{}", item.puuid),
-                        text(&item.display_name)
-                            .min_w(0.0)
-                            .shrink()
-                            .truncate()
-                            .font(ui_medium_style(k, 13.0))
-                            .color(if small { k.c.text_muted } else { k.c.text_base }),
-                        text(item.context_label())
-                            .font(ui_style(k, 12.0))
-                            .color(k.c.text_muted),
-                        item.games,
-                        item.wins,
-                        item.losses,
-                        item.win_rate_pct(),
-                        kd_txt,
-                        small,
-                        None,
+                        InsightsLedgerRowProps {
+                            key: format!("insight-mate-{}", item.puuid),
+                            leading: text(&item.display_name)
+                                .min_w(0.0)
+                                .shrink()
+                                .truncate()
+                                .font(ui_medium_style(k, 13.0))
+                                .color(if small { k.c.text_muted } else { k.c.text_base }),
+                            context: text(item.context_label())
+                                .font(ui_style(k, 12.0))
+                                .color(k.c.text_muted),
+                            games: item.games,
+                            wins: item.wins,
+                            losses: item.losses,
+                            wr_pct: item.win_rate_pct(),
+                            kd_txt,
+                            small,
+                            on_drill: None,
+                        },
                         k,
                         m,
                     ));
@@ -978,12 +1002,14 @@ fn view_history_insights(s: &AppState, has_active_filters: bool, k: &Kit, m: Den
                 rows_card
             };
             scroll_inner = scroll_inner.child(insights_section_block(
-                "Played together",
-                "Party",
-                ins.teammates.len(),
-                s.insights_expand_teammates,
+                InsightsSectionProps {
+                    title: "Played together",
+                    context_col: "Party",
+                    total: ins.teammates.len(),
+                    expanded: s.insights_expand_teammates,
+                    card: mates_card,
+                },
                 |s: &mut AppState| s.insights_expand_teammates = !s.insights_expand_teammates,
-                mates_card,
                 k,
                 m,
             ));
@@ -1007,27 +1033,30 @@ fn view_history_insights(s: &AppState, has_active_filters: bool, k: &Kit, m: Den
         .scroll_bar(k)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn insights_section_block(
-    title: &str,
-    context_col: &str,
+struct InsightsSectionProps<'a> {
+    title: &'a str,
+    context_col: &'a str,
     total: usize,
     expanded: bool,
-    on_toggle: impl Fn(&mut AppState) + 'static,
     card: El,
+}
+
+fn insights_section_block(
+    props: InsightsSectionProps<'_>,
+    on_toggle: impl Fn(&mut AppState) + 'static,
     k: &Kit,
     m: DensityMetrics,
 ) -> El {
     let mut left_hdr = row().grow(1.0).min_w(0.0).gap(8.0).center_y().child(
-        text(title)
+        text(props.title)
             .font(ui_medium_style(k, 14.0))
             .color(k.c.text_base),
     );
-    if total > 3 {
-        let lbl = if expanded {
+    if props.total > 3 {
+        let lbl = if props.expanded {
             "Less".to_string()
         } else {
-            format!("All {total}")
+            format!("All {}", props.total)
         };
         left_hdr = left_hdr.child(
             Button::new(lbl)
@@ -1046,7 +1075,7 @@ fn insights_section_block(
         .child(left_hdr)
         .child(
             el().w(180.0).child(
-                text(context_col)
+                text(props.context_col)
                     .font(ui_style(k, 11.5))
                     .color(k.c.text_faint),
             ),
@@ -1077,13 +1106,12 @@ fn insights_section_block(
             ),
         );
 
-    col().gap(4.0).child(hdr).child(card)
+    col().gap(4.0).child(hdr).child(props.card)
 }
 
 type DrillCallback = Box<dyn Fn(&mut AppState) + 'static>;
 
-#[allow(clippy::too_many_arguments)]
-fn insights_ledger_row(
+struct InsightsLedgerRowProps {
     key: String,
     leading: El,
     context: El,
@@ -1094,48 +1122,52 @@ fn insights_ledger_row(
     kd_txt: String,
     small: bool,
     on_drill: Option<DrillCallback>,
-    k: &Kit,
-    m: DensityMetrics,
-) -> El {
-    let num_col = if small { k.c.text_muted } else { k.c.text_base };
+}
+
+fn insights_ledger_row(props: InsightsLedgerRowProps, k: &Kit, m: DensityMetrics) -> El {
+    let num_col = if props.small {
+        k.c.text_muted
+    } else {
+        k.c.text_base
+    };
     let mut r = row()
-        .key(key)
+        .key(props.key)
         .min_h(m.roster_row_h)
         .px(m.cell_inset)
         .py(6.0)
         .gap(10.0)
         .center_y()
-        .child(el().grow(1.0).min_w(0.0).shrink().child(leading))
-        .child(el().w(180.0).center_y().child(context))
+        .child(el().grow(1.0).min_w(0.0).shrink().child(props.leading))
+        .child(el().w(180.0).center_y().child(props.context))
         .child(
             row().w(60.0).justify_end().child(
-                text(games.to_string())
+                text(props.games.to_string())
                     .font(tabular_style(k, 13.0))
                     .color(num_col),
             ),
         )
         .child(
             row().w(84.0).justify_end().child(
-                text(format!("{wins}–{losses}"))
+                text(format!("{}–{}", props.wins, props.losses))
                     .font(tabular_style(k, 13.0))
                     .color(num_col),
             ),
         )
         .child(
             row().w(64.0).justify_end().child(
-                text(format!("{wr_pct}%"))
+                text(format!("{}%", props.wr_pct))
                     .font(tabular_style(k, 13.0))
                     .color(num_col),
             ),
         )
         .child(
             row().w(64.0).justify_end().child(
-                text(kd_txt)
+                text(props.kd_txt)
                     .font(tabular_style(k, 13.0))
                     .color(k.c.text_muted),
             ),
         );
-    if let Some(cb) = on_drill {
+    if let Some(cb) = props.on_drill {
         r = r
             .focusable(true)
             .hover(k.c.hover)
@@ -1406,7 +1438,7 @@ fn filter_chip(idx: usize, rule: &FilterRule, k: &Kit) -> El {
                     .color(k.c.text_muted),
             ),
         )
-        .child(el().w(0.5).h_full().fill(k.c.border_muted))
+        .child(divider_v(k))
         .child(
             row()
                 .px(5.0)
@@ -1421,7 +1453,7 @@ fn filter_chip(idx: usize, rule: &FilterRule, k: &Kit) -> El {
                         .color(k.c.text_accent),
                 ),
         )
-        .child(el().w(0.5).h_full().fill(k.c.border_muted))
+        .child(divider_v(k))
         .child(
             value.child(
                 text(rule.value_summary())
@@ -1602,7 +1634,7 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                 );
             }
             list = list.child(step_header);
-            list = list.child(el().h(0.5).my(4.0).fill(k.c.border_muted));
+            list = list.child(divider_h(k).my(4.0));
 
             let mut options = build_facet_options(s, facet, &q);
             if let Some(metric) = match facet {
@@ -1718,7 +1750,7 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                     .key("search-history-picker"),
             ),
         )
-        .child(el().h(0.5).fill(k.c.border_muted))
+        .child(divider_h(k))
         .child(
             col()
                 .key("history-popover-scroll")
@@ -2270,8 +2302,7 @@ fn view_match_detail(s: &AppState, rec: &RecordedMatch, k: &Kit, m: DensityMetri
             .child(detail_columns_header(k, m));
         for (idx, p) in active_players.iter().enumerate() {
             if idx > 0 {
-                roster_card =
-                    roster_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                roster_card = roster_card.child(divider_h(k).mx(m.cell_inset));
             }
             let party = party_groups.get(&p.puuid.to_ascii_lowercase()).copied();
             roster_card = roster_card.child(detail_player_row(s, p, party, k, m));
@@ -2304,8 +2335,7 @@ fn view_match_detail(s: &AppState, rec: &RecordedMatch, k: &Kit, m: DensityMetri
             .child(detail_columns_header(k, m));
         for (idx, p) in allies.iter().enumerate() {
             if idx > 0 {
-                roster_card =
-                    roster_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                roster_card = roster_card.child(divider_h(k).mx(m.cell_inset));
             }
             let party = party_groups.get(&p.puuid.to_ascii_lowercase()).copied();
             roster_card = roster_card.child(detail_player_row(s, p, party, k, m));
@@ -2313,7 +2343,7 @@ fn view_match_detail(s: &AppState, rec: &RecordedMatch, k: &Kit, m: DensityMetri
 
         if !enemies.is_empty() {
             roster_card = roster_card
-                .child(el().h(0.5).fill(k.c.border_muted))
+                .child(divider_h(k))
                 .child(team_header(
                     &format!("Enemies · {} ({})", enemy_side.label(), enemies.len()),
                     enemy_side,
@@ -2323,8 +2353,7 @@ fn view_match_detail(s: &AppState, rec: &RecordedMatch, k: &Kit, m: DensityMetri
                 .child(detail_columns_header(k, m));
             for (idx, p) in enemies.iter().enumerate() {
                 if idx > 0 {
-                    roster_card =
-                        roster_card.child(el().h(0.5).mx(m.cell_inset).fill(k.c.border_muted));
+                    roster_card = roster_card.child(divider_h(k).mx(m.cell_inset));
                 }
                 let party = party_groups.get(&p.puuid.to_ascii_lowercase()).copied();
                 roster_card = roster_card.child(detail_player_row(s, p, party, k, m));
