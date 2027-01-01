@@ -92,6 +92,9 @@ pub struct StaticCatalog {
     /// Keyed by lowercase `queueId` (e.g. `competitive`, `hurm`, `skirmish2v2`).
     #[serde(default)]
     pub queues: HashMap<String, String>,
+    /// Keyed by lowercase Riot season/act UUID (e.g. `V25 Act 3`).
+    #[serde(default)]
+    pub seasons: HashMap<String, String>,
     pub updated_at: i64,
 }
 
@@ -119,6 +122,15 @@ impl StaticCatalog {
         self.maps_by_url
             .get(&map_url.to_ascii_lowercase())
             .map(|m| m.display_name.as_str())
+    }
+
+    pub fn season_name(&self, season_id: &str) -> Option<&str> {
+        if season_id.is_empty() {
+            return None;
+        }
+        self.seasons
+            .get(&season_id.to_ascii_lowercase())
+            .map(String::as_str)
     }
 
     pub fn queue_display_name(&self, queue_id: &str, mode_id: &str, is_custom: bool) -> String {
@@ -258,6 +270,18 @@ struct RawQueue {
     display_name: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSeason {
+    uuid: String,
+    #[serde(default)]
+    display_name: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    parent_uuid: Option<String>,
+}
+
 fn parse_highlight_rgb(rgba_hex: &str) -> u32 {
     let trimmed = rgba_hex.trim().trim_start_matches('#');
     if trimmed.len() >= 6 {
@@ -293,28 +317,31 @@ pub async fn sync_static_catalog(
         return Ok((prev.clone(), false));
     }
 
-    let (agents_resp, maps_resp, tiers_resp, skins_resp, ctiers_resp, bundles_resp, queues_resp) =
-        tokio::try_join!(
-            fetch_api_envelope::<Vec<RawAgent>>(
-                http,
-                "https://valorant-api.com/v1/agents?isPlayableCharacter=true"
-            ),
-            fetch_api_envelope::<Vec<RawMap>>(http, "https://valorant-api.com/v1/maps"),
-            fetch_api_envelope::<Vec<RawTierTable>>(
-                http,
-                "https://valorant-api.com/v1/competitivetiers"
-            ),
-            fetch_api_envelope::<Vec<RawSkin>>(http, "https://valorant-api.com/v1/weapons/skins"),
-            fetch_api_envelope::<Vec<RawContentTier>>(
-                http,
-                "https://valorant-api.com/v1/contenttiers"
-            ),
-            fetch_api_envelope::<Vec<RawBundle>>(http, "https://valorant-api.com/v1/bundles"),
-            fetch_api_envelope::<Vec<RawQueue>>(
-                http,
-                "https://valorant-api.com/v1/gamemodes/queues"
-            )
-        )?;
+    let (
+        agents_resp,
+        maps_resp,
+        tiers_resp,
+        skins_resp,
+        ctiers_resp,
+        bundles_resp,
+        queues_resp,
+        seasons_resp,
+    ) = tokio::try_join!(
+        fetch_api_envelope::<Vec<RawAgent>>(
+            http,
+            "https://valorant-api.com/v1/agents?isPlayableCharacter=true"
+        ),
+        fetch_api_envelope::<Vec<RawMap>>(http, "https://valorant-api.com/v1/maps"),
+        fetch_api_envelope::<Vec<RawTierTable>>(
+            http,
+            "https://valorant-api.com/v1/competitivetiers"
+        ),
+        fetch_api_envelope::<Vec<RawSkin>>(http, "https://valorant-api.com/v1/weapons/skins"),
+        fetch_api_envelope::<Vec<RawContentTier>>(http, "https://valorant-api.com/v1/contenttiers"),
+        fetch_api_envelope::<Vec<RawBundle>>(http, "https://valorant-api.com/v1/bundles"),
+        fetch_api_envelope::<Vec<RawQueue>>(http, "https://valorant-api.com/v1/gamemodes/queues"),
+        fetch_api_envelope::<Vec<RawSeason>>(http, "https://valorant-api.com/v1/seasons")
+    )?;
 
     let mut agents = HashMap::with_capacity(agents_resp.data.len());
     for a in agents_resp.data {
@@ -413,6 +440,44 @@ pub async fn sync_static_catalog(
         }
     }
 
+    let parent_titles: HashMap<String, String> = seasons_resp
+        .data
+        .iter()
+        .map(|s| {
+            let title = s
+                .title
+                .as_deref()
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or(&s.display_name)
+                .trim()
+                .to_string();
+            (s.uuid.to_ascii_lowercase(), title)
+        })
+        .collect();
+    let mut seasons = HashMap::with_capacity(seasons_resp.data.len());
+    for s in seasons_resp.data {
+        let name = s
+            .title
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(&s.display_name)
+            .trim();
+        if name.is_empty() {
+            continue;
+        }
+        let full = match s
+            .parent_uuid
+            .as_deref()
+            .and_then(|p| parent_titles.get(&p.to_ascii_lowercase()))
+            .filter(|pt| {
+                !pt.is_empty() && !name.to_ascii_lowercase().contains(&pt.to_ascii_lowercase())
+            }) {
+            Some(parent) => format!("{parent} · {name}"),
+            None => name.to_string(),
+        };
+        seasons.insert(s.uuid.to_ascii_lowercase(), full);
+    }
+
     let catalog = StaticCatalog {
         manifest_id: ver.data.manifest_id,
         riot_client_version: ver.data.riot_client_version,
@@ -423,6 +488,7 @@ pub async fn sync_static_catalog(
         content_tiers,
         bundles,
         queues,
+        seasons,
         updated_at: Utc::now().timestamp(),
     };
 

@@ -3,6 +3,7 @@
 ### new
 
 - **Type-to-Snap filter autocomplete & 1-click Quick Filters:** Typing partial words or numbers in Match History (`asc`, `jet`, `20`, `duo`) now suggests typed pill completions with live match counts (`+ Map: Ascent 14`, `+ My Agent: Jett 11`, `+ Enemy: Jett`, `+ Kills >= 20`) that snap directly into filter chips, alongside 6 zero-typing Quick Filters (`Today`, `Ranked`, `Wins`, `With Stack`, `Close Games`, `Flagged`) and live per-option match counts inside `+ Filter`.
+- **Filter by Act / Season & Custom Dates:** Filter Match History by VALORANT Act/Season (with live match counts in `+ Filter → Act / Season` and Type-to-Snap) or by custom dates and date ranges (`2026-12-15`, `15.12.2026`, `2026-12-01..2026-12-20`, `since 2026-12-01`, `2026-12`) in both `+ Filter → Date range` and the main search bar.
 
 ### improvements
 

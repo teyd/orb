@@ -284,6 +284,11 @@ impl HistorySort {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FilterRule {
     Date(DateFilter),
+    Season {
+        op: SetOp,
+        season_ids: Vec<String>,
+        labels: Vec<String>,
+    },
     Map {
         op: SetOp,
         map_ids: Vec<String>,
@@ -333,6 +338,7 @@ impl FilterRule {
     pub fn field_label(&self) -> &'static str {
         match self {
             Self::Date(_) => "Date",
+            Self::Season { .. } => "Act",
             Self::Map { .. } => "Map",
             Self::Queue { .. } => "Queue",
             Self::Server { .. } => "Server",
@@ -351,7 +357,8 @@ impl FilterRule {
     pub fn op_label(&self) -> &'static str {
         match self {
             Self::Date(_) => "in",
-            Self::Map { op, .. }
+            Self::Season { op, .. }
+            | Self::Map { op, .. }
             | Self::Queue { op, .. }
             | Self::Server { op, .. }
             | Self::Agent { op, .. }
@@ -375,9 +382,10 @@ impl FilterRule {
     pub fn value_summary(&self) -> String {
         match self {
             Self::Date(d) => d.label(),
-            Self::Map { labels, .. } | Self::Queue { labels, .. } | Self::Agent { labels, .. } => {
-                join_summary(labels)
-            }
+            Self::Season { labels, .. }
+            | Self::Map { labels, .. }
+            | Self::Queue { labels, .. }
+            | Self::Agent { labels, .. } => join_summary(labels),
             Self::Server { servers, .. } => join_summary(servers),
             Self::Player { query, .. } => query.clone(),
             Self::Outcome { outcomes, .. } => {
@@ -430,7 +438,8 @@ impl FilterRule {
 
     pub fn toggle_operator(&mut self) {
         match self {
-            Self::Map { op, .. }
+            Self::Season { op, .. }
+            | Self::Map { op, .. }
             | Self::Queue { op, .. }
             | Self::Server { op, .. }
             | Self::Agent { op, .. }
@@ -513,6 +522,9 @@ impl FilterRule {
     /// Whether `self` already contains the single-value candidate rule (case-insensitive for IDs).
     pub fn contains_single(&self, candidate: &Self) -> bool {
         match (self, candidate) {
+            (Self::Season { season_ids: a, .. }, Self::Season { season_ids: b, .. }) => b
+                .first()
+                .is_some_and(|id| a.iter().any(|x| x.eq_ignore_ascii_case(id))),
             (Self::Map { map_ids: a, .. }, Self::Map { map_ids: b, .. }) => b
                 .first()
                 .is_some_and(|id| a.iter().any(|x| x.eq_ignore_ascii_case(id))),
@@ -554,7 +566,8 @@ impl FilterRule {
     /// Whether `self` and `other` belong to the same multi-select filter bucket.
     pub fn same_bucket(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Map { .. }, Self::Map { .. })
+            (Self::Season { .. }, Self::Season { .. })
+            | (Self::Map { .. }, Self::Map { .. })
             | (Self::Queue { .. }, Self::Queue { .. })
             | (Self::Server { .. }, Self::Server { .. })
             | (Self::Account { .. }, Self::Account { .. })
@@ -568,7 +581,8 @@ impl FilterRule {
     pub fn is_multi_select(&self) -> bool {
         matches!(
             self,
-            Self::Map { .. }
+            Self::Season { .. }
+                | Self::Map { .. }
                 | Self::Queue { .. }
                 | Self::Server { .. }
                 | Self::Account { .. }
@@ -582,6 +596,24 @@ impl FilterRule {
     /// bucket. Returns `Ok(became_empty)` on toggle, or `Err(incoming)` if buckets do not match.
     pub fn toggle_single(&mut self, incoming: Self) -> Result<bool, Self> {
         match (self, incoming) {
+            (
+                Self::Season {
+                    season_ids, labels, ..
+                },
+                Self::Season {
+                    season_ids: next_ids,
+                    labels: next_labels,
+                    ..
+                },
+            ) => Ok(
+                if let (Some(id), Some(lbl)) =
+                    (next_ids.into_iter().next(), next_labels.into_iter().next())
+                {
+                    toggle_ci_pair(season_ids, labels, id, lbl)
+                } else {
+                    false
+                },
+            ),
             (
                 Self::Map {
                     map_ids, labels, ..
@@ -687,7 +719,8 @@ impl FilterRule {
     /// Preserve the `SetOp` from `prev` when replacing a rule of the same multi-select kind.
     pub fn copy_op_from(&mut self, prev: &Self) {
         match (prev, self) {
-            (Self::Map { op, .. }, Self::Map { op: next, .. })
+            (Self::Season { op, .. }, Self::Season { op: next, .. })
+            | (Self::Map { op, .. }, Self::Map { op: next, .. })
             | (Self::Queue { op, .. }, Self::Queue { op: next, .. })
             | (Self::Server { op, .. }, Self::Server { op: next, .. })
             | (Self::Account { op, .. }, Self::Account { op: next, .. })
@@ -705,11 +738,13 @@ pub struct HistoryDomains {
     pub accounts: std::collections::BTreeSet<String>,
     pub maps: std::collections::BTreeSet<String>,
     pub queues: std::collections::BTreeSet<String>,
+    pub seasons: std::collections::BTreeSet<String>,
     pub map_counts: std::collections::BTreeMap<String, usize>,
     pub queue_counts: std::collections::BTreeMap<String, usize>,
     pub agent_counts: std::collections::BTreeMap<String, usize>,
     pub server_counts: std::collections::BTreeMap<String, usize>,
     pub account_counts: std::collections::BTreeMap<String, usize>,
+    pub season_counts: std::collections::BTreeMap<String, usize>,
     /// `[wins, losses, draws]`
     pub outcome_counts: [usize; 3],
     pub total_matches: usize,
@@ -721,6 +756,7 @@ pub struct HistoryDomainBucket<'a> {
     pub map_id: &'a str,
     pub queue_id: &'a str,
     pub agent_id: &'a str,
+    pub season_id: &'a str,
     pub outcome: &'a str,
     pub count: usize,
 }
@@ -770,6 +806,14 @@ impl HistoryDomains {
                 .entry(agent_id.to_ascii_lowercase())
                 .or_insert(0) += b.count;
         }
+        let season_id = b.season_id.trim();
+        if !season_id.is_empty() {
+            self.seasons.insert(season_id.to_string());
+            *self
+                .season_counts
+                .entry(season_id.to_ascii_lowercase())
+                .or_insert(0) += b.count;
+        }
         match b.outcome.trim().to_ascii_lowercase().as_str() {
             "win" => self.outcome_counts[0] += b.count,
             "loss" => self.outcome_counts[1] += b.count,
@@ -787,6 +831,7 @@ impl HistoryDomains {
                 map_id: &m.map_id,
                 queue_id: &m.queue_id,
                 agent_id: &m.self_agent_id,
+                season_id: &m.season_id,
                 outcome: m.outcome.as_db_str(),
                 count: 1,
             });
@@ -800,6 +845,10 @@ impl HistoryDomains {
             return None;
         }
         match rule {
+            FilterRule::Season { season_ids, .. } => self
+                .season_counts
+                .get(&season_ids.first()?.to_ascii_lowercase())
+                .copied(),
             FilterRule::Map {
                 map_ids, labels, ..
             } => {
@@ -1480,6 +1529,33 @@ fn coalesce_parsed_rules(input: Vec<FilterRule>) -> Vec<FilterRule> {
     let mut out: Vec<FilterRule> = Vec::with_capacity(input.len());
     for rule in input {
         match rule {
+            FilterRule::Season {
+                op,
+                season_ids,
+                labels,
+            } => {
+                if let Some(FilterRule::Season {
+                    season_ids: existing_ids,
+                    labels: existing_labels,
+                    ..
+                }) = out
+                    .iter_mut()
+                    .find(|r| matches!(r, FilterRule::Season { op: eo, .. } if *eo == op))
+                {
+                    for (id, lbl) in season_ids.into_iter().zip(labels) {
+                        if !existing_ids.iter().any(|x| x.eq_ignore_ascii_case(&id)) {
+                            existing_ids.push(id);
+                            existing_labels.push(lbl);
+                        }
+                    }
+                } else {
+                    out.push(FilterRule::Season {
+                        op,
+                        season_ids,
+                        labels,
+                    });
+                }
+            }
             FilterRule::Map {
                 op,
                 map_ids,
@@ -2135,6 +2211,228 @@ fn split_query_tokens(input: &str) -> Vec<String> {
     out
 }
 
+fn parse_single_calendar_date(raw: &str) -> Option<(i32, u32, u32)> {
+    use chrono::{Datelike, Local, NaiveDate};
+    let s = raw
+        .trim()
+        .trim_matches(|c: char| matches!(c, ',' | ';' | '(' | ')'));
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d")
+        .or_else(|_| NaiveDate::parse_from_str(s, "%Y/%m/%d"))
+    {
+        return Some((d.year(), d.month(), d.day()));
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(s, "%d.%m.%Y") {
+        return Some((d.year(), d.month(), d.day()));
+    }
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    let parse_month = |w: &str| -> Option<u32> {
+        match w.to_ascii_lowercase().as_str() {
+            "jan" | "january" => Some(1),
+            "feb" | "february" => Some(2),
+            "mar" | "march" => Some(3),
+            "apr" | "april" => Some(4),
+            "may" => Some(5),
+            "jun" | "june" => Some(6),
+            "jul" | "july" => Some(7),
+            "aug" | "august" => Some(8),
+            "sep" | "sept" | "september" => Some(9),
+            "oct" | "october" => Some(10),
+            "nov" | "november" => Some(11),
+            "dec" | "december" => Some(12),
+            _ => None,
+        }
+    };
+    let cur_year = Local::now().year();
+    match parts.as_slice() {
+        [m, d] => {
+            if let (Some(mo), Ok(day)) = (parse_month(m), d.parse::<u32>()) {
+                return NaiveDate::from_ymd_opt(cur_year, mo, day)
+                    .map(|nd| (nd.year(), nd.month(), nd.day()));
+            }
+            if let (Ok(day), Some(mo)) = (m.parse::<u32>(), parse_month(d)) {
+                return NaiveDate::from_ymd_opt(cur_year, mo, day)
+                    .map(|nd| (nd.year(), nd.month(), nd.day()));
+            }
+            None
+        }
+        [m, d, y] => {
+            let year = y.parse::<i32>().ok()?;
+            if let (Some(mo), Ok(day)) = (parse_month(m), d.parse::<u32>()) {
+                return NaiveDate::from_ymd_opt(year, mo, day)
+                    .map(|nd| (nd.year(), nd.month(), nd.day()));
+            }
+            if let (Ok(day), Some(mo)) = (m.parse::<u32>(), parse_month(d)) {
+                return NaiveDate::from_ymd_opt(year, mo, day)
+                    .map(|nd| (nd.year(), nd.month(), nd.day()));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn local_day_bounds(year: i32, month: u32, day: u32) -> Option<(i64, i64)> {
+    use chrono::{Duration, Local, TimeZone};
+    let start = Local
+        .with_ymd_and_hms(year, month, day, 0, 0, 0)
+        .earliest()?;
+    let end = start + Duration::days(1) - Duration::seconds(1);
+    Some((start.timestamp(), end.timestamp()))
+}
+
+fn parse_calendar_month(raw: &str) -> Option<(i32, u32)> {
+    let s = raw.trim();
+    if let Some((y, m)) = s.split_once('-')
+        && y.len() == 4
+        && let (Ok(year), Ok(month)) = (y.parse::<i32>(), m.parse::<u32>())
+        && (1..=12).contains(&month)
+    {
+        return Some((year, month));
+    }
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    if parts.len() == 2
+        && let Ok(year) = parts[1].parse::<i32>()
+        && (2020..=2100).contains(&year)
+    {
+        let mo = match parts[0].to_ascii_lowercase().as_str() {
+            "jan" | "january" => Some(1),
+            "feb" | "february" => Some(2),
+            "mar" | "march" => Some(3),
+            "apr" | "april" => Some(4),
+            "may" => Some(5),
+            "jun" | "june" => Some(6),
+            "jul" | "july" => Some(7),
+            "aug" | "august" => Some(8),
+            "sep" | "sept" | "september" => Some(9),
+            "oct" | "october" => Some(10),
+            "nov" | "november" => Some(11),
+            "dec" | "december" => Some(12),
+            _ => None,
+        }?;
+        return Some((year, mo));
+    }
+    None
+}
+
+/// Parse user-typed custom dates or date ranges:
+/// - Single day: `2026-12-15`, `15.12.2026`, `Dec 15`
+/// - Range: `2026-12-01..2026-12-15`, `2026-12-01 to 2026-12-15`, `1.12.2026 - 15.12.2026`
+/// - Open-ended: `since 2026-12-01`, `after 2026-12-01`, `before 2026-12-15`, `until 2026-12-15`
+/// - Whole month: `2026-12`, `Dec 2026`
+pub fn parse_custom_date_input(raw: &str) -> Option<DateFilter> {
+    use chrono::{Duration, Local, TimeZone};
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if let Some(cal) = match low.as_str() {
+        "today" => calendar_date_range("today"),
+        "yesterday" => calendar_date_range("yesterday"),
+        "this week" => calendar_date_range("this_week"),
+        "last weekend" => calendar_date_range("last_weekend"),
+        "this month" => calendar_date_range("this_month"),
+        _ => None,
+    } {
+        return Some(cal);
+    }
+
+    for prefix in ["since ", "after ", "from ", ">=", ">"] {
+        if let Some(rest) = low.strip_prefix(prefix)
+            && !rest.contains(" to ")
+            && !rest.contains("..")
+            && let Some((y, m, d)) = parse_single_calendar_date(rest)
+            && let Some((start, _)) = local_day_bounds(y, m, d)
+        {
+            return Some(DateFilter::Range {
+                start,
+                end: Local::now().timestamp() + 86_400,
+                label: format!("Since {y:04}-{m:02}-{d:02}"),
+            });
+        }
+    }
+    for prefix in ["before ", "until ", "<=", "<"] {
+        if let Some(rest) = low.strip_prefix(prefix)
+            && let Some((y, m, d)) = parse_single_calendar_date(rest)
+            && let Some((_, end)) = local_day_bounds(y, m, d)
+        {
+            return Some(DateFilter::Range {
+                start: 0,
+                end,
+                label: format!("Until {y:04}-{m:02}-{d:02}"),
+            });
+        }
+    }
+
+    let range_pair = trimmed
+        .split_once("..")
+        .or_else(|| {
+            let idx = low.find(" to ")?;
+            Some((&trimmed[..idx], &trimmed[idx + 4..]))
+        })
+        .or_else(|| trimmed.split_once(" - "));
+    if let Some((a_raw, b_raw)) = range_pair {
+        let a_clean = a_raw
+            .trim()
+            .strip_prefix("from ")
+            .or_else(|| a_raw.trim().strip_prefix("FROM "))
+            .unwrap_or(a_raw.trim());
+        if let (Some((y1, m1, d1)), Some((y2, m2, d2))) = (
+            parse_single_calendar_date(a_clean),
+            parse_single_calendar_date(b_raw),
+        ) && let (Some((s1, e1)), Some((s2, e2))) =
+            (local_day_bounds(y1, m1, d1), local_day_bounds(y2, m2, d2))
+        {
+            let (start, end, l1, l2) = if s1 <= s2 {
+                (
+                    s1,
+                    e2,
+                    format!("{y1:04}-{m1:02}-{d1:02}"),
+                    format!("{y2:04}-{m2:02}-{d2:02}"),
+                )
+            } else {
+                (
+                    s2,
+                    e1,
+                    format!("{y2:04}-{m2:02}-{d2:02}"),
+                    format!("{y1:04}-{m1:02}-{d1:02}"),
+                )
+            };
+            return Some(DateFilter::Range {
+                start,
+                end,
+                label: format!("{l1} – {l2}"),
+            });
+        }
+    }
+
+    if let Some((y, m)) = parse_calendar_month(trimmed) {
+        let start = Local.with_ymd_and_hms(y, m, 1, 0, 0, 0).earliest()?;
+        let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+        let next_start = Local.with_ymd_and_hms(ny, nm, 1, 0, 0, 0).earliest()?;
+        return Some(DateFilter::Range {
+            start: start.timestamp(),
+            end: (next_start - Duration::seconds(1)).timestamp(),
+            label: format!("{y:04}-{m:02}"),
+        });
+    }
+
+    if let Some((y, m, d)) = parse_single_calendar_date(trimmed)
+        && let Some((start, end)) = local_day_bounds(y, m, d)
+    {
+        return Some(DateFilter::Range {
+            start,
+            end,
+            label: format!("{y:04}-{m:02}-{d:02}"),
+        });
+    }
+
+    None
+}
+
 fn calendar_date_range(kind: &str) -> Option<DateFilter> {
     use chrono::{Datelike, Duration, Local, TimeZone};
     let now = Local::now();
@@ -2257,6 +2555,22 @@ fn parse_date_phrase(tokens: &[String]) -> Option<(DateFilter, usize)> {
             }
         }
     }
+    if tokens.len() >= 2 && matches!(w0.as_str(), "since" | "after" | "before" | "until") {
+        let two = format!("{} {}", tokens[0], tokens[1]);
+        if let Some(df) = parse_custom_date_input(&two) {
+            return Some((df, 2));
+        }
+    }
+    if tokens.len() >= 3 && strip_edge_punctuation(&tokens[1]).eq_ignore_ascii_case("to") {
+        let three = format!("{} to {}", tokens[0], tokens[2]);
+        if let Some(df) = parse_custom_date_input(&three) {
+            return Some((df, 3));
+        }
+    }
+    if let Some(df) = parse_custom_date_input(&tokens[0]) {
+        return Some((df, 1));
+    }
+
     None
 }
 
@@ -3197,7 +3511,46 @@ pub fn suggest_typed_completions(
         }
     }
 
-    // 5. Servers from live domains
+    // 5. Acts / Seasons from live domains
+    for season_id in &domains.seasons {
+        let label = catalog.season_name(season_id).unwrap_or(season_id.as_str());
+        if label.to_ascii_lowercase().contains(&low)
+            || season_id.to_ascii_lowercase().starts_with(&low)
+            || "act".starts_with(&low)
+            || "season".starts_with(&low)
+        {
+            let rule = FilterRule::Season {
+                op: SetOp::IsAnyOf,
+                season_ids: vec![season_id.clone()],
+                labels: vec![label.to_string()],
+            };
+            out.push(TypedCompletion {
+                key: format!("snap-season-{season_id}"),
+                prefix: "Act",
+                label: label.to_string(),
+                count: domains.count_for_rule(&rule),
+                rule: Some(rule),
+                sort: None,
+            });
+            if out.iter().filter(|c| c.prefix == "Act").count() >= 3 {
+                break;
+            }
+        }
+    }
+
+    // 5b. Custom date token (e.g. "2026-12-15", "2026-12", "15.12.2026", "2026-12-01..2026-12-15")
+    if let Some(df) = parse_custom_date_input(last_raw) {
+        out.push(TypedCompletion {
+            key: format!("snap-custom-date-{}", df.label()),
+            prefix: "Date",
+            label: df.label(),
+            count: None,
+            rule: Some(FilterRule::Date(df)),
+            sort: None,
+        });
+    }
+
+    // 6. Servers from live domains
     for server in &domains.servers {
         if server.to_ascii_lowercase().starts_with(&low) {
             let rule = FilterRule::Server {
@@ -3600,6 +3953,22 @@ pub fn compile_match_filter(
                     b.push(format!("(m.started_at >= {p1} AND m.started_at <= {p2})"));
                 }
             },
+            FilterRule::Season { op, season_ids, .. } if !season_ids.is_empty() => {
+                let lowered: Vec<String> = season_ids
+                    .iter()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !lowered.is_empty() {
+                    let list = b.bind_in(&lowered);
+                    match op {
+                        SetOp::IsAnyOf => b.push(format!("lower(trim(m.season_id)) IN {list}")),
+                        SetOp::IsNoneOf => b.push(format!(
+                            "(trim(m.season_id) != '' AND lower(trim(m.season_id)) NOT IN {list})"
+                        )),
+                    }
+                }
+            }
             FilterRule::Map { op, map_ids, .. } if !map_ids.is_empty() => {
                 let lowered: Vec<String> = map_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
                 let list = b.bind_in(&lowered);
@@ -4179,6 +4548,21 @@ fn matches_in_memory(
             FilterRule::Date(DateFilter::Range { start, end, .. }) => {
                 rec.started_at >= *start && rec.started_at <= *end
             }
+            FilterRule::Season { op, season_ids, .. } => {
+                if season_ids.is_empty() {
+                    true
+                } else {
+                    let s = rec.season_id.trim().to_ascii_lowercase();
+                    if s.is_empty() {
+                        false
+                    } else {
+                        let hit = season_ids
+                            .iter()
+                            .any(|id| s == id.trim().to_ascii_lowercase());
+                        if *op == SetOp::IsAnyOf { hit } else { !hit }
+                    }
+                }
+            }
             FilterRule::Map {
                 op,
                 map_ids,
@@ -4595,6 +4979,7 @@ mod tests {
             map_id: "/game/maps/ascent/ascent",
             queue_id: "competitive",
             agent_id: "add6443a-41bd-e414-f6ad-e58d267f4e95",
+            season_id: "V26 Act 1",
             outcome: "win",
             count: 14,
         });
@@ -4605,6 +4990,30 @@ mod tests {
                 .iter()
                 .any(|c| c.prefix == "Map" && c.label == "Ascent" && c.count == Some(14))
         );
+
+        let act_snaps = suggest_typed_completions("act", &domains, &catalog, &[], true);
+        assert!(
+            act_snaps
+                .iter()
+                .any(|c| c.prefix == "Act" && c.label == "V26 Act 1" && c.count == Some(14))
+        );
+
+        assert!(matches!(
+            parse_custom_date_input("2026-12-15"),
+            Some(DateFilter::Range { label, .. }) if label == "2026-12-15"
+        ));
+        assert!(matches!(
+            parse_custom_date_input("2026-12-01..2026-12-15"),
+            Some(DateFilter::Range { label, .. }) if label == "2026-12-01 – 2026-12-15"
+        ));
+        assert!(matches!(
+            parse_custom_date_input("since 2026-12-01"),
+            Some(DateFilter::Range { label, .. }) if label == "Since 2026-12-01"
+        ));
+        assert!(matches!(
+            parse_custom_date_input("2026-12"),
+            Some(DateFilter::Range { label, .. }) if label == "2026-12"
+        ));
 
         let agent_snaps = suggest_typed_completions("jet", &domains, &catalog, &[], true);
         assert!(

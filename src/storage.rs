@@ -1833,9 +1833,9 @@ impl Storage {
     pub fn history_domains(&self) -> Result<crate::filter::HistoryDomains> {
         let mut domains = crate::filter::HistoryDomains::default();
         let mut stmt = self.conn.prepare_cached(
-            "SELECT trim(server_label), self_riot_id, map_id, queue_id, self_agent_id, outcome, COUNT(*)
+            "SELECT trim(server_label), self_riot_id, map_id, queue_id, self_agent_id, trim(season_id), outcome, COUNT(*)
              FROM recorded_matches
-             GROUP BY trim(server_label), self_riot_id, map_id, queue_id, self_agent_id, outcome",
+             GROUP BY trim(server_label), self_riot_id, map_id, queue_id, self_agent_id, trim(season_id), outcome",
         )?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
@@ -1844,14 +1844,16 @@ impl Storage {
             let map_id: String = row.get(2)?;
             let queue_id: String = row.get(3)?;
             let agent_id: String = row.get(4)?;
-            let outcome: String = row.get(5)?;
-            let count: i64 = row.get(6)?;
+            let season_id: String = row.get(5)?;
+            let outcome: String = row.get(6)?;
+            let count: i64 = row.get(7)?;
             domains.record_bucket(crate::filter::HistoryDomainBucket {
                 server: &server,
                 account: &account,
                 map_id: &map_id,
                 queue_id: &queue_id,
                 agent_id: &agent_id,
+                season_id: &season_id,
                 outcome: &outcome,
                 count: count.max(0) as usize,
             });

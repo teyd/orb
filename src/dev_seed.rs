@@ -506,7 +506,13 @@ pub fn seed_dev_mock_data(
             self_aces: Some(self_aces),
             duration_secs: Some(duration_secs),
             surrendered,
-            season_id: "dev-act-2026".to_string(),
+            season_id: if m_idx < 35 {
+                "V26 Act 1".to_string()
+            } else if m_idx < 70 {
+                "V25 Act 6".to_string()
+            } else {
+                "V25 Act 5".to_string()
+            },
             started_at,
             finalized: true,
             players,

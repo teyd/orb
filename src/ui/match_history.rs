@@ -271,7 +271,7 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .child(
                     Popover::new("history-views")
                         .trigger(
-                            Button::new("Views")
+                            Button::new(format!("Sort: {}", s.history_sort.label()))
                                 .variant(ButtonVariant::Neutral)
                                 .help("Sort matches and manage saved views")
                                 .on_press(|s: &mut AppState| {
@@ -309,15 +309,7 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
                 .key("back-to-insights"),
         );
     } else {
-        summary_strip = summary_strip.child(
-            if s.history_sort != Default::default() && !s.history_insights_tab {
-                text(s.history_sort.label())
-                    .font(ui_style(k, 12.))
-                    .color(k.c.text_muted)
-            } else {
-                el()
-            },
-        );
+        summary_strip = summary_strip.child(el());
     }
     summary_strip = summary_strip.child(right_summary);
 
@@ -1480,6 +1472,7 @@ fn rule_facet(rule: &FilterRule) -> Option<HistoryFilterFacet> {
     use HistoryFilterFacet as F;
     Some(match rule {
         FilterRule::Date(_) => F::Date,
+        FilterRule::Season { .. } => F::Season,
         FilterRule::Map { .. } => F::Map,
         FilterRule::Queue { .. } => F::Queue,
         FilterRule::Server { .. } => F::Server,
@@ -1579,12 +1572,14 @@ fn filter_chip(idx: usize, rule: &FilterRule, k: &Kit) -> El {
             ),
         )
         .child(
-            IconButton::new(&oc_icons::CLOSE)
-                .control_size(ControlSize::Mini)
-                .variant(IconButtonVariant::GhostMuted)
-                .label(format!("Remove {} filter", rule.field_label()))
-                .on_press(move |s: &mut AppState| s.remove_history_rule(idx))
-                .build(k),
+            el().pr(3.0).h_full().center_y().child(
+                IconButton::new(&oc_icons::CLOSE)
+                    .control_size(ControlSize::Mini)
+                    .variant(IconButtonVariant::GhostMuted)
+                    .label(format!("Remove {} filter", rule.field_label()))
+                    .on_press(move |s: &mut AppState| s.remove_history_rule(idx))
+                    .build(k),
+            ),
         )
 }
 
@@ -1609,6 +1604,7 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                     "Match",
                     &[
                         HistoryFilterFacet::Date,
+                        HistoryFilterFacet::Season,
                         HistoryFilterFacet::Map,
                         HistoryFilterFacet::Queue,
                         HistoryFilterFacet::Outcome,
@@ -1850,10 +1846,13 @@ pub fn build_history_filter_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El
                         "Search filters"
                     })
                     .width(None)
-                    .placeholder(if step == HistoryFilterStep::Views {
-                        "Name this view…"
-                    } else {
-                        "Search…"
+                    .placeholder(match step {
+                        HistoryFilterStep::Views => "Name this view…",
+                        HistoryFilterStep::PickValues(HistoryFilterFacet::Date)
+                        | HistoryFilterStep::Edit(_, HistoryFilterFacet::Date) => {
+                            "2026-12-15 or 2026-12-01..2026-12-20"
+                        }
+                        _ => "Search…",
                     })
                     .on_edit(|s: &mut AppState| &mut s.history_popover_search)
                     .on_submit(move |s: &mut AppState, _| {
@@ -1913,16 +1912,58 @@ fn build_facet_options(
 ) -> Vec<(String, FilterRule)> {
     let matches_q = |label: &str| q.is_empty() || label.to_ascii_lowercase().contains(q);
     match facet {
-        HistoryFilterFacet::Date => [
-            ("Last 24 hours", DateFilter::LastDays(1)),
-            ("Last 7 days", DateFilter::LastDays(7)),
-            ("Last 30 days", DateFilter::LastDays(30)),
-            ("Last 90 days", DateFilter::LastDays(90)),
-        ]
-        .into_iter()
-        .filter(|(l, _)| matches_q(l))
-        .map(|(l, df)| (l.to_string(), FilterRule::Date(df)))
-        .collect(),
+        HistoryFilterFacet::Date => {
+            let mut out = Vec::new();
+            if let Some(custom) = crate::filter::parse_custom_date_input(q) {
+                let lbl = custom.label();
+                out.push((format!("Custom: {lbl}"), FilterRule::Date(custom)));
+            }
+            for (l, df) in [
+                ("Today", crate::filter::parse_custom_date_input("today")),
+                ("Last 24 hours", Some(DateFilter::LastDays(1))),
+                ("Last 7 days", Some(DateFilter::LastDays(7))),
+                ("Last 30 days", Some(DateFilter::LastDays(30))),
+                ("Last 90 days", Some(DateFilter::LastDays(90))),
+            ] {
+                if let Some(df) = df
+                    && matches_q(l)
+                {
+                    out.push((l.to_string(), FilterRule::Date(df)));
+                }
+            }
+            out
+        }
+        HistoryFilterFacet::Season => {
+            let domains = s.effective_history_domains();
+            let mut seasons: Vec<(String, String, usize)> = domains
+                .seasons
+                .iter()
+                .map(|id| {
+                    let label = s.catalog.season_name(id).unwrap_or(id.as_str()).to_string();
+                    let cnt = domains
+                        .season_counts
+                        .get(&id.to_ascii_lowercase())
+                        .copied()
+                        .unwrap_or(0);
+                    (id.clone(), label, cnt)
+                })
+                .filter(|(_, label, _)| matches_q(label))
+                .collect();
+            seasons.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+            seasons
+                .into_iter()
+                .map(|(id, label, _)| {
+                    (
+                        label.clone(),
+                        FilterRule::Season {
+                            op: SetOp::IsAnyOf,
+                            season_ids: vec![id],
+                            labels: vec![label],
+                        },
+                    )
+                })
+                .collect()
+        }
         HistoryFilterFacet::Queue => {
             let known = [
                 ("Competitive", "competitive"),
