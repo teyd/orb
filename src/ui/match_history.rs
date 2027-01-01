@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::cell::RefCell;
 
 use chrono::{DateTime, Local, Utc};
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, col, el, icon, row, text};
@@ -9,8 +10,8 @@ use rune_kit::{
 use rune_theme_opencode::icons as oc_icons;
 
 use crate::filter::{
-    AgentRelation, CmpOp, DateFilter, DodgeFilter, FilterRule, HistoryAggregateStats,
-    NumericMetric, PartyBucket, SetOp,
+    AgentRelation, CmpOp, DateFilter, DodgeFilter, FilterRule, HistoryAggregateStats, HistorySort,
+    NumericMetric, PartyBucket, SearchSuggestion, SetOp,
 };
 use crate::models::{
     MatchOutcome, ParticipantRole, ProjectedIdentity, RecordedMatch, RecordedMatchPlayer, TeamSide,
@@ -60,6 +61,110 @@ pub fn outcome_accent_color(outcome: MatchOutcome, finalized: bool, k: &Kit) -> 
         MatchOutcome::Remake => k.c.text_muted,
         MatchOutcome::Unknown => k.c.text_faint,
     }
+}
+
+#[derive(Default)]
+struct HistoryViewCache {
+    sug_key: (String, usize, String, usize, usize, bool),
+    suggestions: Vec<SearchSuggestion>,
+    preview_key: (String, usize, usize),
+    preview: Option<CachedLivePreview>,
+}
+
+#[derive(Clone)]
+struct CachedLivePreview {
+    sort: Option<HistorySort>,
+    /// `(summary, can_strip)` for each live-parsed rule.
+    rules: Vec<(String, bool)>,
+    leftover: String,
+}
+
+thread_local! {
+    static HISTORY_VIEW_CACHE: RefCell<HistoryViewCache> = RefCell::new(HistoryViewCache::default());
+}
+
+fn cached_suggestions(s: &AppState) -> Vec<SearchSuggestion> {
+    let first_id = s
+        .recorded_matches
+        .first()
+        .map(|m| m.match_id.as_str())
+        .unwrap_or("");
+    let maps_len = s.catalog.maps_by_url.len();
+    let agents_len = s.catalog.agents.len();
+    let streamer = s.settings.streamer_mode;
+
+    HISTORY_VIEW_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let hit = cache.sug_key.0 == s.history_search_edit.text
+            && cache.sug_key.1 == s.recorded_matches.len()
+            && cache.sug_key.2 == first_id
+            && cache.sug_key.3 == maps_len
+            && cache.sug_key.4 == agents_len
+            && cache.sug_key.5 == streamer;
+        if !hit {
+            cache.suggestions = crate::filter::suggest_history_queries(
+                &s.history_search_edit.text,
+                &s.recorded_matches,
+                &s.catalog,
+                streamer,
+            );
+            cache.sug_key = (
+                s.history_search_edit.text.clone(),
+                s.recorded_matches.len(),
+                first_id.to_owned(),
+                maps_len,
+                agents_len,
+                streamer,
+            );
+        }
+        cache.suggestions.clone()
+    })
+}
+
+fn cached_live_preview(s: &AppState) -> Option<CachedLivePreview> {
+    if s.history_search_edit.text.trim().is_empty() {
+        return None;
+    }
+    let maps_len = s.catalog.maps_by_url.len();
+    let agents_len = s.catalog.agents.len();
+
+    HISTORY_VIEW_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let hit = cache.preview_key.0 == s.history_search_edit.text
+            && cache.preview_key.1 == maps_len
+            && cache.preview_key.2 == agents_len;
+        if !hit {
+            let (live_sort, remainder) =
+                crate::filter::parse_history_sort(&s.history_search_edit.text);
+            let (live_rules, live_text) = crate::filter::parse_query_bar(&remainder, &s.catalog);
+            cache.preview =
+                if live_sort.is_some() || !live_rules.is_empty() || !live_text.trim().is_empty() {
+                    let rules = live_rules
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, rule)| {
+                            let summary = live_rule_summary(rule);
+                            let can_strip = crate::filter::strip_history_rule(
+                                &s.history_search_edit.text,
+                                idx,
+                                &s.catalog,
+                            )
+                            .is_some();
+                            (summary, can_strip)
+                        })
+                        .collect();
+                    Some(CachedLivePreview {
+                        sort: live_sort,
+                        rules,
+                        leftover: live_text,
+                    })
+                } else {
+                    None
+                };
+            cache.preview_key = (s.history_search_edit.text.clone(), maps_len, agents_len);
+        }
+        cache.preview.clone()
+    })
 }
 
 fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
@@ -216,12 +321,7 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
     }
     summary_strip = summary_strip.child(right_summary);
 
-    let suggestions = crate::filter::suggest_history_queries(
-        &s.history_search_edit.text,
-        &s.recorded_matches,
-        &s.catalog,
-        s.settings.streamer_mode,
-    );
+    let suggestions = cached_suggestions(s);
     let suggestions_row = if suggestions.is_empty() {
         None
     } else {
@@ -270,103 +370,92 @@ fn view_match_list(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         Some(srow)
     };
 
-    let live_preview = if !s.history_search_edit.text.trim().is_empty() {
-        let (live_sort, remainder) = crate::filter::parse_history_sort(&s.history_search_edit.text);
-        let (live_rules, live_text) = crate::filter::parse_query_bar(&remainder, &s.catalog);
-        if live_sort.is_some() || !live_rules.is_empty() || !live_text.trim().is_empty() {
-            let only_plain_text = live_rules.is_empty() && live_sort.is_none();
-            let mut chips = Vec::new();
-            for (idx, rule) in live_rules.iter().enumerate() {
-                let summary = live_rule_summary(rule);
-                if crate::filter::strip_history_rule(&s.history_search_edit.text, idx, &s.catalog)
-                    .is_some()
-                {
-                    chips.push(live_chip(
-                        format!("history-live-rule-{idx}"),
-                        String::new(),
-                        summary,
-                        k.c.info.fg,
-                        k.c.info.fg,
-                        k.c.info.bg,
-                        k.c.info.border,
-                        "Remove this filter from the search bar",
-                        move |s: &mut AppState| s.remove_live_history_rule(idx),
-                        k,
-                    ));
-                } else {
-                    chips.push(
-                        row()
-                            .key(format!("history-live-static-{idx}"))
-                            .h(26.0)
-                            .px(9.0)
-                            .radius(k.radius.md)
-                            .fill(k.c.info.bg)
-                            .border(0.5, k.c.info.border)
-                            .center_y()
-                            .child(
-                                text(summary)
-                                    .font(ui_medium_style(k, 11.5))
-                                    .color(k.c.info.fg),
-                            ),
-                    );
-                }
-            }
-            if let Some(sort) = live_sort {
+    let live_preview = cached_live_preview(s).map(|preview| {
+        let only_plain_text = preview.rules.is_empty() && preview.sort.is_none();
+        let mut chips = Vec::new();
+        for (idx, (summary, can_strip)) in preview.rules.into_iter().enumerate() {
+            if can_strip {
                 chips.push(live_chip(
-                    "history-live-sort".to_string(),
-                    "Sort: ".to_string(),
-                    sort.label().to_string(),
-                    k.c.text_accent,
-                    k.c.text_accent,
-                    k.c.layer_02,
-                    k.c.border_base,
-                    "Remove this sort phrase from the search bar",
-                    |s: &mut AppState| s.remove_live_history_sort(),
+                    format!("history-live-rule-{idx}"),
+                    String::new(),
+                    summary,
+                    k.c.info.fg,
+                    k.c.info.fg,
+                    k.c.info.bg,
+                    k.c.info.border,
+                    "Remove this filter from the search bar",
+                    move |s: &mut AppState| s.remove_live_history_rule(idx),
                     k,
                 ));
-            }
-            if !live_text.trim().is_empty() {
-                let prefix = if only_plain_text {
-                    "Text search: "
-                } else {
-                    "Also matching text: "
-                };
-                let help = if only_plain_text {
-                    "Clear plain text search (matched against player names, map, and server)"
-                } else {
-                    "Ignore this unrecognized text and keep your structured filters"
-                };
-                chips.push(live_chip(
-                    "history-live-leftover".to_string(),
-                    prefix.to_string(),
-                    format!("\"{}\"", live_text.trim()),
-                    k.c.text_muted,
-                    k.c.text_base,
-                    k.c.layer_02,
-                    k.c.border_base,
-                    help,
-                    |s: &mut AppState| s.drop_history_quick_text(),
-                    k,
-                ));
-            }
-
-            let hint = if only_plain_text {
-                "Matched against player names, map, or server · click a chip to remove"
             } else {
-                "Click a chip to remove"
-            };
-            let right_actions = if only_plain_text {
-                Vec::new()
-            } else {
-                vec![enter_pin_hint(k)]
-            };
-            Some(understood_card(hint, right_actions, chips, k))
-        } else {
-            None
+                chips.push(
+                    row()
+                        .key(format!("history-live-static-{idx}"))
+                        .h(26.0)
+                        .px(9.0)
+                        .radius(k.radius.md)
+                        .fill(k.c.info.bg)
+                        .border(0.5, k.c.info.border)
+                        .center_y()
+                        .child(
+                            text(summary)
+                                .font(ui_medium_style(k, 11.5))
+                                .color(k.c.info.fg),
+                        ),
+                );
+            }
         }
-    } else {
-        None
-    };
+        if let Some(sort) = preview.sort {
+            chips.push(live_chip(
+                "history-live-sort".to_string(),
+                "Sort: ".to_string(),
+                sort.label().to_string(),
+                k.c.text_accent,
+                k.c.text_accent,
+                k.c.layer_02,
+                k.c.border_base,
+                "Remove this sort phrase from the search bar",
+                |s: &mut AppState| s.remove_live_history_sort(),
+                k,
+            ));
+        }
+        if !preview.leftover.trim().is_empty() {
+            let prefix = if only_plain_text {
+                "Text search: "
+            } else {
+                "Also matching text: "
+            };
+            let help = if only_plain_text {
+                "Clear plain text search (matched against player names, map, and server)"
+            } else {
+                "Ignore this unrecognized text and keep your structured filters"
+            };
+            chips.push(live_chip(
+                "history-live-leftover".to_string(),
+                prefix.to_string(),
+                format!("\"{}\"", preview.leftover.trim()),
+                k.c.text_muted,
+                k.c.text_base,
+                k.c.layer_02,
+                k.c.border_base,
+                help,
+                |s: &mut AppState| s.drop_history_quick_text(),
+                k,
+            ));
+        }
+
+        let hint = if only_plain_text {
+            "Matched against player names, map, or server · click a chip to remove"
+        } else {
+            "Click a chip to remove"
+        };
+        let right_actions = if only_plain_text {
+            Vec::new()
+        } else {
+            vec![enter_pin_hint(k)]
+        };
+        understood_card(hint, right_actions, chips, k)
+    });
 
     let has_live_preview = live_preview.is_some();
     let chips_row = if s.history_rules.is_empty() && live_preview.is_none() {

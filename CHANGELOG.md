@@ -1,5 +1,9 @@
 ## Unreleased
 
+### improvements
+
+- **Faster Match History queries and typing responsiveness:** Added covering SQLite indexes and streamlined player-search and Insights queries for large histories, and cached live search previews and suggestions across frames to eliminate typing frame spikes.
+
 ## Orb 0.9.7
 
 ### new
