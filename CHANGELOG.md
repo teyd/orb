@@ -1,16 +1,26 @@
 ## Unreleased
 
+## Orb 0.9.10
+
+### new
+
+- Restructured Settings into six focused sections (General, Appearance, Privacy, Features, External Links, Diagnostics & About).
+- Added independent toggles for **Respect Incognito Names** and **Respect Hidden Account Levels**, configurable **Live Match Columns**, **Close Button** behavior (Minimize to Tray or Exit), **Party Detection**, and **Match Found Notification**.
+
 ### improvements
 
+- Live matches detect phase transitions immediately and load ally/enemy ranks faster.
 - Recent form shows wins, losses and draws as W, L and D. Matches without a result no longer show clock icons.
 - Orb checks the local Riot Client for missing public player names and unresolved names in recorded matches.
 - Agent select shows a question mark before a pick, a gray overlay for a tentative pick and the full-color portrait after lock-in.
+- Removed the Account Manager feature and its saved account data.
 
 ### fixes
 
+- Hardened mid-game startup, phase sync, queue and mode labels (such as Swiftplay), Deathmatch and Custom Observer outcomes, partial name batches, and match finalization.
 - Disconnected custom games with no rounds played now show “No result” in Match History.
-- Orb retries missing Riot IDs after a match and keeps known names when a lookup returns empty fields.
-- Live Match shows “Riot ID unavailable” when Riot returns no name and Streamer Mode is off.
+- Orb retries missing Riot IDs after a match, keeps known names when a lookup returns empty fields, and preserves Agent Select rank and party state across updates.
+- Live Match shows “Riot ID unavailable” when Riot returns no name and Streamer Mode is off, and shows private account levels when level privacy is turned off.
 - The Riot rate limit banner counts down every second and disappears when the wait ends.
 
 ## Orb 0.9.9

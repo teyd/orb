@@ -852,7 +852,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "orb"
-version = "0.9.9"
+version = "0.9.10"
 dependencies = [
  "base64 0.22.1",
  "caseless",
@@ -889,14 +889,14 @@ dependencies = [
 
 [[package]]
 name = "orb-pack"
-version = "0.9.9"
+version = "0.9.10"
 dependencies = [
  "rune-update",
 ]
 
 [[package]]
 name = "orb-setup"
-version = "0.9.9"
+version = "0.9.10"
 dependencies = [
  "rune-update",
  "windows-sys 0.59.0",
