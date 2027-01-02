@@ -1371,7 +1371,8 @@ async fn run_service_loop(
     let force_live_diag = crate::runtime::force_live_diagnostics();
     let updates_allowed = !isolated;
     auto_updates_enabled = auto_updates_enabled && updates_allowed;
-    let dev_capture = if dev_capture_initial || force_live_diag {
+    let dev_mode = crate::runtime::is_dev();
+    let dev_capture = if dev_mode && (dev_capture_initial || force_live_diag) {
         DevCaptureSink::open_default().unwrap_or_else(|_| DevCaptureSink::disabled())
     } else {
         DevCaptureSink::disabled()
@@ -1908,7 +1909,7 @@ async fn run_service_loop(
                     }
                     RiotCommand::SetDevCapture(enabled) => {
                         dev_capture.set_enabled(
-                            enabled || force_live_diag,
+                            dev_mode && (enabled || force_live_diag),
                             &DevCaptureRecorder::default_db_path(),
                         );
                     }
@@ -3164,7 +3165,7 @@ async fn run_service_loop(
                     track_renames = new_settings.rename_history_enabled;
                     party_detection_enabled = new_settings.party_detection_enabled;
                     dev_capture.set_enabled(
-                        new_settings.dev_capture_enabled || force_live_diag,
+                        dev_mode && (new_settings.dev_capture_enabled || force_live_diag),
                         &DevCaptureRecorder::default_db_path(),
                     );
                     push_event(&events, &waker, RiotEvent::ConfigReloaded(new_settings));

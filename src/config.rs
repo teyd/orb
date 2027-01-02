@@ -28,7 +28,9 @@ impl ConfigFile {
             settings.auto_updates = false;
             settings.autostart = false;
         }
-        if crate::runtime::force_live_diagnostics() {
+        if !crate::runtime::is_dev() {
+            settings.dev_capture_enabled = false;
+        } else if crate::runtime::force_live_diagnostics() {
             settings.diagnostic_logging = Some(true);
             settings.dev_capture_enabled = true;
         }
@@ -111,7 +113,7 @@ pub fn build_ai_agent_prompt(config_path: &str) -> String {
          - `start_minimized`: bool (start minimized to system tray)\n\
          - `close_to_tray`: bool (default false; true minimizes to tray on window close, false exits)\n\
          - `diagnostic_logging`: optional bool (defaults on in debug builds only)\n\
-         - `dev_capture_enabled`: bool (default false; opt-in sanitized local recorder into dev_capture.db, never uploads)\n\
+         - `dev_capture_enabled`: bool (Orb Dev only, default false; opt-in sanitized local recorder into dev_capture.db, never uploads)\n\
          - `auto_updates`: bool (automatic updates via rune-update)\n\
          - `twitch_live_enabled`: bool (default false, opt in to Twitch live detection)\n\
          - `streamer_mode`: bool (default true; masks Incognito names during agent select and live matches only)\n\
@@ -226,6 +228,9 @@ mod tests {
             toml::from_str("streamer_mode = true\nrespect_hidden_levels = false").unwrap();
         assert!(decoupled.streamer_mode);
         assert!(!decoupled.respect_hidden_levels());
+
+        let parsed: AppSettings = toml::from_str("dev_capture_enabled = true").unwrap();
+        assert!(!ConfigFile::profile_settings(parsed).dev_capture_enabled);
     }
 
     #[test]

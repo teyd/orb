@@ -1059,59 +1059,55 @@ fn view_diagnostics_about(s: &AppState, k: &Kit, m: DensityMetrics) -> El {
         crate::runtime::data_dir_name()
     );
 
-    let diagnostics_card = settings_card(
-        "Diagnostics",
+    let mut diagnostics_rows = vec![setting_toggle_row(
+        "Diagnostic Logging",
+        &logs_desc,
+        s.settings.logging_enabled() || live_diag,
+        |s: &mut AppState| {
+            if crate::runtime::force_live_diagnostics() {
+                s.toast_message =
+                    Some("Diagnostic logging is always enabled in Orb Dev live mode.".into());
+                return;
+            }
+            s.settings.diagnostic_logging = Some(!s.settings.logging_enabled());
+            s.apply_logging();
+            s.persist_settings();
+        },
         k,
-        m,
-        vec![
-            setting_toggle_row(
-                "Diagnostic Logging",
-                &logs_desc,
-                s.settings.logging_enabled() || live_diag,
-                |s: &mut AppState| {
-                    if crate::runtime::force_live_diagnostics() {
-                        s.toast_message = Some(
-                            "Diagnostic logging is always enabled in Orb Dev live mode.".into(),
-                        );
-                        return;
-                    }
-                    s.settings.diagnostic_logging = Some(!s.settings.logging_enabled());
-                    s.apply_logging();
-                    s.persist_settings();
-                },
-                k,
-            ),
-            setting_toggle_row(
-                "Local Dev Capture Recorder",
-                "Opt-in sanitized lifecycle recorder into separate dev_capture.db (pseudonymized fields only; never stores tokens, IDs, names, or chat; never uploads).",
-                s.settings.dev_capture_enabled || live_diag,
-                |s: &mut AppState| {
-                    if crate::runtime::force_live_diagnostics() {
-                        s.toast_message = Some(
-                            "Sanitized dev capture is always enabled in Orb Dev live mode.".into(),
-                        );
-                        return;
-                    }
-                    let enabled = !s.settings.dev_capture_enabled;
-                    s.settings.dev_capture_enabled = enabled;
-                    if let Some(tx) = &s.cmd_tx {
-                        let _ = tx.send(RiotCommand::SetDevCapture(enabled));
-                    }
-                    s.persist_settings();
-                },
-                k,
-            ),
-            prompt_row(
-                "Diagnose a Problem",
-                "Ask a local AI agent to review Orb logs and draft a GitHub issue. Only instructions are copied. Publishing requires your approval.",
-                s,
-                CopyTarget::DiagnosticsPrompt,
-                "Copy diagnostics prompt",
-                crate::config::log_triage_prompt,
-                k,
-            ),
-        ],
-    );
+    )];
+    if crate::runtime::is_dev() {
+        diagnostics_rows.push(setting_toggle_row(
+            "Local Dev Capture Recorder",
+            "Opt-in sanitized lifecycle recorder into separate dev_capture.db (pseudonymized fields only; never stores tokens, IDs, names, or chat; never uploads).",
+            s.settings.dev_capture_enabled || live_diag,
+            |s: &mut AppState| {
+                if crate::runtime::force_live_diagnostics() {
+                    s.toast_message = Some(
+                        "Sanitized dev capture is always enabled in Orb Dev live mode.".into(),
+                    );
+                    return;
+                }
+                let enabled = !s.settings.dev_capture_enabled;
+                s.settings.dev_capture_enabled = enabled;
+                if let Some(tx) = &s.cmd_tx {
+                    let _ = tx.send(RiotCommand::SetDevCapture(enabled));
+                }
+                s.persist_settings();
+            },
+            k,
+        ));
+    }
+    diagnostics_rows.push(prompt_row(
+        "Diagnose a Problem",
+        "Ask a local AI agent to review Orb logs and draft a GitHub issue. Only instructions are copied. Publishing requires your approval.",
+        s,
+        CopyTarget::DiagnosticsPrompt,
+        "Copy diagnostics prompt",
+        crate::config::log_triage_prompt,
+        k,
+    ));
+
+    let diagnostics_card = settings_card("Diagnostics", k, m, diagnostics_rows);
 
     let manifest = if s.catalog.manifest_id.is_empty() {
         "Not cached yet".to_string()
